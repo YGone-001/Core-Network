@@ -435,7 +435,7 @@ f.write("\n")
 tmp = [(k, v["type"]) for k, v in type_list.items()]
 sorted_type_list = sorted(tmp, key=lambda tup: int(tup[1]))
 for (k, v) in sorted_type_list:
-    f.write("#define OGS_TLV_" + v_upper(k) + "_TYPE " + v + "\n")
+    f.write("#define OGS_GTP_" + v_upper(k) + "_TYPE " + v + "\n")
 f.write("\n")
 
 f.write("/* Infomration Element TLV Descriptor */\n")
@@ -557,7 +557,7 @@ for (k, v) in sorted_type_list:
         else:
             f.write("    OGS_TLV_VAR_STR,\n")
         f.write("    \"%s\",\n" % k)
-        f.write("    OGS_TLV_%s_TYPE,\n" % v_upper(k))
+        f.write("    OGS_GTP_%s_TYPE,\n" % v_upper(k))
         if "size" in type_list[k]:
             f.write("    %d,\n" % type_list[k]["size"])
         else:
@@ -573,7 +573,7 @@ for (k, v) in sorted_group_list:
         f.write("{\n")
         f.write("    OGS_TLV_COMPOUND,\n")
         f.write("    \"%s\",\n" % k)
-        f.write("    OGS_TLV_%s_TYPE,\n" % v_upper(k))
+        f.write("    OGS_GTP_%s_TYPE,\n" % v_upper(k))
         f.write("    0,\n")
         f.write("    %d,\n" % instance)
         f.write("    sizeof(ogs_gtp_tlv_%s_t),\n" % v_lower(k))
