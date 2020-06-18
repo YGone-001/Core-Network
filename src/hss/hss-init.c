@@ -35,7 +35,7 @@ int hss_initialize(void)
             ogs_config()->logger.domain, ogs_config()->logger.level);
     if (rv != OGS_OK) return rv;
 
-    rv = hss_db_init();
+    rv = ogs_dbi_init(ogs_config()->db_uri);
     if (rv != OGS_OK) return rv;
 
     rv = hss_fd_init();
@@ -52,7 +52,7 @@ void hss_terminate(void)
 
     hss_fd_final();
 
-    hss_db_final();
+    ogs_dbi_final();
     hss_context_final();
 	
 	return;
