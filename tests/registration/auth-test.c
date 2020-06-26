@@ -96,7 +96,7 @@ static void test1_func(abts_case *tc, void *data)
 
     test_ue.nas.registration.type = OGS_NAS_KSI_NO_KEY_IS_AVAILABLE;
     test_ue.nas.registration.follow_on_request = 1;
-    test_ue.nas.registration.value = 1; /* Initial Registration */
+    test_ue.nas.registration.value = OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL;
 
     memset(&mobile_identity_suci, 0, sizeof(mobile_identity_suci));
 
@@ -143,7 +143,7 @@ static void test1_func(abts_case *tc, void *data)
     ABTS_PTR_NOTNULL(tc, gtpu);
 
     /* Send NG-Setup Reqeust */
-    sendbuf = testngap_build_ng_setup_request(0x000102);
+    sendbuf = testngap_build_ng_setup_request(0x4000, 27);
     ABTS_PTR_NOTNULL(tc, sendbuf);
     rv = testgnb_ngap_send(ngap, sendbuf);
     ABTS_INT_EQUAL(tc, OGS_OK, rv);
@@ -197,7 +197,7 @@ static void test1_func(abts_case *tc, void *data)
 
     /* Send Authentication failure - SYNCH failure */
     gmmbuf = testgmm_build_authentication_failure(
-            &test_ue, OGS_5GMM_CAUSE_SYNCH_FAILURE);
+            &test_ue, OGS_5GMM_CAUSE_SYNCH_FAILURE, 0x11223344);
     ABTS_PTR_NOTNULL(tc, gmmbuf);
     sendbuf = testngap_build_uplink_nas_transport(&test_ue, gmmbuf);
     ABTS_PTR_NOTNULL(tc, sendbuf);
@@ -211,7 +211,7 @@ static void test1_func(abts_case *tc, void *data)
 
     /* Send Authentication failure - MAC failure */
     gmmbuf = testgmm_build_authentication_failure(
-            &test_ue, OGS_5GMM_CAUSE_MAC_FAILURE);
+            &test_ue, OGS_5GMM_CAUSE_MAC_FAILURE, 0);
     ABTS_PTR_NOTNULL(tc, gmmbuf);
     sendbuf = testngap_build_uplink_nas_transport(&test_ue, gmmbuf);
     ABTS_PTR_NOTNULL(tc, sendbuf);
