@@ -28,8 +28,6 @@
 extern "C" {
 #endif
 
-#define OGS_DBI_SUPI_TYPE_IMSI  "imsi"
-
 typedef struct ogs_dbi_auth_info_s {
     uint8_t       k[OGS_KEY_LEN];
     uint8_t       use_opc;
