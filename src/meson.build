@@ -17,10 +17,6 @@
 
 srcinc = include_directories('.')
 
-version_conf = configuration_data()
-version_conf.set_quoted('OPEN5GS_VERSION', meson.project_version())
-configure_file(output : 'version.h', configuration : version_conf)
-
 subdir('mme')
 subdir('hss')
 subdir('sgw')
