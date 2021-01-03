@@ -343,11 +343,10 @@ static void test1_func(abts_case *tc, void *data)
     ABTS_PTR_NOTNULL(tc, recvbuf);
     testngap_recv(test_ue, recvbuf);
 
-    /* Send GTP-U ICMP Packet */
+    /* Send PDU session resource modify response */
     qos_flow = test_qos_flow_find_by_ue_qfi(test_ue, 2);
     ogs_assert(qos_flow);
 
-    /* Send PDU session resource modify response */
     sendbuf = testngap_build_pdu_session_resource_modify_response(qos_flow);
     ABTS_PTR_NOTNULL(tc, sendbuf);
     rv = testgnb_ngap_send(ngap, sendbuf);
