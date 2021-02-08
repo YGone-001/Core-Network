@@ -27,6 +27,10 @@
 #pragma GCC diagnostic ignored "-Wstrict-prototypes"
 #endif
 
+#if defined(__FreeBSD__)
+#define HAVE_NTOHLL 1
+#endif
+
 #include "freeDiameter/libfdcore.h"
 
 #if defined(__GNUC__)
