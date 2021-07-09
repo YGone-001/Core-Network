@@ -44,9 +44,9 @@ OpenAPI_list_t *OpenAPI_list_create(void)
 }
 
 void OpenAPI_list_iterate_forward(OpenAPI_list_t *list,
-                                  void (*operationToPerform)(
-                                      OpenAPI_lnode_t *, void *callbackFunctionUsedData),
-                                  void *additionalDataNeededForCallbackFunction)
+        void (*operationToPerform)(
+            OpenAPI_lnode_t *, void *callbackFunctionUsedData),
+        void *additionalDataNeededForCallbackFunction)
 {
     OpenAPI_lnode_t *current = list->first;
     OpenAPI_lnode_t *next;
@@ -68,9 +68,9 @@ void OpenAPI_list_iterate_forward(OpenAPI_list_t *list,
 }
 
 void OpenAPI_list_iterate_backward(OpenAPI_list_t *list,
-                                   void (*operationToPerform)(
-                                       OpenAPI_lnode_t *, void *callbackFunctionUsedData),
-                                   void *additionalDataNeededForCallbackFunction)
+         void (*operationToPerform)(
+             OpenAPI_lnode_t *, void *callbackFunctionUsedData),
+         void *additionalDataNeededForCallbackFunction)
 {
     OpenAPI_lnode_t *current = list->last;
     OpenAPI_lnode_t *next = current->prev;
@@ -91,7 +91,7 @@ void OpenAPI_list_iterate_backward(OpenAPI_list_t *list,
 
 void OpenAPI_list_free(OpenAPI_list_t *list)
 {
-    if (list) {
+    if (list){
         OpenAPI_list_iterate_forward(list, OpenAPI_lnode_free, NULL);
         ogs_free(list);
     }
@@ -149,7 +149,7 @@ void OpenAPI_list_remove(OpenAPI_list_t *list, OpenAPI_lnode_t *elementToRemove)
 OpenAPI_lnode_t *OpenAPI_list_find(OpenAPI_list_t *list, long indexOfElement)
 {
     OpenAPI_lnode_t *current;
-    int i;
+	int i;
 
     if ((list->count / 2) > indexOfElement) {
         current = list->first;
@@ -168,4 +168,39 @@ OpenAPI_lnode_t *OpenAPI_list_find(OpenAPI_list_t *list, long indexOfElement)
 
         return current;
     }
+}
+
+char *OpenAPI_findStrInStrList(OpenAPI_list_t *strList, const char *str)
+{
+    OpenAPI_lnode_t *listEntry = NULL;
+
+    if (!strList || !str) {
+        return NULL;
+    }
+
+    OpenAPI_list_for_each(strList, listEntry) {
+        ogs_assert(listEntry);
+        if (strstr((char*)listEntry->data, str) != NULL) {
+            return (char*)listEntry->data;
+        }
+    }
+
+    return NULL;
+}
+
+void OpenAPI_clear_and_free_string_list(OpenAPI_list_t *list)
+{
+    OpenAPI_lnode_t *listEntry = NULL;
+
+    if (!list) {
+        return;
+    }
+
+    OpenAPI_list_for_each(list, listEntry) {
+        ogs_assert(listEntry);
+        char *list_item = listEntry->data;
+        ogs_free(list_item);
+        list_item = NULL;
+    }
+    OpenAPI_list_free(list);
 }

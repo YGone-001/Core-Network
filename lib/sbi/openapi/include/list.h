@@ -38,14 +38,17 @@ void OpenAPI_list_remove(
     OpenAPI_list_t *list, OpenAPI_lnode_t *elementToRemove);
 
 void OpenAPI_list_iterate_forward(OpenAPI_list_t *list,
-                                  void (*operationToPerform)(OpenAPI_lnode_t*, void*),
-                                  void *additionalDataNeededForCallbackFunction);
+        void (*operationToPerform)(OpenAPI_lnode_t*, void*),
+        void *additionalDataNeededForCallbackFunction);
 void OpenAPI_list_iterate_backward(OpenAPI_list_t *list,
-                                   void (*operationToPerform)(OpenAPI_lnode_t*, void*),
-                                   void *additionalDataNeededForCallbackFunction);
+        void (*operationToPerform)(OpenAPI_lnode_t*, void*),
+        void *additionalDataNeededForCallbackFunction);
 
 void OpenAPI_lnode_print(OpenAPI_lnode_t *listEntry, void *additionalData);
 void OpenAPI_lnode_free(OpenAPI_lnode_t *listEntry, void *additionalData);
+
+char *OpenAPI_findStrInStrList(OpenAPI_list_t *strList, const char *str);
+void OpenAPI_clear_and_free_string_list(OpenAPI_list_t *list);
 
 #ifdef __cplusplus
 }
