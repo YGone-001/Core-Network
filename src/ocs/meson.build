@@ -1,0 +1,50 @@
+# Copyright (C) 2026 by YGone
+
+# This file is part of Open5GS.
+
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+libocs_sources = files('''
+    ocs-context.h
+    ocs-event.h
+    ocs-sm.h
+    ocs-init.h
+
+    ocs-init.c
+    ocs-context.c
+    ocs-event.c
+    ocs-sm.c
+'''.split())
+
+libocs = static_library('ocs',
+    sources : libocs_sources,
+    dependencies : [libapp_dep],
+    install : false)
+
+libocs_dep = declare_dependency(
+    link_with : libocs,
+    dependencies : [libapp_dep])
+
+ocs_sources = files('''
+    app-init.c
+    ../main.c
+'''.split())
+
+executable('ocsd',
+    sources : ocs_sources,
+    c_args : '-DDEFAULT_CONFIG_FILENAME="@0@/ocs.yaml"'.format(open5gs_sysconfdir),
+    include_directories : srcinc,
+    dependencies : libocs_dep,
+    install_rpath : libdir,
+    install : true)

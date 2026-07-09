@@ -1,0 +1,102 @@
+/*
+ * Copyright (C) 2026 by YGone
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "ocs-context.h"
+#include "ocs-event.h"
+#include "ocs-sm.h"
+#include "ocs-init.h"
+
+static ogs_thread_t *thread;
+static void ocs_main(void *data);
+
+static int initialized = 0;
+
+int ocs_initialize(void)
+{
+    int rv;
+
+#define APP_NAME "ocs"
+    rv = ogs_app_parse_local_conf(APP_NAME);
+    if (rv != OGS_OK) return rv;
+
+    ocs_context_init();
+    ocs_event_init();
+
+    rv = ogs_log_config_domain(
+            ogs_app()->logger.domain, ogs_app()->logger.level);
+    if (rv != OGS_OK) return rv;
+
+    rv = ocs_context_parse_config();
+    if (rv != OGS_OK) return rv;
+
+    thread = ogs_thread_create(ocs_main, NULL);
+    if (!thread) return OGS_ERROR;
+
+    initialized = 1;
+
+    return OGS_OK;
+}
+
+void ocs_terminate(void)
+{
+    if (!initialized) return;
+
+    ocs_event_term();
+    ogs_thread_destroy(thread);
+
+    ocs_context_final();
+    ocs_event_final();
+
+    return;
+}
+
+static void ocs_main(void *data)
+{
+    ogs_fsm_t ocs_sm;
+    int rv;
+
+    ogs_fsm_init(&ocs_sm, ocs_state_initial, ocs_state_final, 0);
+
+    for ( ;; ) {
+        ogs_pollset_poll(ogs_app()->pollset,
+                ogs_timer_mgr_next(ogs_app()->timer_mgr));
+
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+
+        for ( ;; ) {
+            ocs_event_t *e = NULL;
+
+            rv = ogs_queue_trypop(ogs_app()->queue, (void**)&e);
+            ogs_assert(rv != OGS_ERROR);
+
+            if (rv == OGS_DONE)
+                goto done;
+
+            if (rv == OGS_RETRY)
+                break;
+
+            ogs_assert(e);
+            ogs_fsm_dispatch(&ocs_sm, e);
+            ocs_event_free(e);
+        }
+    }
+done:
+
+    ogs_fsm_fini(&ocs_sm, 0);
+}
