@@ -1,0 +1,18 @@
+db_uri: mongodb://localhost/open5gs
+logger:
+  file:
+    path: @localstatedir@/log/open5gs/ocs.log
+#  level: info   # fatal|error|warn|info(default)|debug|trace
+
+global:
+  max:
+    ue: 1024  # The number of UE can be increased depending on memory size.
+#    peer: 64
+ocs:
+  freeDiameter: @sysconfdir@/freeDiameter/ocs.conf
+
+  gy:
+    enabled: true
+    quota_per_grant: 10485760
+    validity_time: 300
+    volume_threshold: 8388608
