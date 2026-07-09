@@ -17,130 +17,350 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "ogs-app.h"
 #include "ocs-context.h"
 #include "ocs-fd-path.h"
 
-static struct session_handler *ocs_gy_reg = NULL;
-static struct disp_hdl *hdl_gy_fb = NULL;
-static struct disp_hdl *hdl_gy_ccr = NULL;
+#include "ogs-diameter-common.h"
+#include "ogs-diameter-gy.h"
+
+/* Default quota: 10 MB */
+#define OCS_DEFAULT_QUOTA_BYTES     10485760
+/* Default validity: 300 seconds */
+#define OCS_DEFAULT_VALIDITY_TIME   300
+
+/* Buffer sizes (3GPP stable values) */
+#define OCS_MAX_IMSI_BCD_LEN    15
+#define OCS_MAX_APN_LEN         100
+
+/* Local dict objects not exported by lib/diameter/gy */
+static struct dict_object *Granted_Service_Unit = NULL;
+static struct dict_object *Validity_Time = NULL;
 
 struct sess_state {
     int placeholder;
 };
 
-static void ocs_gy_state_cleanup(struct sess_state *sess_data,
-        os0_t sid, void *opaque)
+static struct session_handler *ocs_gy_reg = NULL;
+static struct disp_hdl *hdl_gy_fb = NULL;
+static struct disp_hdl *hdl_gy_ccr = NULL;
+
+static void ocs_gy_state_cleanup(
+        struct sess_state *sess_data, os0_t sid, void *opaque)
 {
-    /* No per-session state to clean up in Phase 3 stub */
+    /* Phase 4: no per-session state to free */
 }
 
-static int ocs_gy_fb_cb(struct msg **msg, struct avp *avp,
-        struct session *sess, void *opaque, enum disp_action *act)
+/*
+ * Build and send CCA for CCR-I.
+ * Returns DIAMETER_SUCCESS on success, or a Diameter error code.
+ */
+static int ocs_gy_send_cca_initial(
+        struct msg **msg, os0_t sid,
+        char *imsi, char *apn, uint32_t cc_request_number)
 {
-    ogs_warn("Unexpected Gy message received!");
-    return ENOTSUP;
-}
-
-static int ocs_gy_ccr_cb(struct msg **msg, struct avp *avp,
-        struct session *session, void *opaque, enum disp_action *act)
-{
-    int ret;
     struct msg *ans = NULL;
-    struct avp *avp_hdr = NULL;
+    struct avp *avp = NULL;
+    struct avp *avpch1 = NULL;
+    struct avp *avpch2 = NULL;
     union avp_value val;
 
-    ogs_assert(msg);
-
-    ogs_info("[Gy] CCR received (server-side stub)");
-
-    /* Create answer header */
-    ret = fd_msg_new_answer_from_req(fd_g_config->cnf_dict, msg, 0);
-    ogs_assert(ret == 0);
+    /* Create answer from request */
+    CHECK_FCT(fd_msg_new_answer_from_req(
+            fd_g_config->cnf_dict, msg, 0));
     ans = *msg;
 
-    /* Set the Auth-Application-Id AVP */
-    ret = fd_msg_avp_new(ogs_diam_auth_application_id, 0, &avp_hdr);
-    ogs_assert(ret == 0);
-    val.i32 = OGS_DIAM_GY_APPLICATION_ID;
-    ret = fd_msg_avp_setvalue(avp_hdr, &val);
-    ogs_assert(ret == 0);
-    ret = fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp_hdr);
-    ogs_assert(ret == 0);
+    /* Set Auth-Application-Id = Gy (4) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_auth_application_id, 0, &avp));
+    val.u32 = OGS_DIAM_GY_APPLICATION_ID;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
-    /* Set Result-Code to DIAMETER_UNABLE_TO_COMPLY (stub) */
-    ret = fd_msg_rescode_set(ans,
-            (char *)"DIAMETER_UNABLE_TO_COMPLY", NULL, NULL, 1);
-    ogs_assert(ret == 0);
+    /* Echo CC-Request-Type = INITIAL_REQUEST (1) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_type, 0, &avp));
+    val.u32 = OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Echo CC-Request-Number */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_number, 0, &avp));
+    val.u32 = cc_request_number;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /*
+     * Multiple-Services-Credit-Control:
+     *   Granted-Service-Unit:
+     *     CC-Total-Octets = OCS_DEFAULT_QUOTA_BYTES
+     *   Validity-Time = OCS_DEFAULT_VALIDITY_TIME
+     */
+    CHECK_FCT(fd_msg_avp_new(
+            ogs_diam_gy_multiple_services_cc, 0, &avp));
+
+    /* Granted-Service-Unit grouped AVP */
+    CHECK_FCT(fd_msg_avp_new(Granted_Service_Unit, 0, &avpch1));
+
+    /* CC-Total-Octets inside Granted-Service-Unit */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
+    val.u64 = OCS_DEFAULT_QUOTA_BYTES;
+    CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
+    CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
+
+    CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+
+    /* Validity-Time inside MSCC */
+    CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avpch1));
+    val.u32 = OCS_DEFAULT_VALIDITY_TIME;
+    CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
+    CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Set Result-Code = DIAMETER_SUCCESS (2001) */
+    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+
+    ogs_info("[ocs] CCA-I imsi=%s apn=%s session=%s granted=%d validity=%d",
+            imsi ? imsi : "unknown",
+            apn ? apn : "unknown",
+            sid ? (char *)sid : "unknown",
+            OCS_DEFAULT_QUOTA_BYTES,
+            OCS_DEFAULT_VALIDITY_TIME);
 
     /* Send the answer */
-    ret = fd_msg_send(msg, NULL, NULL);
-    ogs_assert(ret == 0);
+    CHECK_FCT(fd_msg_send(msg, NULL, NULL));
 
-    ogs_info("[Gy] CCA sent (stub: DIAMETER_UNABLE_TO_COMPLY)");
+    return 0;
+}
 
+/*
+ * Gy CCR callback.
+ * Phase 4: only handles CCR-I, returns DIAMETER_UNABLE_TO_COMPLY for others.
+ */
+static int ocs_gy_ccr_cb(
+        struct msg **msg, struct avp *avp,
+        struct session *sess, void *opaque,
+        enum disp_action *act)
+{
+    struct msg *qry = NULL;
+    struct avp_hdr *hdr = NULL;
+    struct avp *avpch1 = NULL;
+    struct avp *avpch2 = NULL;
+
+    uint32_t cc_request_type = 0;
+    uint32_t cc_request_number = 0;
+
+    os0_t sid = NULL;
+    size_t sid_len = 0;
+
+    char imsi[OCS_MAX_IMSI_BCD_LEN + 1];
+    char apn[OCS_MAX_APN_LEN + 1];
+
+    qry = *msg;
+
+    /* Extract Session-Id */
+    CHECK_FCT(fd_msg_search_avp(qry, ogs_diam_session_id, &avpch1));
+    if (avpch1) {
+        CHECK_FCT(fd_msg_avp_hdr(avpch1, &hdr));
+        sid = hdr->avp_value->os.data;
+        sid_len = hdr->avp_value->os.len;
+    }
+
+    /* Extract CC-Request-Type */
+    CHECK_FCT(fd_msg_search_avp(qry,
+            ogs_diam_gy_cc_request_type, &avpch1));
+    if (avpch1) {
+        CHECK_FCT(fd_msg_avp_hdr(avpch1, &hdr));
+        cc_request_type = hdr->avp_value->i32;
+    }
+
+    /* Extract CC-Request-Number */
+    CHECK_FCT(fd_msg_search_avp(qry,
+            ogs_diam_gy_cc_request_number, &avpch1));
+    if (avpch1) {
+        CHECK_FCT(fd_msg_avp_hdr(avpch1, &hdr));
+        cc_request_number = hdr->avp_value->i32;
+    }
+
+    /* Extract IMSI from Subscription-Id grouped AVP */
+    memset(imsi, 0, sizeof(imsi));
+    CHECK_FCT(fd_msg_search_avp(qry,
+            ogs_diam_subscription_id, &avpch1));
+    if (avpch1) {
+        /* Look for Subscription-Id-Type child */
+        CHECK_FCT(fd_avp_search_avp(avpch1,
+                ogs_diam_subscription_id_type, &avpch2));
+        if (avpch2) {
+            CHECK_FCT(fd_msg_avp_hdr(avpch2, &hdr));
+            if (hdr->avp_value->i32 ==
+                    OGS_DIAM_SUBSCRIPTION_ID_TYPE_END_USER_IMSI) {
+                /* Look for Subscription-Id-Data child */
+                CHECK_FCT(fd_avp_search_avp(avpch1,
+                        ogs_diam_subscription_id_data, &avpch2));
+                if (avpch2) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch2, &hdr));
+                    ogs_cpystrn(imsi,
+                            (char *)hdr->avp_value->os.data,
+                            ogs_min(hdr->avp_value->os.len + 1,
+                                sizeof(imsi)));
+                }
+            }
+        }
+    }
+
+    /*
+     * Extract APN from Called-Station-Id.
+     * In Gy CCR, Called-Station-Id is inside
+     * Service-Information > PS-Information, not at top level.
+     */
+    memset(apn, 0, sizeof(apn));
+    CHECK_FCT(fd_msg_search_avp(qry,
+            ogs_diam_gy_service_information, &avpch1));
+    if (avpch1) {
+        CHECK_FCT(fd_avp_search_avp(avpch1,
+                ogs_diam_gy_ps_information, &avpch2));
+        if (avpch2) {
+            struct avp *avpch3 = NULL;
+            CHECK_FCT(fd_avp_search_avp(avpch2,
+                    ogs_diam_gy_called_station_id, &avpch3));
+            if (avpch3) {
+                CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                ogs_cpystrn(apn, (char *)hdr->avp_value->os.data,
+                        ogs_min(hdr->avp_value->os.len + 1,
+                            sizeof(apn)));
+            }
+        }
+    }
+
+    ogs_info("[ocs] CCR imsi=%s apn=%s session=%s "
+             "cc_request_type=%d cc_request_number=%d",
+            imsi[0] ? imsi : "unknown",
+            apn[0] ? apn : "unknown",
+            sid ? (char *)sid : "unknown",
+            cc_request_type, cc_request_number);
+
+    if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
+        /* CCR-I: parse Requested-Service-Unit, return CCA-I */
+        uint64_t requested_octets = 0;
+
+        /* Log Requested-Service-Unit from CCR-I */
+        CHECK_FCT(fd_msg_search_avp(qry,
+                ogs_diam_gy_requested_service_unit, &avpch1));
+        if (avpch1) {
+            CHECK_FCT(fd_avp_search_avp(avpch1,
+                    ogs_diam_gy_cc_total_octets, &avpch2));
+            if (avpch2) {
+                CHECK_FCT(fd_msg_avp_hdr(avpch2, &hdr));
+                requested_octets = hdr->avp_value->u64;
+                ogs_info("[ocs] CCR-I requested=%lu bytes",
+                        (unsigned long)requested_octets);
+            }
+        }
+
+        return ocs_gy_send_cca_initial(
+                msg, sid, imsi, apn, cc_request_number);
+
+    } else {
+        /*
+         * Phase 4: CCR-U / CCR-T / CCR-E not yet implemented.
+         * Return DIAMETER_UNABLE_TO_COMPLY.
+         */
+        ogs_warn("[ocs] CCR cc_request_type=%d not handled yet, "
+                 "returning DIAMETER_UNABLE_TO_COMPLY",
+                 cc_request_type);
+
+        CHECK_FCT(fd_msg_new_answer_from_req(
+                fd_g_config->cnf_dict, msg, 0));
+        CHECK_FCT(fd_msg_rescode_set(
+                *msg, "DIAMETER_UNABLE_TO_COMPLY", NULL, NULL, 1));
+        CHECK_FCT(fd_msg_send(msg, NULL, NULL));
+
+        return 0;
+    }
+}
+
+static int ocs_gy_fb_cb(
+        struct msg **msg, struct avp *avp,
+        struct session *sess, void *opaque,
+        enum disp_action *act)
+{
+    /*
+     * Fallback callback for Gy application messages not handled
+     * by the CCR callback (e.g., CCA responses, RAR, RAA).
+     * Ignore all — CCR is handled by ocs_gy_ccr_cb.
+     */
     return 0;
 }
 
 int ocs_gy_init(void)
 {
-    int ret;
     struct disp_when data;
 
-    /* Install objects definitions for this application */
-    ret = ogs_diam_gy_init();
-    ogs_assert(ret == 0);
+    /* Load Gy dictionary and resolve AVP objects */
+    CHECK_FCT(ogs_diam_gy_init());
 
-    /* Create handler for sessions */
-    ret = fd_sess_handler_create(&ocs_gy_reg, ocs_gy_state_cleanup, NULL, NULL);
-    ogs_assert(ret == 0);
+    /*
+     * Look up AVP objects not exported by lib/diameter/gy.
+     * These are needed for constructing CCA.
+     */
+    CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Granted-Service-Unit", &Granted_Service_Unit, ENOENT));
+    CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Validity-Time", &Validity_Time, ENOENT));
 
+    /* Create session handler */
+    CHECK_FCT(fd_sess_handler_create(
+            &ocs_gy_reg, ocs_gy_state_cleanup, NULL, NULL));
+
+    /* Register fallback callback for all Gy application messages */
     memset(&data, 0, sizeof(data));
     data.app = ogs_diam_gy_application;
+    CHECK_FCT(fd_disp_register(
+            ocs_gy_fb_cb, DISP_HOW_APPID, &data, NULL, &hdl_gy_fb));
 
-    ret = fd_disp_register(ocs_gy_fb_cb, DISP_HOW_APPID, &data, NULL,
-                &hdl_gy_fb);
-    ogs_assert(ret == 0);
-
+    /* Register CCR command callback */
     data.command = ogs_diam_gy_cmd_ccr;
-    ret = fd_disp_register(ocs_gy_ccr_cb, DISP_HOW_CC, &data, NULL,
-                &hdl_gy_ccr);
-    ogs_assert(ret == 0);
+    CHECK_FCT(fd_disp_register(
+            ocs_gy_ccr_cb, DISP_HOW_CC, &data, NULL, &hdl_gy_ccr));
 
-    /* Advertise the support for the application in the peer */
-    ret = fd_disp_app_support(ogs_diam_gy_application, ogs_diam_vendor, 1, 0);
-    ogs_assert(ret == 0);
+    /* Advertise Gy application support in CER */
+    CHECK_FCT(fd_disp_app_support(
+            ogs_diam_gy_application, ogs_diam_vendor, 1, 0));
 
-    return OGS_OK;
+    ogs_info("[ocs] Gy initialized");
+
+    return 0;
 }
 
 void ocs_gy_final(void)
 {
-    int ret;
-
-    ret = fd_sess_handler_destroy(&ocs_gy_reg, NULL);
-    ogs_assert(ret == 0);
-
     if (hdl_gy_fb)
-        (void) fd_disp_unregister(&hdl_gy_fb, NULL);
+        (void)fd_disp_unregister(&hdl_gy_fb, NULL);
     if (hdl_gy_ccr)
-        (void) fd_disp_unregister(&hdl_gy_ccr, NULL);
+        (void)fd_disp_unregister(&hdl_gy_ccr, NULL);
+
+    if (ocs_gy_reg) {
+        CHECK_FCT_DO(fd_sess_handler_destroy(&ocs_gy_reg, NULL),
+                );
+    }
 }
 
 int ocs_fd_init(void)
 {
-    int rv;
+    ocs_context_t *ctx = ocs_self();
+    ogs_diam_config_t *diam_config = ctx->diam_config;
+    const char *conf_path = ctx->diam_conf_path;
 
-    rv = ogs_diam_init(FD_MODE_SERVER,
-                ocs_self()->diam_conf_path, ocs_self()->diam_config);
-    ogs_assert(rv == 0);
+    CHECK_FCT(ogs_diam_init(
+            FD_MODE_SERVER, conf_path, diam_config));
 
-    rv = ocs_gy_init();
-    ogs_assert(rv == OGS_OK);
+    CHECK_FCT(ocs_gy_init());
 
-    rv = ogs_diam_start();
-    ogs_assert(rv == 0);
+    CHECK_FCT(ogs_diam_start());
 
-    return OGS_OK;
+    return 0;
 }
 
 void ocs_fd_final(void)
