@@ -30,6 +30,7 @@ tls_security = '''
     nssf.key
     pcf.key
     pcrf.key
+    ocs.key
     scp.key
     smf.key
     udm.key
@@ -43,6 +44,7 @@ tls_security = '''
     nssf.crt
     pcf.crt
     pcrf.crt
+    ocs.crt
     scp.crt
     smf.crt
     udm.crt

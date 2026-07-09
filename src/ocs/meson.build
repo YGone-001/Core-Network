@@ -17,6 +17,7 @@
 
 libocs_sources = files('''
     ocs-context.h
+    ocs-fd-path.h
     ocs-event.h
     ocs-sm.h
     ocs-init.h
@@ -25,16 +26,20 @@ libocs_sources = files('''
     ocs-context.c
     ocs-event.c
     ocs-sm.c
+
+    ocs-fd-path.c
 '''.split())
 
 libocs = static_library('ocs',
     sources : libocs_sources,
-    dependencies : [libapp_dep],
+    dependencies : [libapp_dep,
+                    libdiameter_gy_dep],
     install : false)
 
 libocs_dep = declare_dependency(
     link_with : libocs,
-    dependencies : [libapp_dep])
+    dependencies : [libapp_dep,
+                    libdiameter_gy_dep])
 
 ocs_sources = files('''
     app-init.c
@@ -45,6 +50,11 @@ executable('ocsd',
     sources : ocs_sources,
     c_args : '-DDEFAULT_CONFIG_FILENAME="@0@/ocs.yaml"'.format(open5gs_sysconfdir),
     include_directories : srcinc,
-    dependencies : libocs_dep,
+    dependencies : [libocs_dep,
+                    libapp_dep,
+                    libdiameter_gy_dep],
+    link_args : ['-Wl,--no-as-needed',
+                 libproto.full_path(),
+                 '-Wl,--as-needed'],
     install_rpath : libdir,
     install : true)

@@ -20,6 +20,7 @@
 #include "ocs-context.h"
 #include "ocs-event.h"
 #include "ocs-sm.h"
+#include "ocs-fd-path.h"
 #include "ocs-init.h"
 
 static ogs_thread_t *thread;
@@ -45,6 +46,9 @@ int ocs_initialize(void)
     rv = ocs_context_parse_config();
     if (rv != OGS_OK) return rv;
 
+    rv = ocs_fd_init();
+    if (rv != OGS_OK) return rv;
+
     thread = ogs_thread_create(ocs_main, NULL);
     if (!thread) return OGS_ERROR;
 
@@ -58,8 +62,10 @@ void ocs_terminate(void)
     if (!initialized) return;
 
     ocs_event_term();
+
     ogs_thread_destroy(thread);
 
+    ocs_fd_final();
     ocs_context_final();
     ocs_event_final();
 
@@ -76,12 +82,10 @@ static void ocs_main(void *data)
     for ( ;; ) {
         ogs_pollset_poll(ogs_app()->pollset,
                 ogs_timer_mgr_next(ogs_app()->timer_mgr));
-
         ogs_timer_mgr_expire(ogs_app()->timer_mgr);
 
         for ( ;; ) {
             ocs_event_t *e = NULL;
-
             rv = ogs_queue_trypop(ogs_app()->queue, (void**)&e);
             ogs_assert(rv != OGS_ERROR);
 
@@ -92,11 +96,11 @@ static void ocs_main(void *data)
                 break;
 
             ogs_assert(e);
+
             ogs_fsm_dispatch(&ocs_sm, e);
             ocs_event_free(e);
         }
     }
 done:
-
     ogs_fsm_fini(&ocs_sm, 0);
 }

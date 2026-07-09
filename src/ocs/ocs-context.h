@@ -20,6 +20,7 @@
 #ifndef OCS_CONTEXT_H
 #define OCS_CONTEXT_H
 
+#include "ogs-diameter-gy.h"
 #include "ogs-app.h"
 
 #ifdef __cplusplus
@@ -31,8 +32,11 @@ extern int __ocs_log_domain;
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
 
+typedef struct fd_config_s fd_config_t;
+
 typedef struct ocs_context_s {
-    void *placeholder;
+    const char          *diam_conf_path;  /* OCS Diameter conf path */
+    ogs_diam_config_t   *diam_config;     /* OCS Diameter config */
 } ocs_context_t;
 
 void ocs_context_init(void);
