@@ -1532,6 +1532,7 @@ smf_sess_t *smf_sess_add_by_apn(smf_ue_t *smf_ue, char *apn, uint8_t rat_type)
 
     ogs_list_add(&smf_ue->sess_list, sess);
 
+    smf_metrics_inst_global_inc(SMF_METR_GLOB_GAUGE_PFCP_SESSIONS_ACTIVE);
     stats_add_smf_session();
 
     return sess;
@@ -3314,7 +3315,7 @@ static const uint8_t *ipcp_contains_option(
 }
 
 #include "../version.h"
-static const char *pap_welcome = "Welcome to open5gs-smfd " OPEN5GS_VERSION;
+static const char *pap_welcome = "Welcome to smfd " OPEN5GS_VERSION;
 
 int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
 {

@@ -1856,7 +1856,7 @@ static ogs_nas_5gmm_cause_t gmm_handle_nas_message_container(
      * allowed_nssai is populated only on the registration path) and reach
      * ngap_ue_build_initial_context_setup_request() with an empty
      * allowed_nssai, hitting ogs_assert(amf_ue->allowed_nssai.num_of_s_nssai)
-     * and aborting open5gs-amfd (issue #4422).
+     * and aborting amfd (issue #4422).
      */
     expected_message_type =
         (message_type == OGS_NAS_5GS_SECURITY_MODE_COMPLETE) ?
