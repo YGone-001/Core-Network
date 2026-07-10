@@ -476,6 +476,15 @@ static int ocs_gy_ccr_cb(
             if (avpch2) {
                 struct avp *avpch3 = NULL;
 
+                /* Prefer CC-Total-Octets if present */
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_total_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    total_octets = hdr->avp_value->u64;
+                }
+
+                avpch3 = NULL;
                 CHECK_FCT(fd_avp_search_avp(avpch2,
                         ogs_diam_gy_cc_input_octets, &avpch3));
                 if (avpch3) {
@@ -491,7 +500,9 @@ static int ocs_gy_ccr_cb(
                     output_octets = hdr->avp_value->u64;
                 }
 
-                total_octets = input_octets + output_octets;
+                /* Fallback: if no CC-Total-Octets, use input + output */
+                if (total_octets == 0)
+                    total_octets = input_octets + output_octets;
             }
         }
 
