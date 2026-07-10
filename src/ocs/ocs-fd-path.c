@@ -680,11 +680,18 @@ static int ocs_gy_ccr_cb(
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
         /*
-         * CCR-T: parse final Used-Service-Unit, log, close session.
+         * CCR-T: parse final Used-Service-Unit, deduct balance,
+         * write usage record, close session.
+         *
+         * SMF sends incremental Used-Service-Unit (delta since last
+         * CCR-U or CCR-I), so we can safely deduct without
+         * double-counting.
          */
         uint64_t input_octets = 0;
         uint64_t output_octets = 0;
         uint64_t total_octets = 0;
+        int64_t new_available = 0;
+        int exhausted = 0;
 
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
@@ -724,16 +731,28 @@ static int ocs_gy_ccr_cb(
             }
         }
 
+        /*
+         * Deduct final usage from balance.
+         * SMF CCR-T sends incremental delta since last CCR-U,
+         * so this is safe (no double-counting).
+         */
+        if (imsi[0] && total_octets > 0) {
+            ocs_db_debit_balance_by_imsi(imsi, total_octets,
+                    &new_available, &exhausted);
+        }
+
         ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
                  "cc_request_number=%d "
-                 "input=%lu output=%lu total=%lu state=closed",
+                 "input=%lu output=%lu total=%lu "
+                 "after_available=%ld state=closed",
                 imsi[0] ? imsi : "unknown",
                 apn[0] ? apn : "unknown",
                 sid ? (char *)sid : "unknown",
                 cc_request_number,
                 (unsigned long)input_octets,
                 (unsigned long)output_octets,
-                (unsigned long)total_octets);
+                (unsigned long)total_octets,
+                (long)new_available);
 
         /* Write final usage record and close session in MongoDB */
         ocs_db_insert_usage(
