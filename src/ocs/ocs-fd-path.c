@@ -133,8 +133,138 @@ static int ocs_gy_send_cca_initial(
 }
 
 /*
+ * Build and send CCA for CCR-U.
+ * Returns DIAMETER_SUCCESS on success, or a Diameter error code.
+ */
+static int ocs_gy_send_cca_update(
+        struct msg **msg, os0_t sid,
+        char *imsi, char *apn, uint32_t cc_request_number)
+{
+    struct msg *ans = NULL;
+    struct avp *avp = NULL;
+    struct avp *avpch1 = NULL;
+    struct avp *avpch2 = NULL;
+    union avp_value val;
+
+    /* Create answer from request */
+    CHECK_FCT(fd_msg_new_answer_from_req(
+            fd_g_config->cnf_dict, msg, 0));
+    ans = *msg;
+
+    /* Set Auth-Application-Id = Gy (4) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_auth_application_id, 0, &avp));
+    val.u32 = OGS_DIAM_GY_APPLICATION_ID;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Echo CC-Request-Type = UPDATE_REQUEST (2) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_type, 0, &avp));
+    val.u32 = OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Echo CC-Request-Number */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_number, 0, &avp));
+    val.u32 = cc_request_number;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /*
+     * Multiple-Services-Credit-Control:
+     *   Granted-Service-Unit:
+     *     CC-Total-Octets = OCS_DEFAULT_QUOTA_BYTES
+     *   Validity-Time = OCS_DEFAULT_VALIDITY_TIME
+     */
+    CHECK_FCT(fd_msg_avp_new(
+            ogs_diam_gy_multiple_services_cc, 0, &avp));
+
+    /* Granted-Service-Unit grouped AVP */
+    CHECK_FCT(fd_msg_avp_new(Granted_Service_Unit, 0, &avpch1));
+
+    /* CC-Total-Octets inside Granted-Service-Unit */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
+    val.u64 = OCS_DEFAULT_QUOTA_BYTES;
+    CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
+    CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
+
+    CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+
+    /* Validity-Time inside MSCC */
+    CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avpch1));
+    val.u32 = OCS_DEFAULT_VALIDITY_TIME;
+    CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
+    CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Set Result-Code = DIAMETER_SUCCESS (2001) */
+    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+
+    ogs_info("[ocs] CCA-U imsi=%s apn=%s session=%s granted=%d validity=%d",
+            imsi ? imsi : "unknown",
+            apn ? apn : "unknown",
+            sid ? (char *)sid : "unknown",
+            OCS_DEFAULT_QUOTA_BYTES,
+            OCS_DEFAULT_VALIDITY_TIME);
+
+    /* Send the answer */
+    CHECK_FCT(fd_msg_send(msg, NULL, NULL));
+
+    return 0;
+}
+
+/*
+ * Build and send CCA for CCR-T.
+ * Returns DIAMETER_SUCCESS on success, or a Diameter error code.
+ */
+static int ocs_gy_send_cca_terminate(
+        struct msg **msg, os0_t sid,
+        char *imsi, char *apn, uint32_t cc_request_number)
+{
+    struct msg *ans = NULL;
+    struct avp *avp = NULL;
+    union avp_value val;
+
+    /* Create answer from request */
+    CHECK_FCT(fd_msg_new_answer_from_req(
+            fd_g_config->cnf_dict, msg, 0));
+    ans = *msg;
+
+    /* Set Auth-Application-Id = Gy (4) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_auth_application_id, 0, &avp));
+    val.u32 = OGS_DIAM_GY_APPLICATION_ID;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Echo CC-Request-Type = TERMINATION_REQUEST (3) */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_type, 0, &avp));
+    val.u32 = OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Echo CC-Request-Number */
+    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_number, 0, &avp));
+    val.u32 = cc_request_number;
+    CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+    CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+    /* Set Result-Code = DIAMETER_SUCCESS (2001) */
+    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+
+    ogs_info("[ocs] CCA-T imsi=%s apn=%s session=%s state=closed",
+            imsi ? imsi : "unknown",
+            apn ? apn : "unknown",
+            sid ? (char *)sid : "unknown");
+
+    /* Send the answer */
+    CHECK_FCT(fd_msg_send(msg, NULL, NULL));
+
+    return 0;
+}
+
+/*
  * Gy CCR callback.
- * Phase 4: only handles CCR-I, returns DIAMETER_UNABLE_TO_COMPLY for others.
+ * Phase 5: handles CCR-I, CCR-U, CCR-T.
  */
 static int ocs_gy_ccr_cb(
         struct msg **msg, struct avp *avp,
@@ -260,9 +390,128 @@ static int ocs_gy_ccr_cb(
         return ocs_gy_send_cca_initial(
                 msg, sid, imsi, apn, cc_request_number);
 
+    } else if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
+        /*
+         * CCR-U: parse Used-Service-Unit, log usage, return CCA-U.
+         * Used-Service-Unit is inside
+         * Multiple-Services-Credit-Control grouped AVP.
+         */
+        uint64_t input_octets = 0;
+        uint64_t output_octets = 0;
+        uint64_t total_octets = 0;
+        uint64_t requested_octets = 0;
+
+        CHECK_FCT(fd_msg_search_avp(qry,
+                ogs_diam_gy_multiple_services_cc, &avpch1));
+        if (avpch1) {
+            /* Parse Used-Service-Unit inside MSCC */
+            CHECK_FCT(fd_avp_search_avp(avpch1,
+                    ogs_diam_gy_used_service_unit, &avpch2));
+            if (avpch2) {
+                struct avp *avpch3 = NULL;
+
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_input_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    input_octets = hdr->avp_value->u64;
+                }
+
+                avpch3 = NULL;
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_output_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    output_octets = hdr->avp_value->u64;
+                }
+
+                total_octets = input_octets + output_octets;
+            }
+
+            /* Also log Requested-Service-Unit from MSCC */
+            avpch2 = NULL;
+            CHECK_FCT(fd_avp_search_avp(avpch1,
+                    ogs_diam_gy_requested_service_unit, &avpch2));
+            if (avpch2) {
+                struct avp *avpch3 = NULL;
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_total_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    requested_octets = hdr->avp_value->u64;
+                }
+            }
+        }
+
+        ogs_info("[ocs] CCR-U imsi=%s apn=%s session=%s "
+                 "cc_request_number=%d "
+                 "input=%lu output=%lu total=%lu requested=%lu",
+                imsi[0] ? imsi : "unknown",
+                apn[0] ? apn : "unknown",
+                sid ? (char *)sid : "unknown",
+                cc_request_number,
+                (unsigned long)input_octets,
+                (unsigned long)output_octets,
+                (unsigned long)total_octets,
+                (unsigned long)requested_octets);
+
+        return ocs_gy_send_cca_update(
+                msg, sid, imsi, apn, cc_request_number);
+
+    } else if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
+        /*
+         * CCR-T: parse final Used-Service-Unit, log, close session.
+         */
+        uint64_t input_octets = 0;
+        uint64_t output_octets = 0;
+        uint64_t total_octets = 0;
+
+        CHECK_FCT(fd_msg_search_avp(qry,
+                ogs_diam_gy_multiple_services_cc, &avpch1));
+        if (avpch1) {
+            CHECK_FCT(fd_avp_search_avp(avpch1,
+                    ogs_diam_gy_used_service_unit, &avpch2));
+            if (avpch2) {
+                struct avp *avpch3 = NULL;
+
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_input_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    input_octets = hdr->avp_value->u64;
+                }
+
+                avpch3 = NULL;
+                CHECK_FCT(fd_avp_search_avp(avpch2,
+                        ogs_diam_gy_cc_output_octets, &avpch3));
+                if (avpch3) {
+                    CHECK_FCT(fd_msg_avp_hdr(avpch3, &hdr));
+                    output_octets = hdr->avp_value->u64;
+                }
+
+                total_octets = input_octets + output_octets;
+            }
+        }
+
+        ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+                 "cc_request_number=%d "
+                 "input=%lu output=%lu total=%lu state=closed",
+                imsi[0] ? imsi : "unknown",
+                apn[0] ? apn : "unknown",
+                sid ? (char *)sid : "unknown",
+                cc_request_number,
+                (unsigned long)input_octets,
+                (unsigned long)output_octets,
+                (unsigned long)total_octets);
+
+        return ocs_gy_send_cca_terminate(
+                msg, sid, imsi, apn, cc_request_number);
+
     } else {
         /*
-         * Phase 4: CCR-U / CCR-T / CCR-E not yet implemented.
+         * CCR-E (EVENT) not yet implemented.
          * Return DIAMETER_UNABLE_TO_COMPLY.
          */
         ogs_warn("[ocs] CCR cc_request_type=%d not handled yet, "
