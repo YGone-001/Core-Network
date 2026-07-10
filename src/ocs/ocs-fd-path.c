@@ -500,7 +500,7 @@ static int ocs_gy_ccr_cb(
                      "data_available=%ld",
                     imsi, (long)balance.data_available);
             return ocs_gy_send_error_cca(msg,
-                    "DIAMETER_UNABLE_TO_COMPLY",
+                    "DIAMETER_CREDIT_LIMIT_REACHED",
                     cc_request_type, cc_request_number);
         }
 
