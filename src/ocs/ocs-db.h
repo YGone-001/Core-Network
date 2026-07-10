@@ -26,8 +26,40 @@
 extern "C" {
 #endif
 
+/* Subscriber info from ocs_subscribers */
+typedef struct ocs_db_subscriber_s {
+    char imsi[16];
+    char msisdn[32];
+    char status[16];
+    char plan_id[64];
+} ocs_db_subscriber_t;
+
+/* Balance info from ocs_balances */
+typedef struct ocs_db_balance_s {
+    char imsi[16];
+    int64_t data_total;
+    int64_t data_used;
+    int64_t data_reserved;
+    int64_t data_available;
+} ocs_db_balance_t;
+
+/* Tariff plan info from ocs_tariff_plans */
+typedef struct ocs_db_tariff_plan_s {
+    char plan_id[64];
+    int64_t quota_per_grant;
+    int32_t validity_time;
+    int64_t volume_threshold;
+} ocs_db_tariff_plan_t;
+
 int ocs_db_init(void);
 void ocs_db_final(void);
+
+int ocs_db_find_subscriber_by_imsi(const char *imsi,
+        ocs_db_subscriber_t *sub);
+int ocs_db_find_balance_by_imsi(const char *imsi,
+        ocs_db_balance_t *bal);
+int ocs_db_find_tariff_plan(const char *plan_id,
+        ocs_db_tariff_plan_t *plan);
 
 int ocs_db_insert_session(const char *session_id, const char *imsi,
         const char *apn, int cc_request_number, uint64_t granted_octets);

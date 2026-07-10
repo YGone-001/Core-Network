@@ -53,12 +53,74 @@ static void ocs_gy_state_cleanup(
 }
 
 /*
+ * Build and send an error CCA with mandatory AVPs.
+ * Includes Auth-Application-Id, CC-Request-Type, CC-Request-Number.
+ */
+static int ocs_gy_send_error_cca(
+        struct msg **msg, const char *rescode,
+        uint32_t cc_request_type, uint32_t cc_request_number)
+{
+    struct msg *ans = NULL;
+    struct avp *avp = NULL;
+    union avp_value val;
+    int ret;
+
+    ret = fd_msg_new_answer_from_req(fd_g_config->cnf_dict, msg, 0);
+    if (ret != 0) {
+        ogs_error("fd_msg_new_answer_from_req failed: %d", ret);
+        return ret;
+    }
+    ans = *msg;
+
+    /* Auth-Application-Id = Gy (4) */
+    ret = fd_msg_avp_new(ogs_diam_auth_application_id, 0, &avp);
+    if (ret != 0) {
+        ogs_error("Auth-Application-Id new failed: %d", ret);
+    } else {
+        val.u32 = OGS_DIAM_GY_APPLICATION_ID;
+        fd_msg_avp_setvalue(avp, &val);
+        fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp);
+    }
+
+    /* CC-Request-Type */
+    avp = NULL;
+    ret = fd_msg_avp_new(ogs_diam_gy_cc_request_type, 0, &avp);
+    if (ret != 0) {
+        ogs_error("CC-Request-Type new failed: %d", ret);
+    } else {
+        val.u32 = cc_request_type;
+        fd_msg_avp_setvalue(avp, &val);
+        fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp);
+    }
+
+    /* CC-Request-Number */
+    avp = NULL;
+    ret = fd_msg_avp_new(ogs_diam_gy_cc_request_number, 0, &avp);
+    if (ret != 0) {
+        ogs_error("CC-Request-Number new failed: %d", ret);
+    } else {
+        val.u32 = cc_request_number;
+        fd_msg_avp_setvalue(avp, &val);
+        fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp);
+    }
+
+    /* Result-Code */
+    fd_msg_rescode_set(ans, (char *)rescode, NULL, NULL, 1);
+
+    fd_msg_send(msg, NULL, NULL);
+    return 0;
+}
+
+/*
  * Build and send CCA for CCR-I.
- * Returns DIAMETER_SUCCESS on success, or a Diameter error code.
+ * granted_octets: dynamically calculated from balance and tariff plan.
+ * validity_time: from tariff plan or default.
+ * Returns 0 on success, or a Diameter error code.
  */
 static int ocs_gy_send_cca_initial(
         struct msg **msg, os0_t sid,
-        char *imsi, char *apn, uint32_t cc_request_number)
+        char *imsi, char *apn, uint32_t cc_request_number,
+        uint64_t granted_octets, uint32_t validity_time)
 {
     struct msg *ans = NULL;
     struct avp *avp = NULL;
@@ -92,8 +154,8 @@ static int ocs_gy_send_cca_initial(
     /*
      * Multiple-Services-Credit-Control:
      *   Granted-Service-Unit:
-     *     CC-Total-Octets = OCS_DEFAULT_QUOTA_BYTES
-     *   Validity-Time = OCS_DEFAULT_VALIDITY_TIME
+     *     CC-Total-Octets = granted_octets
+     *   Validity-Time = validity_time
      */
     CHECK_FCT(fd_msg_avp_new(
             ogs_diam_gy_multiple_services_cc, 0, &avp));
@@ -103,7 +165,7 @@ static int ocs_gy_send_cca_initial(
 
     /* CC-Total-Octets inside Granted-Service-Unit */
     CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
-    val.u64 = OCS_DEFAULT_QUOTA_BYTES;
+    val.u64 = granted_octets;
     CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
     CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
 
@@ -111,7 +173,7 @@ static int ocs_gy_send_cca_initial(
 
     /* Validity-Time inside MSCC */
     CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avpch1));
-    val.u32 = OCS_DEFAULT_VALIDITY_TIME;
+    val.u32 = validity_time;
     CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
     CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
 
@@ -120,12 +182,13 @@ static int ocs_gy_send_cca_initial(
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
     CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
 
-    ogs_info("[ocs] CCA-I imsi=%s apn=%s session=%s granted=%d validity=%d",
+    ogs_info("[ocs] CCA-I imsi=%s apn=%s session=%s "
+             "granted=%lu validity=%u",
             imsi ? imsi : "unknown",
             apn ? apn : "unknown",
             sid ? (char *)sid : "unknown",
-            OCS_DEFAULT_QUOTA_BYTES,
-            OCS_DEFAULT_VALIDITY_TIME);
+            (unsigned long)granted_octets,
+            validity_time);
 
     /* Send the answer */
     CHECK_FCT(fd_msg_send(msg, NULL, NULL));
@@ -371,8 +434,14 @@ static int ocs_gy_ccr_cb(
 
     if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
-        /* CCR-I: parse Requested-Service-Unit, return CCA-I */
+        /* CCR-I: query subscriber/balance/tariff, return CCA-I */
         uint64_t requested_octets = 0;
+        uint64_t granted_octets = 0;
+        uint32_t validity_time = OCS_DEFAULT_VALIDITY_TIME;
+
+        ocs_db_subscriber_t subscriber;
+        ocs_db_balance_t balance;
+        ocs_db_tariff_plan_t tariff_plan;
 
         /* Log Requested-Service-Unit from CCR-I */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -383,20 +452,83 @@ static int ocs_gy_ccr_cb(
             if (avpch2) {
                 CHECK_FCT(fd_msg_avp_hdr(avpch2, &hdr));
                 requested_octets = hdr->avp_value->u64;
-                ogs_info("[ocs] CCR-I requested=%lu bytes",
-                        (unsigned long)requested_octets);
             }
         }
+
+        /* Step 1: Find subscriber by IMSI */
+        if (!imsi[0] ||
+            ocs_db_find_subscriber_by_imsi(imsi, &subscriber) != OGS_OK) {
+            ogs_warn("[ocs] CCR-I subscriber not found: imsi=%s",
+                    imsi[0] ? imsi : "unknown");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Step 2: Check subscriber status */
+        if (strcmp(subscriber.status, "active") != 0) {
+            ogs_warn("[ocs] CCR-I subscriber not active: "
+                     "imsi=%s status=%s",
+                    imsi, subscriber.status);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Step 3: Find balance by IMSI */
+        if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
+            ogs_warn("[ocs] CCR-I balance not found: imsi=%s", imsi);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Step 4: Find tariff plan */
+        if (ocs_db_find_tariff_plan(subscriber.plan_id,
+                &tariff_plan) != OGS_OK) {
+            ogs_warn("[ocs] CCR-I tariff plan not found: "
+                     "imsi=%s plan_id=%s",
+                    imsi, subscriber.plan_id);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Step 5: Calculate granted octets based on balance */
+        if (balance.data_available <= 0) {
+            ogs_warn("[ocs] CCR-I no balance: imsi=%s "
+                     "data_available=%ld",
+                    imsi, (long)balance.data_available);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        if (balance.data_available >= tariff_plan.quota_per_grant) {
+            granted_octets = tariff_plan.quota_per_grant;
+        } else {
+            granted_octets = (uint64_t)balance.data_available;
+        }
+
+        validity_time = (uint32_t)tariff_plan.validity_time;
+
+        ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
+                 "data_available=%ld quota_per_grant=%ld granted=%lu",
+                imsi, apn[0] ? apn : "unknown",
+                subscriber.plan_id,
+                (long)balance.data_available,
+                (long)tariff_plan.quota_per_grant,
+                (unsigned long)granted_octets);
 
         /* Write session to MongoDB */
         ocs_db_insert_session(
                 sid ? (char *)sid : "",
-                imsi[0] ? imsi : "",
-                apn[0] ? apn : "",
-                cc_request_number, OCS_DEFAULT_QUOTA_BYTES);
+                imsi, apn[0] ? apn : "",
+                cc_request_number, granted_octets);
 
         return ocs_gy_send_cca_initial(
-                msg, sid, imsi, apn, cc_request_number);
+                msg, sid, imsi, apn, cc_request_number,
+                granted_octets, validity_time);
 
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
@@ -558,13 +690,9 @@ static int ocs_gy_ccr_cb(
                  "returning DIAMETER_UNABLE_TO_COMPLY",
                  cc_request_type);
 
-        CHECK_FCT(fd_msg_new_answer_from_req(
-                fd_g_config->cnf_dict, msg, 0));
-        CHECK_FCT(fd_msg_rescode_set(
-                *msg, "DIAMETER_UNABLE_TO_COMPLY", NULL, NULL, 1));
-        CHECK_FCT(fd_msg_send(msg, NULL, NULL));
-
-        return 0;
+        return ocs_gy_send_error_cca(msg,
+                "DIAMETER_UNABLE_TO_COMPLY",
+                cc_request_type, cc_request_number);
     }
 }
 
