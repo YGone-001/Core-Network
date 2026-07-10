@@ -73,6 +73,16 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets);
 
+/*
+ * Deduct used_octets from balance for the given IMSI.
+ * - If used_octets <= data_available: deduct normally.
+ * - If used_octets > data_available: cap at data_available.
+ * Returns new data_available via *new_available.
+ * Returns *exhausted = 1 if balance is now 0.
+ */
+int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
+        int64_t *new_available, int *exhausted);
+
 #ifdef __cplusplus
 }
 #endif

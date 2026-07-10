@@ -425,3 +425,103 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
     bson_destroy(doc);
     return OGS_OK;
 }
+
+int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
+        int64_t *new_available, int *exhausted)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    bson_error_t error;
+    char timestamp[32];
+
+    int64_t current_available = 0;
+    int64_t current_used = 0;
+    int64_t actual_debit = 0;
+    int64_t after_available = 0;
+    int64_t after_used = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !new_available || !exhausted) return OGS_ERROR;
+
+    *new_available = 0;
+    *exhausted = 0;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Step 1: Read current balance */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "data_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_used") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_used = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    /* Step 2: Calculate actual deduction */
+    if (current_available <= 0) {
+        actual_debit = 0;
+    } else if ((int64_t)used_octets <= current_available) {
+        actual_debit = (int64_t)used_octets;
+    } else {
+        actual_debit = current_available;
+    }
+
+    after_used = current_used + actual_debit;
+    after_available = current_available - actual_debit;
+    if (after_available < 0) after_available = 0;
+
+    /* Step 3: Update balance in MongoDB */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "data_used", BCON_INT64(after_used),
+                "data_available", BCON_INT64(after_available),
+                "updated_at", BCON_UTF8(timestamp),
+            "}",
+            "$inc",
+            "{",
+                "version", BCON_INT64(1),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB debit balance failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    *new_available = after_available;
+    *exhausted = (after_available <= 0) ? 1 : 0;
+
+    ogs_info("[ocs] debit imsi=%s used_octets=%lu "
+             "before_available=%ld after_available=%ld exhausted=%d",
+            imsi, (unsigned long)used_octets,
+            (long)current_available, (long)after_available, *exhausted);
+
+    return OGS_OK;
+}

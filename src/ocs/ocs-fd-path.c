@@ -198,11 +198,14 @@ static int ocs_gy_send_cca_initial(
 
 /*
  * Build and send CCA for CCR-U.
+ * granted_octets: dynamically calculated from remaining balance.
+ * validity_time: from tariff plan or default.
  * Returns DIAMETER_SUCCESS on success, or a Diameter error code.
  */
 static int ocs_gy_send_cca_update(
         struct msg **msg, os0_t sid,
-        char *imsi, char *apn, uint32_t cc_request_number)
+        char *imsi, char *apn, uint32_t cc_request_number,
+        uint64_t granted_octets, uint32_t validity_time)
 {
     struct msg *ans = NULL;
     struct avp *avp = NULL;
@@ -236,8 +239,8 @@ static int ocs_gy_send_cca_update(
     /*
      * Multiple-Services-Credit-Control:
      *   Granted-Service-Unit:
-     *     CC-Total-Octets = OCS_DEFAULT_QUOTA_BYTES
-     *   Validity-Time = OCS_DEFAULT_VALIDITY_TIME
+     *     CC-Total-Octets = granted_octets
+     *   Validity-Time = validity_time
      */
     CHECK_FCT(fd_msg_avp_new(
             ogs_diam_gy_multiple_services_cc, 0, &avp));
@@ -247,7 +250,7 @@ static int ocs_gy_send_cca_update(
 
     /* CC-Total-Octets inside Granted-Service-Unit */
     CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
-    val.u64 = OCS_DEFAULT_QUOTA_BYTES;
+    val.u64 = granted_octets;
     CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
     CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
 
@@ -255,7 +258,7 @@ static int ocs_gy_send_cca_update(
 
     /* Validity-Time inside MSCC */
     CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avpch1));
-    val.u32 = OCS_DEFAULT_VALIDITY_TIME;
+    val.u32 = validity_time;
     CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
     CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
 
@@ -264,12 +267,13 @@ static int ocs_gy_send_cca_update(
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
     CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
 
-    ogs_info("[ocs] CCA-U imsi=%s apn=%s session=%s granted=%d validity=%d",
+    ogs_info("[ocs] CCA-U imsi=%s apn=%s session=%s "
+             "granted=%lu validity=%u",
             imsi ? imsi : "unknown",
             apn ? apn : "unknown",
             sid ? (char *)sid : "unknown",
-            OCS_DEFAULT_QUOTA_BYTES,
-            OCS_DEFAULT_VALIDITY_TIME);
+            (unsigned long)granted_octets,
+            validity_time);
 
     /* Send the answer */
     CHECK_FCT(fd_msg_send(msg, NULL, NULL));
@@ -533,14 +537,20 @@ static int ocs_gy_ccr_cb(
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
         /*
-         * CCR-U: parse Used-Service-Unit, log usage, return CCA-U.
-         * Used-Service-Unit is inside
-         * Multiple-Services-Credit-Control grouped AVP.
+         * CCR-U: parse Used-Service-Unit, deduct balance,
+         * calculate next grant, return CCA-U.
          */
         uint64_t input_octets = 0;
         uint64_t output_octets = 0;
         uint64_t total_octets = 0;
         uint64_t requested_octets = 0;
+
+        ocs_db_subscriber_t subscriber;
+        ocs_db_tariff_plan_t tariff_plan;
+        int64_t new_available = 0;
+        int exhausted = 0;
+        uint64_t granted_octets = 0;
+        uint32_t validity_time = OCS_DEFAULT_VALIDITY_TIME;
 
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
@@ -569,7 +579,7 @@ static int ocs_gy_ccr_cb(
                 total_octets = input_octets + output_octets;
             }
 
-            /* Also log Requested-Service-Unit from MSCC */
+            /* Also parse Requested-Service-Unit from MSCC */
             avpch2 = NULL;
             CHECK_FCT(fd_avp_search_avp(avpch1,
                     ogs_diam_gy_requested_service_unit, &avpch2));
@@ -584,19 +594,25 @@ static int ocs_gy_ccr_cb(
             }
         }
 
-        ogs_info("[ocs] CCR-U imsi=%s apn=%s session=%s "
-                 "cc_request_number=%d "
-                 "input=%lu output=%lu total=%lu requested=%lu",
-                imsi[0] ? imsi : "unknown",
-                apn[0] ? apn : "unknown",
-                sid ? (char *)sid : "unknown",
-                cc_request_number,
-                (unsigned long)input_octets,
-                (unsigned long)output_octets,
-                (unsigned long)total_octets,
-                (unsigned long)requested_octets);
+        /*
+         * Step 1: Deduct balance first to get actual debit amount.
+         * The debit function handles capping at available balance.
+         */
+        if (!imsi[0] ||
+            ocs_db_debit_balance_by_imsi(imsi, total_octets,
+                    &new_available, &exhausted) != OGS_OK) {
+            ogs_warn("[ocs] CCR-U debit failed: imsi=%s",
+                    imsi[0] ? imsi : "unknown");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
 
-        /* Write usage record and update session in MongoDB */
+        /*
+         * Step 2: Write usage record and update session.
+         * Use total_octets as reported by PGW-C (what it consumed).
+         * The balance deduction already capped at available.
+         */
         ocs_db_insert_usage(
                 sid ? (char *)sid : "",
                 imsi[0] ? imsi : "",
@@ -607,8 +623,59 @@ static int ocs_gy_ccr_cb(
                 sid ? (char *)sid : "",
                 cc_request_number, total_octets);
 
+        /* Step 3: Query tariff plan for quota_per_grant */
+        if (ocs_db_find_subscriber_by_imsi(imsi, &subscriber) == OGS_OK &&
+            ocs_db_find_tariff_plan(subscriber.plan_id,
+                    &tariff_plan) == OGS_OK) {
+            validity_time = (uint32_t)tariff_plan.validity_time;
+
+            if (exhausted) {
+                granted_octets = 0;
+            } else if (new_available >= tariff_plan.quota_per_grant) {
+                granted_octets = tariff_plan.quota_per_grant;
+            } else {
+                granted_octets = (uint64_t)new_available;
+            }
+        } else {
+            /* Fallback: use default quota if tariff lookup fails */
+            if (exhausted) {
+                granted_octets = 0;
+            } else if (new_available >= OCS_DEFAULT_QUOTA_BYTES) {
+                granted_octets = OCS_DEFAULT_QUOTA_BYTES;
+            } else {
+                granted_octets = (uint64_t)new_available;
+            }
+        }
+
+        ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+                 "request_number=%d "
+                 "input=%lu output=%lu total=%lu "
+                 "after_available=%ld granted=%lu "
+                 "exhausted=%d result_code=%s",
+                imsi[0] ? imsi : "unknown",
+                apn[0] ? apn : "unknown",
+                cc_request_number,
+                (unsigned long)input_octets,
+                (unsigned long)output_octets,
+                (unsigned long)total_octets,
+                (long)new_available,
+                (unsigned long)granted_octets,
+                exhausted,
+                exhausted ? "4012" : "2001");
+
+        /* Step 4: If balance exhausted, return CREDIT_LIMIT_REACHED */
+        if (exhausted) {
+            ogs_warn("[ocs] CCR-U balance exhausted: imsi=%s "
+                     "after_available=%ld",
+                    imsi, (long)new_available);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_CREDIT_LIMIT_REACHED",
+                    cc_request_type, cc_request_number);
+        }
+
         return ocs_gy_send_cca_update(
-                msg, sid, imsi, apn, cc_request_number);
+                msg, sid, imsi, apn, cc_request_number,
+                granted_octets, validity_time);
 
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
