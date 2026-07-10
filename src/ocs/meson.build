@@ -21,11 +21,13 @@ libocs_sources = files('''
     ocs-event.h
     ocs-sm.h
     ocs-init.h
+    ocs-db.h
 
     ocs-init.c
     ocs-context.c
     ocs-event.c
     ocs-sm.c
+    ocs-db.c
 
     ocs-fd-path.c
 '''.split())
@@ -33,13 +35,15 @@ libocs_sources = files('''
 libocs = static_library('ocs',
     sources : libocs_sources,
     dependencies : [libapp_dep,
-                    libdiameter_gy_dep],
+                    libdiameter_gy_dep,
+                    libdbi_dep],
     install : false)
 
 libocs_dep = declare_dependency(
     link_with : libocs,
     dependencies : [libapp_dep,
-                    libdiameter_gy_dep])
+                    libdiameter_gy_dep,
+                    libdbi_dep])
 
 ocs_sources = files('''
     app-init.c

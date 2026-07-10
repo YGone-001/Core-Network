@@ -21,7 +21,10 @@
 #include "ocs-event.h"
 #include "ocs-sm.h"
 #include "ocs-fd-path.h"
+#include "ocs-db.h"
 #include "ocs-init.h"
+
+#include "ogs-dbi.h"
 
 static ogs_thread_t *thread;
 static void ocs_main(void *data);
@@ -46,6 +49,22 @@ int ocs_initialize(void)
     rv = ocs_context_parse_config();
     if (rv != OGS_OK) return rv;
 
+    if (ogs_app()->db_uri) {
+        rv = ogs_dbi_init(ogs_app()->db_uri);
+        if (rv != OGS_OK) {
+            ogs_error("ogs_dbi_init() failed");
+            return rv;
+        }
+
+        rv = ocs_db_init();
+        if (rv != OGS_OK) {
+            ogs_error("ocs_db_init() failed");
+            return rv;
+        }
+    } else {
+        ogs_warn("No db_uri configured, MongoDB disabled");
+    }
+
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;
 
@@ -66,6 +85,8 @@ void ocs_terminate(void)
     ogs_thread_destroy(thread);
 
     ocs_fd_final();
+    ocs_db_final();
+    ogs_dbi_final();
     ocs_context_final();
     ocs_event_final();
 

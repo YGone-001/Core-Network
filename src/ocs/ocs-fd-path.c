@@ -20,6 +20,7 @@
 #include "ogs-app.h"
 #include "ocs-context.h"
 #include "ocs-fd-path.h"
+#include "ocs-db.h"
 
 #include "ogs-diameter-common.h"
 #include "ogs-diameter-gy.h"
@@ -387,6 +388,13 @@ static int ocs_gy_ccr_cb(
             }
         }
 
+        /* Write session to MongoDB */
+        ocs_db_insert_session(
+                sid ? (char *)sid : "",
+                imsi[0] ? imsi : "",
+                apn[0] ? apn : "",
+                cc_request_number, OCS_DEFAULT_QUOTA_BYTES);
+
         return ocs_gy_send_cca_initial(
                 msg, sid, imsi, apn, cc_request_number);
 
@@ -456,6 +464,17 @@ static int ocs_gy_ccr_cb(
                 (unsigned long)total_octets,
                 (unsigned long)requested_octets);
 
+        /* Write usage record and update session in MongoDB */
+        ocs_db_insert_usage(
+                sid ? (char *)sid : "",
+                imsi[0] ? imsi : "",
+                apn[0] ? apn : "",
+                cc_request_type, cc_request_number,
+                input_octets, output_octets, total_octets);
+        ocs_db_update_session(
+                sid ? (char *)sid : "",
+                cc_request_number, total_octets);
+
         return ocs_gy_send_cca_update(
                 msg, sid, imsi, apn, cc_request_number);
 
@@ -516,6 +535,16 @@ static int ocs_gy_ccr_cb(
                 (unsigned long)input_octets,
                 (unsigned long)output_octets,
                 (unsigned long)total_octets);
+
+        /* Write final usage record and close session in MongoDB */
+        ocs_db_insert_usage(
+                sid ? (char *)sid : "",
+                imsi[0] ? imsi : "",
+                apn[0] ? apn : "",
+                cc_request_type, cc_request_number,
+                input_octets, output_octets, total_octets);
+        ocs_db_close_session(
+                sid ? (char *)sid : "", total_octets);
 
         return ocs_gy_send_cca_terminate(
                 msg, sid, imsi, apn, cc_request_number);

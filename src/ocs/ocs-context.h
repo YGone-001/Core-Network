@@ -37,6 +37,7 @@ typedef struct fd_config_s fd_config_t;
 typedef struct ocs_context_s {
     const char          *diam_conf_path;  /* OCS Diameter conf path */
     ogs_diam_config_t   *diam_config;     /* OCS Diameter config */
+    ogs_thread_mutex_t   db_lock;         /* MongoDB operation lock */
 } ocs_context_t;
 
 void ocs_context_init(void);

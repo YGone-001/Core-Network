@@ -20,6 +20,8 @@
 #include "ocs-context.h"
 #include "ocs-fd-path.h"
 
+#include "ogs-dbi.h"
+
 static ocs_context_t self;
 static ogs_diam_config_t g_diam_conf;
 
@@ -42,9 +44,11 @@ void ocs_context_init(void)
     /* Initialize OCS context */
     memset(&self, 0, sizeof(ocs_context_t));
     self.diam_config = &g_diam_conf;
+    ogs_thread_mutex_init(&self.db_lock);
 
     ogs_log_install_domain(&__ogs_diam_domain, "diam", ogs_core()->log.level);
     ogs_log_install_domain(&__ocs_log_domain, "ocs", ogs_core()->log.level);
+    ogs_log_install_domain(&__ogs_dbi_domain, "dbi", ogs_core()->log.level);
 
     context_initialized = 1;
 }
@@ -52,6 +56,8 @@ void ocs_context_init(void)
 void ocs_context_final(void)
 {
     ogs_assert(context_initialized == 1);
+
+    ogs_thread_mutex_destroy(&self.db_lock);
 
     context_initialized = 0;
 }
