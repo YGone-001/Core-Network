@@ -1074,8 +1074,21 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_assert(pfcp_xact);
                 diam_err = smf_gy_handle_cca_update_request(
                         sess, gy_message, pfcp_xact);
-                if (diam_err != ER_DIAMETER_SUCCESS)
+                if (diam_err != ER_DIAMETER_SUCCESS) {
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
+                } else if (sess->gy.final_unit &&
+                           gy_message->cca.granted.cc_total_octets_present &&
+                           gy_message->cca.granted.cc_total_octets == 0) {
+                    /*
+                     * FUI TERMINATE with zero granted quota:
+                     * OCS has exhausted balance, no more quota to grant.
+                     * Immediately release PFCP session instead of waiting
+                     * for UPF usage report that will never come.
+                     */
+                    ogs_info("[Gy FUI] Balance exhausted, "
+                             "triggering PFCP session deletion");
+                    OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
+                }
                 break;
             }
             break;

@@ -126,12 +126,16 @@ uint32_t smf_gy_handle_cca_initial_request(
         ogs_gtp_xact_t *gtp_xact,
         bool *need_termination)
 {
+    smf_ue_t *smf_ue;
     smf_bearer_t *bearer;
 
     ogs_assert(sess);
     ogs_assert(gy_message);
     ogs_assert(gtp_xact);
     ogs_assert(need_termination);
+
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
 
     ogs_debug("[Gy CCA Initial]");
     ogs_debug("    SGW_S5C_TEID[0x%x] PGW_S5C_TEID[0x%x]",
@@ -165,6 +169,16 @@ uint32_t smf_gy_handle_cca_initial_request(
     urr_update_time(sess, bearer->urr, gy_message);
     urr_update_volume(sess, bearer->urr, gy_message);
     sess->gy.final_unit = gy_message->cca.final.cc_final_action_present;
+
+    if (sess->gy.final_unit) {
+        ogs_info("[Gy FUI] CCA-I imsi=%s dnn=%s "
+                 "final_unit_action=%d granted=%" PRIu64 " "
+                 "action=mark_final_unit",
+                smf_ue->imsi_bcd, sess->session.name,
+                gy_message->cca.final.cc_final_action,
+                gy_message->cca.granted.cc_total_octets_present ?
+                    gy_message->cca.granted.cc_total_octets : 0);
+    }
 
     /* Associate acconting URR each direction PDR: */
     ogs_pfcp_pdr_associate_urr(bearer->ul_pdr, bearer->urr);
@@ -223,6 +237,22 @@ uint32_t smf_gy_handle_cca_update_request(
     urr_update_time(sess, urr, gy_message);
     urr_update_volume(sess, urr, gy_message);
     sess->gy.final_unit = gy_message->cca.final.cc_final_action_present;
+
+    if (sess->gy.final_unit) {
+        smf_ue_t *smf_ue_local = smf_ue_find_by_id(sess->smf_ue_id);
+        ogs_info("[Gy FUI] CCA-U imsi=%s dnn=%s "
+                 "final_unit_action=%d granted=%" PRIu64 " "
+                 "action=%s",
+                smf_ue_local ? smf_ue_local->imsi_bcd : "?",
+                sess->session.name,
+                gy_message->cca.final.cc_final_action,
+                gy_message->cca.granted.cc_total_octets_present ?
+                    gy_message->cca.granted.cc_total_octets : 0,
+                (gy_message->cca.granted.cc_total_octets_present &&
+                 gy_message->cca.granted.cc_total_octets == 0) ?
+                    "release_session" : "mark_final_unit");
+    }
+
     /* Associate accounting URR each direction PDR: */
     ogs_pfcp_pdr_associate_urr(bearer->ul_pdr, urr);
     ogs_pfcp_pdr_associate_urr(bearer->dl_pdr, urr);
