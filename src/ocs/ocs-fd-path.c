@@ -586,6 +586,37 @@ static int ocs_gy_ccr_cb(
                     cc_request_type, cc_request_number);
         }
 
+        /*
+         * CCR-I idempotency: check if a reservation already exists
+         * for this session_id + apn + INITIAL + cc_request_number.
+         * If so, replay the cached CCA without re-reserving.
+         */
+        {
+            int64_t cached_granted = 0;
+            int cached_final_unit = 0;
+            int cached_final_unit_action = 0;
+            uint32_t cached_validity = 0;
+
+            if (ocs_db_find_reservation_by_grant_request(
+                    sid ? (char *)sid : "", apn,
+                    "INITIAL", (int)cc_request_number,
+                    &cached_granted, &cached_final_unit,
+                    &cached_final_unit_action,
+                    &cached_validity) == OGS_OK) {
+                ogs_info("[ocs] CCR-I imsi=%s apn=%s session=%s "
+                         "duplicate=true replay=true "
+                         "cached_granted=%ld cached_final_unit=%s",
+                        imsi, apn,
+                        sid ? (char *)sid : "unknown",
+                        (long)cached_granted,
+                        cached_final_unit ? "true" : "false");
+                return ocs_gy_send_cca_initial(
+                        msg, sid, imsi, apn, cc_request_number,
+                        (uint64_t)cached_granted, cached_validity,
+                        cached_final_unit, cached_final_unit_action);
+            }
+        }
+
         /* data_volume: find balance and authorize */
         if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
             ogs_warn("[ocs] CCR-I balance not found: imsi=%s", imsi);
@@ -633,6 +664,24 @@ static int ocs_gy_ccr_cb(
                     (long)balance.data_available,
                     (long)tariff_plan.quota_per_grant,
                     (unsigned long)granted_octets);
+        }
+
+        /* Reserve quota (moves data_available → data_reserved) */
+        {
+            int64_t before_avail = 0, after_avail = 0;
+            if (ocs_db_reserve_quota(
+                    sid ? (char *)sid : "", imsi, apn,
+                    "INITIAL", (int)cc_request_number,
+                    (int64_t)granted_octets, 2001,
+                    (int32_t)validity_time,
+                    final_unit, final_unit_action,
+                    &before_avail, &after_avail) != OGS_OK) {
+                ogs_warn("[ocs] CCR-I reserve failed: imsi=%s apn=%s",
+                        imsi, apn);
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
         }
 
         ocs_db_insert_session(
@@ -782,19 +831,24 @@ static int ocs_gy_ccr_cb(
 
         if (!strcmp(charging_type, "data_volume")) {
             /*
-             * data_volume APN: deduct balance.
-             * The debit function handles capping at available balance.
+             * data_volume APN: settle previous reservation, then
+             * reserve next grant.
              */
-            if (ocs_db_debit_balance_by_imsi(imsi, total_octets,
+            if (ocs_db_settle_active_reservation(
+                    imsi[0] ? imsi : "",
+                    sid ? (char *)sid : "",
+                    apn[0] ? apn : "",
+                    total_octets,
                     &new_available, &exhausted) != OGS_OK) {
-                ogs_warn("[ocs] CCR-U debit failed: imsi=%s",
-                        imsi[0] ? imsi : "unknown");
+                ogs_warn("[ocs] CCR-U settle failed: imsi=%s session=%s",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
                 return ocs_gy_send_error_cca(msg,
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
             }
         } else if (!strcmp(charging_type, "free")) {
-            /* free APN: no balance deduction */
+            /* free APN: no settlement */
             new_available = 0;
             exhausted = 0;
         } else {
@@ -830,6 +884,23 @@ static int ocs_gy_ccr_cb(
             granted_octets = (uint64_t)new_available;
             final_unit = 1;
             final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
+        }
+
+        /* Reserve next grant for data_volume APN */
+        if (!strcmp(charging_type, "data_volume") && granted_octets > 0) {
+            int64_t before_avail = 0, after_avail = 0;
+            if (ocs_db_reserve_quota(
+                    sid ? (char *)sid : "",
+                    imsi[0] ? imsi : "",
+                    apn[0] ? apn : "",
+                    "UPDATE", (int)cc_request_number,
+                    (int64_t)granted_octets, 2001,
+                    (int32_t)validity_time,
+                    final_unit, final_unit_action,
+                    &before_avail, &after_avail) == OGS_OK) {
+                /* Update new_available to reflect post-reserve state */
+                new_available = after_avail;
+            }
         }
 
         /*
@@ -995,14 +1066,18 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
-         * Deduct final usage from balance only if data_volume.
+         * Settle final usage from active reservation for data_volume.
          * SMF CCR-T sends incremental delta since last CCR-U,
          * so this is safe (no double-counting).
          */
-        if (!strcmp(charging_type, "data_volume") &&
-            imsi[0] && total_octets > 0) {
-            ocs_db_debit_balance_by_imsi(imsi, total_octets,
-                    &new_available, &exhausted);
+        if (!strcmp(charging_type, "data_volume") && imsi[0]) {
+            ocs_db_settle_active_reservation(
+                    imsi, sid ? (char *)sid : "",
+                    apn[0] ? apn : "",
+                    total_octets, &new_available, &exhausted);
+            /* Close any remaining active reservations */
+            ocs_db_close_reservations_by_session(
+                    sid ? (char *)sid : "");
         }
 
         if (!strcmp(charging_type, "data_volume")) {

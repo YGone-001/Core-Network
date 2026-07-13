@@ -137,6 +137,77 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
 int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
         int64_t *new_available, int *exhausted);
 
+/*
+ * Reservation management functions for Phase 13.
+ *
+ * Balance invariant: data_total = data_used + data_reserved + data_available
+ *
+ * Lifecycle:
+ *   CCR-I → ocs_db_reserve_quota()      (reserve, create active reservation)
+ *   CCR-U → ocs_db_settle_active()      (settle previous reservation)
+ *         → ocs_db_reserve_quota()      (reserve next grant)
+ *   CCR-T → ocs_db_settle_active()      (settle final reservation)
+ *         → ocs_db_close_reservations() (close any remaining)
+ */
+
+/*
+ * Find an existing reservation for the given grant request.
+ * Used for CCR-I idempotency: session_id + apn + grant_cc_request_type
+ * + grant_cc_request_number.
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_find_reservation_by_grant_request(
+        const char *session_id, const char *apn,
+        const char *grant_cc_request_type, int grant_cc_request_number,
+        int64_t *granted_octets, int *final_unit, int *final_unit_action,
+        uint32_t *validity_time);
+
+/*
+ * Reserve quota: move grant_octets from data_available to data_reserved.
+ * Creates a new ocs_reservations document with state=active.
+ * Only for charging_type=data_volume. If grant_octets == 0, no-op.
+ * Returns OGS_OK on success.
+ */
+int ocs_db_reserve_quota(const char *session_id, const char *imsi,
+        const char *apn, const char *grant_cc_request_type,
+        int grant_cc_request_number,
+        int64_t grant_octets, int result_code, int32_t validity_time,
+        int final_unit, int final_unit_action,
+        int64_t *before_available, int64_t *after_available);
+
+/*
+ * Get the active reservation for a session + apn.
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_get_active_reservation(const char *session_id, const char *apn,
+        int64_t *reserved_octets, int64_t *used_octets);
+
+/*
+ * Settle the active reservation for a session + apn.
+ * Calculates actual debit and overuse, updates balance.
+ * Reservation state → settled.
+ * Returns new data_available and exhausted flag.
+ */
+int ocs_db_settle_active_reservation(const char *imsi,
+        const char *session_id, const char *apn,
+        uint64_t used_octets,
+        int64_t *new_available, int *exhausted);
+
+/*
+ * Release an active reservation without settlement.
+ * Returns reserved - used back to data_available.
+ * Reservation state → released.
+ */
+int ocs_db_release_active_reservation(const char *imsi,
+        const char *session_id, const char *apn);
+
+/*
+ * Close all active reservations for a session.
+ * Used during CCR-T to clean up. Does not modify balance
+ * (settlement should have been done first).
+ */
+int ocs_db_close_reservations_by_session(const char *session_id);
+
 #ifdef __cplusplus
 }
 #endif

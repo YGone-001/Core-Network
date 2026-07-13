@@ -29,6 +29,7 @@ static struct {
         void *subscriber;   /* mongoc_collection_t* for ocs_subscribers */
         void *balance;      /* mongoc_collection_t* for ocs_balances */
         void *tariff_plan;  /* mongoc_collection_t* for ocs_tariff_plans */
+        void *reservation;  /* mongoc_collection_t* for ocs_reservations */
     } collection;
 } db_state;
 
@@ -93,11 +94,20 @@ int ocs_db_init(void)
         return OGS_ERROR;
     }
 
+    db_state.collection.reservation =
+        mongoc_client_get_collection(client, ogs_mongoc()->name,
+                "ocs_reservations");
+    if (!db_state.collection.reservation) {
+        ogs_error("Failed to open ocs_reservations collection");
+        return OGS_ERROR;
+    }
+
     db_state.initialized = true;
 
     ogs_info("[ocs] MongoDB collections initialized: "
              "ocs_sessions, ocs_usage_records, "
-             "ocs_subscribers, ocs_balances, ocs_tariff_plans");
+             "ocs_subscribers, ocs_balances, ocs_tariff_plans, "
+             "ocs_reservations");
 
     return OGS_OK;
 }
@@ -119,6 +129,9 @@ void ocs_db_final(void)
     if (db_state.collection.tariff_plan)
         mongoc_collection_destroy(
                 (mongoc_collection_t *)db_state.collection.tariff_plan);
+    if (db_state.collection.reservation)
+        mongoc_collection_destroy(
+                (mongoc_collection_t *)db_state.collection.reservation);
 
     db_state.initialized = false;
 }
@@ -787,6 +800,695 @@ int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
              "before_available=%ld after_available=%ld exhausted=%d",
             imsi, (unsigned long)used_octets,
             (long)current_available, (long)after_available, *exhausted);
+
+    return OGS_OK;
+}
+
+/*
+ * Find an existing reservation for the given grant request key.
+ * Used for CCR-I idempotency check.
+ */
+int ocs_db_find_reservation_by_grant_request(
+        const char *session_id, const char *apn,
+        const char *grant_cc_request_type, int grant_cc_request_number,
+        int64_t *granted_octets, int *final_unit, int *final_unit_action,
+        uint32_t *validity_time)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !apn || !grant_cc_request_type) return OGS_ERROR;
+    if (!granted_octets || !final_unit || !final_unit_action || !validity_time)
+        return OGS_ERROR;
+
+    *granted_octets = 0;
+    *final_unit = 0;
+    *final_unit_action = 0;
+    *validity_time = 0;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "apn", BCON_UTF8(apn),
+            "grant_cc_request_type", BCON_UTF8(grant_cc_request_type),
+            "grant_cc_request_number", BCON_INT32(grant_cc_request_number));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "granted_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            *granted_octets = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "final_unit") &&
+            BSON_ITER_HOLDS_BOOL(&iter))
+            *final_unit = bson_iter_bool(&iter) ? 1 : 0;
+        if (bson_iter_init_find(&iter, doc, "final_unit_action") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            *final_unit_action = bson_iter_int32(&iter);
+        if (bson_iter_init_find(&iter, doc, "validity_time") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            *validity_time = (uint32_t)bson_iter_int32(&iter);
+        found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
+/*
+ * Reserve quota: move grant_octets from data_available to data_reserved.
+ * Creates a new reservation document with state=active.
+ */
+int ocs_db_reserve_quota(const char *session_id, const char *imsi,
+        const char *apn, const char *grant_cc_request_type,
+        int grant_cc_request_number,
+        int64_t grant_octets, int result_code, int32_t validity_time,
+        int final_unit, int final_unit_action,
+        int64_t *before_available, int64_t *after_available)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *opts = NULL;
+    bson_t *doc = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *rdoc = NULL;
+    bson_iter_t iter;
+    bson_error_t error;
+    char timestamp[32];
+
+    int64_t current_available = 0;
+    int64_t actual_grant = 0;
+    int64_t new_available = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !imsi || !apn || !grant_cc_request_type) return OGS_ERROR;
+    if (before_available) *before_available = 0;
+    if (after_available) *after_available = 0;
+
+    /* If grant is 0, nothing to reserve */
+    if (grant_octets <= 0) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Read current balance */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &rdoc)) {
+        if (bson_iter_init_find(&iter, rdoc, "data_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_available = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    if (before_available) *before_available = current_available;
+
+    /* Cap grant at available balance */
+    if (grant_octets > current_available)
+        actual_grant = current_available;
+    else
+        actual_grant = grant_octets;
+
+    if (actual_grant <= 0) {
+        ogs_warn("[ocs] reserve_quota imsi=%s session=%s "
+                 "no available balance (available=%ld)",
+                imsi, session_id, (long)current_available);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        return OGS_ERROR;
+    }
+
+    new_available = current_available - actual_grant;
+
+    /* Update balance: data_reserved += actual_grant, data_available -= actual_grant */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "data_reserved", BCON_INT64(actual_grant),
+                "data_available", BCON_INT64(-actual_grant),
+                "version", BCON_INT64(1),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] reserve_quota balance update failed: %s",
+                error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    bson_destroy(query);
+    bson_destroy(update);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    /* Insert reservation document */
+    doc = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "imsi", BCON_UTF8(imsi),
+            "apn", BCON_UTF8(apn),
+            "charging_type", BCON_UTF8("data_volume"),
+            "grant_cc_request_type", BCON_UTF8(grant_cc_request_type),
+            "grant_cc_request_number", BCON_INT32(grant_cc_request_number),
+            "reserved_octets", BCON_INT64(actual_grant),
+            "used_octets", BCON_INT64(0),
+            "released_octets", BCON_INT64(0),
+            "overuse_octets", BCON_INT64(0),
+            "result_code", BCON_INT32(result_code),
+            "granted_octets", BCON_INT64(actual_grant),
+            "validity_time", BCON_INT32(validity_time),
+            "final_unit", BCON_BOOL(final_unit ? true : false),
+            "final_unit_action", BCON_INT32(final_unit_action),
+            "state", BCON_UTF8("active"),
+            "created_at", BCON_UTF8(timestamp),
+            "updated_at", BCON_UTF8(timestamp),
+            "settled_at", BCON_NULL,
+            "closed_at", BCON_NULL);
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] reserve_quota insert failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
+
+    if (after_available) *after_available = new_available;
+
+    ogs_info("[ocs] reserve_quota imsi=%s session=%s apn=%s "
+             "grant=%ld before_available=%ld after_available=%ld "
+             "final_unit=%s",
+            imsi, session_id, apn,
+            (long)actual_grant,
+            (long)current_available, (long)new_available,
+            final_unit ? "true" : "false");
+
+    return OGS_OK;
+}
+
+/*
+ * Get the active reservation for a session + apn.
+ */
+int ocs_db_get_active_reservation(const char *session_id, const char *apn,
+        int64_t *reserved_octets, int64_t *used_octets)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !apn) return OGS_ERROR;
+    if (reserved_octets) *reserved_octets = 0;
+    if (used_octets) *used_octets = 0;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "apn", BCON_UTF8(apn),
+            "state", BCON_UTF8("active"));
+    opts = BCON_NEW(
+            "limit", BCON_INT64(1),
+            "sort", "{", "created_at", BCON_INT32(-1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "reserved_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter)) {
+            if (reserved_octets) *reserved_octets = bson_iter_int64(&iter);
+        }
+        if (bson_iter_init_find(&iter, doc, "used_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter)) {
+            if (used_octets) *used_octets = bson_iter_int64(&iter);
+        }
+        found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
+/*
+ * Settle the active reservation for a session + apn.
+ * Calculates actual debit, updates balance, marks reservation as settled.
+ */
+int ocs_db_settle_active_reservation(const char *imsi,
+        const char *session_id, const char *apn,
+        uint64_t used_octets,
+        int64_t *new_available, int *exhausted)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    bson_error_t error;
+    char timestamp[32];
+
+    int64_t reserved = 0;
+    int64_t current_used = 0;
+    int64_t current_available = 0;
+    int64_t current_reserved = 0;
+    int64_t actual_debit = 0;
+    int64_t released = 0;
+    int64_t overuse = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !session_id || !apn) return OGS_ERROR;
+    if (new_available) *new_available = 0;
+    if (exhausted) *exhausted = 0;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Step 1: Read active reservation */
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "apn", BCON_UTF8(apn),
+            "state", BCON_UTF8("active"));
+    opts = BCON_NEW(
+            "limit", BCON_INT64(1),
+            "sort", "{", "created_at", BCON_INT32(-1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "reserved_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            reserved = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    if (reserved <= 0) {
+        ogs_warn("[ocs] settle_reservation imsi=%s session=%s "
+                 "no active reservation found",
+                imsi, session_id);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        return OGS_ERROR;
+    }
+
+    /* Step 2: Calculate debit, release, overuse */
+    if ((int64_t)used_octets <= reserved) {
+        actual_debit = (int64_t)used_octets;
+        released = reserved - (int64_t)used_octets;
+        overuse = 0;
+    } else {
+        overuse = (int64_t)used_octets - reserved;
+        actual_debit = reserved;  /* will add capped overuse below */
+        released = 0;
+    }
+
+    /* Step 3: Read current balance */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "data_used") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_used = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_reserved") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_reserved = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_available = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    /* Handle overuse: cap at available balance */
+    if (overuse > 0) {
+        int64_t overuse_charge = (overuse <= current_available) ?
+                overuse : current_available;
+        actual_debit += overuse_charge;
+        released = -overuse_charge;  /* negative = additional deduction */
+    }
+
+    {
+        int64_t new_used = current_used + actual_debit;
+        int64_t new_reserved = current_reserved - reserved;
+        int64_t new_avail = current_available + released;
+
+        if (new_reserved < 0) new_reserved = 0;
+        if (new_avail < 0) new_avail = 0;
+
+        /* Step 4: Update balance */
+        query = BCON_NEW("imsi", BCON_UTF8(imsi));
+        update = BCON_NEW(
+                "$set",
+                "{",
+                    "data_used", BCON_INT64(new_used),
+                    "data_reserved", BCON_INT64(new_reserved),
+                    "data_available", BCON_INT64(new_avail),
+                    "updated_at", BCON_UTF8(timestamp),
+                "}",
+                "$inc",
+                "{",
+                    "version", BCON_INT64(1),
+                "}");
+
+        if (!mongoc_collection_update(
+                (mongoc_collection_t *)db_state.collection.balance,
+                MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+            ogs_error("[ocs] settle_reservation balance update failed: %s",
+                    error.message);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(query);
+            bson_destroy(update);
+            return OGS_ERROR;
+        }
+        bson_destroy(query);
+        bson_destroy(update);
+
+        /* Step 5: Update reservation document */
+        query = BCON_NEW(
+                "session_id", BCON_UTF8(session_id),
+                "apn", BCON_UTF8(apn),
+                "state", BCON_UTF8("active"));
+        update = BCON_NEW(
+                "$set",
+                "{",
+                    "state", BCON_UTF8("settled"),
+                    "used_octets", BCON_INT64((int64_t)used_octets),
+                    "released_octets", BCON_INT64(
+                            (released >= 0) ? released : 0),
+                    "overuse_octets", BCON_INT64(overuse),
+                    "updated_at", BCON_UTF8(timestamp),
+                    "settled_at", BCON_UTF8(timestamp),
+                "}");
+
+        if (!mongoc_collection_update(
+                (mongoc_collection_t *)db_state.collection.reservation,
+                MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+            ogs_error("[ocs] settle_reservation update failed: %s",
+                    error.message);
+        }
+        bson_destroy(query);
+        bson_destroy(update);
+
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+
+        if (new_available) *new_available = new_avail;
+        if (exhausted) *exhausted = (new_avail <= 0) ? 1 : 0;
+
+        ogs_info("[ocs] settle_reservation imsi=%s session=%s apn=%s "
+                 "used=%lu reserved=%ld actual_debit=%ld "
+                 "released=%ld overuse=%ld "
+                 "new_available=%ld exhausted=%d",
+                imsi, session_id, apn,
+                (unsigned long)used_octets, (long)reserved,
+                (long)actual_debit,
+                (long)((released >= 0) ? released : 0),
+                (long)overuse,
+                (long)new_avail, *exhausted);
+    }
+
+    return OGS_OK;
+}
+
+/*
+ * Release an active reservation without settlement.
+ * Returns reserved - used back to data_available.
+ */
+int ocs_db_release_active_reservation(const char *imsi,
+        const char *session_id, const char *apn)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    bson_error_t error;
+    char timestamp[32];
+
+    int64_t reserved = 0;
+    int64_t used = 0;
+    int64_t current_available = 0;
+    int64_t current_reserved = 0;
+    int64_t return_amount = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !session_id || !apn) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Read active reservation */
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "apn", BCON_UTF8(apn),
+            "state", BCON_UTF8("active"));
+    opts = BCON_NEW(
+            "limit", BCON_INT64(1),
+            "sort", "{", "created_at", BCON_INT32(-1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "reserved_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            reserved = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "used_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            used = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return_amount = reserved - used;
+    if (return_amount <= 0) {
+        /* Nothing to release, just close the reservation */
+        query = BCON_NEW(
+                "session_id", BCON_UTF8(session_id),
+                "apn", BCON_UTF8(apn),
+                "state", BCON_UTF8("active"));
+        update = BCON_NEW(
+                "$set",
+                "{",
+                    "state", BCON_UTF8("released"),
+                    "updated_at", BCON_UTF8(timestamp),
+                    "closed_at", BCON_UTF8(timestamp),
+                "}");
+        mongoc_collection_update(
+                (mongoc_collection_t *)db_state.collection.reservation,
+                MONGOC_UPDATE_NONE, query, update, NULL, &error);
+        bson_destroy(query);
+        bson_destroy(update);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        return OGS_OK;
+    }
+
+    /* Read current balance */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "data_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_reserved") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            current_reserved = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    /* Update balance: return unused to available */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "data_available", BCON_INT64(current_available + return_amount),
+                "data_reserved", BCON_INT64(current_reserved - reserved),
+                "updated_at", BCON_UTF8(timestamp),
+            "}",
+            "$inc",
+            "{",
+                "version", BCON_INT64(1),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] release_reservation balance update failed: %s",
+                error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    bson_destroy(query);
+    bson_destroy(update);
+
+    /* Mark reservation as released */
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "apn", BCON_UTF8(apn),
+            "state", BCON_UTF8("active"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "state", BCON_UTF8("released"),
+                "released_octets", BCON_INT64(return_amount),
+                "updated_at", BCON_UTF8(timestamp),
+                "closed_at", BCON_UTF8(timestamp),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] release_reservation update failed: %s",
+                error.message);
+    }
+    bson_destroy(query);
+    bson_destroy(update);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    ogs_info("[ocs] release_reservation imsi=%s session=%s apn=%s "
+             "reserved=%ld used=%ld returned=%ld",
+            imsi, session_id, apn,
+            (long)reserved, (long)used, (long)return_amount);
+
+    return OGS_OK;
+}
+
+/*
+ * Close all active reservations for a session.
+ * Does not modify balance (settlement should have been done first).
+ */
+int ocs_db_close_reservations_by_session(const char *session_id)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_error_t error;
+    char timestamp[32];
+    int closed_count = 0;
+    int i;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /*
+     * Loop: find an active reservation, then close it, repeat.
+     * MONGOC_UPDATE_MULTI is not available in this libmongoc version.
+     * Max 16 iterations as safety bound (normally 0-2 per session).
+     */
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    for (i = 0; i < 16; i++) {
+        bson_t *find_query = BCON_NEW(
+                "session_id", BCON_UTF8(session_id),
+                "state", BCON_UTF8("active"));
+        bson_t *find_opts = BCON_NEW(
+                "limit", BCON_INT64(1),
+                "projection", "{", "_id", BCON_INT32(1), "}");
+        mongoc_cursor_t *cursor = NULL;
+        const bson_t *doc = NULL;
+        int found = 0;
+
+        cursor = mongoc_collection_find_with_opts(
+                (mongoc_collection_t *)db_state.collection.reservation,
+                find_query, find_opts, NULL);
+
+        found = mongoc_cursor_next(cursor, &doc) ? 1 : 0;
+        mongoc_cursor_destroy(cursor);
+        bson_destroy(find_query);
+        bson_destroy(find_opts);
+
+        if (!found) break;
+
+        /* Close this reservation */
+        {
+            bson_t *query = BCON_NEW(
+                    "session_id", BCON_UTF8(session_id),
+                    "state", BCON_UTF8("active"));
+            bson_t *update = BCON_NEW(
+                    "$set",
+                    "{",
+                        "state", BCON_UTF8("closed"),
+                        "updated_at", BCON_UTF8(timestamp),
+                        "closed_at", BCON_UTF8(timestamp),
+                    "}");
+
+            if (!mongoc_collection_update(
+                    (mongoc_collection_t *)db_state.collection.reservation,
+                    MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+                ogs_error("[ocs] close_reservations update failed: %s",
+                        error.message);
+                bson_destroy(query);
+                bson_destroy(update);
+                break;
+            }
+            bson_destroy(query);
+            bson_destroy(update);
+            closed_count++;
+        }
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    ogs_info("[ocs] close_reservations session=%s closed=%d",
+            session_id, closed_count);
 
     return OGS_OK;
 }
