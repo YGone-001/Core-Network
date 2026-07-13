@@ -446,6 +446,7 @@ static int ocs_gy_ccr_cb(
         ocs_db_subscriber_t subscriber;
         ocs_db_balance_t balance;
         ocs_db_tariff_plan_t tariff_plan;
+        ocs_db_tariff_rule_t rule;
 
         /* Log Requested-Service-Unit from CCR-I */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -479,15 +480,7 @@ static int ocs_gy_ccr_cb(
                     cc_request_type, cc_request_number);
         }
 
-        /* Step 3: Find balance by IMSI */
-        if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
-            ogs_warn("[ocs] CCR-I balance not found: imsi=%s", imsi);
-            return ocs_gy_send_error_cca(msg,
-                    "DIAMETER_UNABLE_TO_COMPLY",
-                    cc_request_type, cc_request_number);
-        }
-
-        /* Step 4: Find tariff plan */
+        /* Step 3: Find tariff plan */
         if (ocs_db_find_tariff_plan(subscriber.plan_id,
                 &tariff_plan) != OGS_OK) {
             ogs_warn("[ocs] CCR-I tariff plan not found: "
@@ -498,7 +491,58 @@ static int ocs_gy_ccr_cb(
                     cc_request_type, cc_request_number);
         }
 
-        /* Step 5: Calculate granted octets based on balance */
+        /* Step 4: Find tariff rule for this APN */
+        if (!apn[0] ||
+            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
+                    apn, &rule) != OGS_OK) {
+            ogs_warn("[ocs] CCR-I tariff rule not found: "
+                     "imsi=%s plan_id=%s apn=%s",
+                    imsi, subscriber.plan_id,
+                    apn[0] ? apn : "unknown");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Step 5: Branch on charging_type */
+        if (!strcmp(rule.charging_type, "free")) {
+            /* Free APN: grant full quota, no balance check */
+            granted_octets = (uint64_t)rule.quota_per_grant;
+            validity_time = (uint32_t)rule.validity_time;
+
+            ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
+                     "charging_type=free granted=%lu",
+                    imsi, apn, subscriber.plan_id,
+                    (unsigned long)granted_octets);
+
+            ocs_db_insert_session(
+                    sid ? (char *)sid : "",
+                    imsi, apn,
+                    cc_request_number, granted_octets);
+
+            return ocs_gy_send_cca_initial(
+                    msg, sid, imsi, apn, cc_request_number,
+                    granted_octets, validity_time);
+        }
+
+        if (strcmp(rule.charging_type, "data_volume") != 0) {
+            /* Unknown charging_type: reject */
+            ogs_warn("[ocs] CCR-I unsupported charging_type: "
+                     "imsi=%s apn=%s charging_type=%s",
+                    imsi, apn, rule.charging_type);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* data_volume: find balance and authorize */
+        if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
+            ogs_warn("[ocs] CCR-I balance not found: imsi=%s", imsi);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
         if (balance.data_available <= 0) {
             ogs_warn("[ocs] CCR-I no balance: imsi=%s "
                      "data_available=%ld",
@@ -517,17 +561,16 @@ static int ocs_gy_ccr_cb(
         validity_time = (uint32_t)tariff_plan.validity_time;
 
         ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
+                 "charging_type=data_volume "
                  "data_available=%ld quota_per_grant=%ld granted=%lu",
-                imsi, apn[0] ? apn : "unknown",
-                subscriber.plan_id,
+                imsi, apn, subscriber.plan_id,
                 (long)balance.data_available,
                 (long)tariff_plan.quota_per_grant,
                 (unsigned long)granted_octets);
 
-        /* Write session to MongoDB */
         ocs_db_insert_session(
                 sid ? (char *)sid : "",
-                imsi, apn[0] ? apn : "",
+                imsi, apn,
                 cc_request_number, granted_octets);
 
         return ocs_gy_send_cca_initial(
@@ -547,10 +590,12 @@ static int ocs_gy_ccr_cb(
 
         ocs_db_subscriber_t subscriber;
         ocs_db_tariff_plan_t tariff_plan;
+        ocs_db_tariff_rule_t rule;
         int64_t new_available = 0;
         int exhausted = 0;
         uint64_t granted_octets = 0;
         uint32_t validity_time = OCS_DEFAULT_VALIDITY_TIME;
+        const char *charging_type = NULL;
 
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
@@ -594,76 +639,125 @@ static int ocs_gy_ccr_cb(
             }
         }
 
-        /*
-         * Step 1: Deduct balance first to get actual debit amount.
-         * The debit function handles capping at available balance.
-         */
+        /* Step 0: Look up subscriber, tariff plan, and APN rule */
         if (!imsi[0] ||
-            ocs_db_debit_balance_by_imsi(imsi, total_octets,
-                    &new_available, &exhausted) != OGS_OK) {
-            ogs_warn("[ocs] CCR-U debit failed: imsi=%s",
+            ocs_db_find_subscriber_by_imsi(imsi, &subscriber) != OGS_OK) {
+            ogs_warn("[ocs] CCR-U subscriber not found: imsi=%s",
                     imsi[0] ? imsi : "unknown");
             return ocs_gy_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
                     cc_request_type, cc_request_number);
         }
 
+        if (ocs_db_find_tariff_plan(subscriber.plan_id,
+                &tariff_plan) != OGS_OK) {
+            ogs_warn("[ocs] CCR-U tariff plan not found: imsi=%s plan_id=%s",
+                    imsi, subscriber.plan_id);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        if (!apn[0] ||
+            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
+                    apn, &rule) != OGS_OK) {
+            ogs_warn("[ocs] CCR-U tariff rule not found: imsi=%s apn=%s",
+                    imsi, apn[0] ? apn : "unknown");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        charging_type = rule.charging_type;
+        validity_time = (uint32_t)tariff_plan.validity_time;
+
+        if (!strcmp(charging_type, "data_volume")) {
+            /*
+             * data_volume APN: deduct balance.
+             * The debit function handles capping at available balance.
+             */
+            if (ocs_db_debit_balance_by_imsi(imsi, total_octets,
+                    &new_available, &exhausted) != OGS_OK) {
+                ogs_warn("[ocs] CCR-U debit failed: imsi=%s",
+                        imsi[0] ? imsi : "unknown");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+        } else if (!strcmp(charging_type, "free")) {
+            /* free APN: no balance deduction */
+            new_available = 0;
+            exhausted = 0;
+        } else {
+            ogs_warn("[ocs] CCR-U unsupported charging_type: "
+                     "imsi=%s apn=%s charging_type=%s",
+                    imsi, apn, charging_type);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
         /*
-         * Step 2: Write usage record and update session.
+         * Write usage record and update session.
          * Use total_octets as reported by PGW-C (what it consumed).
-         * The balance deduction already capped at available.
          */
         ocs_db_insert_usage(
                 sid ? (char *)sid : "",
                 imsi[0] ? imsi : "",
                 apn[0] ? apn : "",
                 cc_request_type, cc_request_number,
-                input_octets, output_octets, total_octets);
+                input_octets, output_octets, total_octets,
+                charging_type);
         ocs_db_update_session(
                 sid ? (char *)sid : "",
                 cc_request_number, total_octets);
 
-        /* Step 3: Query tariff plan for quota_per_grant */
-        if (ocs_db_find_subscriber_by_imsi(imsi, &subscriber) == OGS_OK &&
-            ocs_db_find_tariff_plan(subscriber.plan_id,
-                    &tariff_plan) == OGS_OK) {
-            validity_time = (uint32_t)tariff_plan.validity_time;
-
-            if (exhausted) {
-                granted_octets = 0;
-            } else if (new_available >= tariff_plan.quota_per_grant) {
-                granted_octets = tariff_plan.quota_per_grant;
-            } else {
-                granted_octets = (uint64_t)new_available;
-            }
+        /* Calculate next grant */
+        if (!strcmp(charging_type, "free")) {
+            /* Free APN: always grant full quota */
+            granted_octets = (uint64_t)tariff_plan.quota_per_grant;
+        } else if (exhausted) {
+            granted_octets = 0;
+        } else if (new_available >= tariff_plan.quota_per_grant) {
+            granted_octets = tariff_plan.quota_per_grant;
         } else {
-            /* Fallback: use default quota if tariff lookup fails */
-            if (exhausted) {
-                granted_octets = 0;
-            } else if (new_available >= OCS_DEFAULT_QUOTA_BYTES) {
-                granted_octets = OCS_DEFAULT_QUOTA_BYTES;
-            } else {
-                granted_octets = (uint64_t)new_available;
-            }
+            granted_octets = (uint64_t)new_available;
         }
 
-        ogs_info("[ocs] CCR-U imsi=%s apn=%s "
-                 "request_number=%d "
-                 "input=%lu output=%lu total=%lu "
-                 "after_available=%ld granted=%lu "
-                 "exhausted=%d result_code=%s",
-                imsi[0] ? imsi : "unknown",
-                apn[0] ? apn : "unknown",
-                cc_request_number,
-                (unsigned long)input_octets,
-                (unsigned long)output_octets,
-                (unsigned long)total_octets,
-                (long)new_available,
-                (unsigned long)granted_octets,
-                exhausted,
-                exhausted ? "4012" : "2001");
+        if (!strcmp(charging_type, "data_volume")) {
+            ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+                     "request_number=%d "
+                     "input=%lu output=%lu total=%lu "
+                     "after_available=%ld granted=%lu "
+                     "charging_type=%s exhausted=%d result_code=%s",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    cc_request_number,
+                    (unsigned long)input_octets,
+                    (unsigned long)output_octets,
+                    (unsigned long)total_octets,
+                    (long)new_available,
+                    (unsigned long)granted_octets,
+                    charging_type,
+                    exhausted,
+                    exhausted ? "4012" : "2001");
+        } else {
+            ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+                     "request_number=%d "
+                     "input=%lu output=%lu total=%lu "
+                     "charged=false granted=%lu "
+                     "charging_type=%s result_code=2001",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    cc_request_number,
+                    (unsigned long)input_octets,
+                    (unsigned long)output_octets,
+                    (unsigned long)total_octets,
+                    (unsigned long)granted_octets,
+                    charging_type);
+        }
 
-        /* Step 4: If balance exhausted, return CREDIT_LIMIT_REACHED */
+        /* If balance exhausted, return CREDIT_LIMIT_REACHED */
         if (exhausted) {
             ogs_warn("[ocs] CCR-U balance exhausted: imsi=%s "
                      "after_available=%ld",
@@ -692,6 +786,9 @@ static int ocs_gy_ccr_cb(
         uint64_t total_octets = 0;
         int64_t new_available = 0;
         int exhausted = 0;
+        ocs_db_subscriber_t subscriber;
+        ocs_db_tariff_rule_t rule;
+        const char *charging_type = NULL;
 
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
@@ -731,28 +828,55 @@ static int ocs_gy_ccr_cb(
             }
         }
 
+        /* Look up tariff rule for this APN */
+        if (imsi[0] &&
+            ocs_db_find_subscriber_by_imsi(imsi, &subscriber) == OGS_OK &&
+            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
+                    apn[0] ? apn : "", &rule) == OGS_OK) {
+            charging_type = rule.charging_type;
+        } else {
+            charging_type = "unknown";
+        }
+
         /*
-         * Deduct final usage from balance.
+         * Deduct final usage from balance only if data_volume.
          * SMF CCR-T sends incremental delta since last CCR-U,
          * so this is safe (no double-counting).
          */
-        if (imsi[0] && total_octets > 0) {
+        if (!strcmp(charging_type, "data_volume") &&
+            imsi[0] && total_octets > 0) {
             ocs_db_debit_balance_by_imsi(imsi, total_octets,
                     &new_available, &exhausted);
         }
 
-        ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
-                 "cc_request_number=%d "
-                 "input=%lu output=%lu total=%lu "
-                 "after_available=%ld state=closed",
-                imsi[0] ? imsi : "unknown",
-                apn[0] ? apn : "unknown",
-                sid ? (char *)sid : "unknown",
-                cc_request_number,
-                (unsigned long)input_octets,
-                (unsigned long)output_octets,
-                (unsigned long)total_octets,
-                (long)new_available);
+        if (!strcmp(charging_type, "data_volume")) {
+            ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+                     "cc_request_number=%d "
+                     "input=%lu output=%lu total=%lu "
+                     "after_available=%ld charging_type=%s state=closed",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number,
+                    (unsigned long)input_octets,
+                    (unsigned long)output_octets,
+                    (unsigned long)total_octets,
+                    (long)new_available,
+                    charging_type);
+        } else {
+            ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+                     "cc_request_number=%d "
+                     "input=%lu output=%lu total=%lu "
+                     "charged=false charging_type=%s state=closed",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number,
+                    (unsigned long)input_octets,
+                    (unsigned long)output_octets,
+                    (unsigned long)total_octets,
+                    charging_type);
+        }
 
         /* Write final usage record and close session in MongoDB */
         ocs_db_insert_usage(
@@ -760,7 +884,8 @@ static int ocs_gy_ccr_cb(
                 imsi[0] ? imsi : "",
                 apn[0] ? apn : "",
                 cc_request_type, cc_request_number,
-                input_octets, output_octets, total_octets);
+                input_octets, output_octets, total_octets,
+                charging_type);
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
 

@@ -51,6 +51,18 @@ typedef struct ocs_db_tariff_plan_s {
     int64_t volume_threshold;
 } ocs_db_tariff_plan_t;
 
+/* Single APN tariff rule from ocs_tariff_plans.rules[] */
+typedef struct ocs_db_tariff_rule_s {
+    char apn[100];
+    int64_t rating_group;
+    int64_t service_identifier;
+    char unit[16];
+    int64_t quota_per_grant;
+    int64_t validity_time;
+    int64_t volume_threshold;
+    char charging_type[32];
+} ocs_db_tariff_rule_t;
+
 int ocs_db_init(void);
 void ocs_db_final(void);
 
@@ -60,6 +72,9 @@ int ocs_db_find_balance_by_imsi(const char *imsi,
         ocs_db_balance_t *bal);
 int ocs_db_find_tariff_plan(const char *plan_id,
         ocs_db_tariff_plan_t *plan);
+
+int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
+        ocs_db_tariff_rule_t *rule);
 
 int ocs_db_insert_session(const char *session_id, const char *imsi,
         const char *apn, int cc_request_number, uint64_t granted_octets);
@@ -71,7 +86,8 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets);
 
 int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
-        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets);
+        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
+        const char *charging_type);
 
 /*
  * Deduct used_octets from balance for the given IMSI.

@@ -276,6 +276,106 @@ int ocs_db_find_tariff_plan(const char *plan_id,
     return found ? OGS_OK : OGS_ERROR;
 }
 
+int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
+        ocs_db_tariff_rule_t *rule)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter, rules_iter, child_iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!plan_id || !apn || !rule) return OGS_ERROR;
+
+    memset(rule, 0, sizeof(ocs_db_tariff_rule_t));
+
+    query = BCON_NEW("plan_id", BCON_UTF8(plan_id));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.tariff_plan,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "rules") &&
+            BSON_ITER_HOLDS_ARRAY(&iter) &&
+            bson_iter_recurse(&iter, &rules_iter)) {
+            while (bson_iter_next(&rules_iter)) {
+                if (BSON_ITER_HOLDS_DOCUMENT(&rules_iter) &&
+                    bson_iter_recurse(&rules_iter, &child_iter)) {
+                    const char *rule_apn = NULL;
+                    while (bson_iter_next(&child_iter)) {
+                        const char *key = bson_iter_key(&child_iter);
+                        if (!strcmp(key, "apn") &&
+                            BSON_ITER_HOLDS_UTF8(&child_iter)) {
+                            rule_apn = bson_iter_utf8(&child_iter, NULL);
+                        }
+                    }
+                    if (rule_apn && !strcmp(rule_apn, apn)) {
+                        /* Found matching rule, parse all fields */
+                        bson_iter_recurse(&rules_iter, &child_iter);
+                        while (bson_iter_next(&child_iter)) {
+                            const char *key = bson_iter_key(&child_iter);
+                            if (!strcmp(key, "apn") &&
+                                BSON_ITER_HOLDS_UTF8(&child_iter))
+                                ogs_cpystrn(rule->apn,
+                                        bson_iter_utf8(&child_iter, NULL),
+                                        sizeof(rule->apn));
+                            else if (!strcmp(key, "rating_group") &&
+                                BSON_ITER_HOLDS_INT64(&child_iter))
+                                rule->rating_group =
+                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "service_identifier") &&
+                                BSON_ITER_HOLDS_INT64(&child_iter))
+                                rule->service_identifier =
+                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "unit") &&
+                                BSON_ITER_HOLDS_UTF8(&child_iter))
+                                ogs_cpystrn(rule->unit,
+                                        bson_iter_utf8(&child_iter, NULL),
+                                        sizeof(rule->unit));
+                            else if (!strcmp(key, "quota_per_grant") &&
+                                BSON_ITER_HOLDS_INT64(&child_iter))
+                                rule->quota_per_grant =
+                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "validity_time") &&
+                                BSON_ITER_HOLDS_INT32(&child_iter))
+                                rule->validity_time =
+                                        bson_iter_int32(&child_iter);
+                            else if (!strcmp(key, "validity_time") &&
+                                BSON_ITER_HOLDS_INT64(&child_iter))
+                                rule->validity_time =
+                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "volume_threshold") &&
+                                BSON_ITER_HOLDS_INT64(&child_iter))
+                                rule->volume_threshold =
+                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "charging_type") &&
+                                BSON_ITER_HOLDS_UTF8(&child_iter))
+                                ogs_cpystrn(rule->charging_type,
+                                        bson_iter_utf8(&child_iter, NULL),
+                                        sizeof(rule->charging_type));
+                        }
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
 int ocs_db_insert_session(const char *session_id, const char *imsi,
         const char *apn, int cc_request_number, uint64_t granted_octets)
 {
@@ -389,19 +489,22 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
 
 int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
-        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets)
+        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
+        const char *charging_type)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
     bson_error_t error;
     char timestamp[32];
     const char *type_str;
+    int charged;
 
     if (!db_state.initialized) return OGS_OK;
 
     get_iso8601(timestamp, sizeof(timestamp));
 
     type_str = (cc_request_type == 3) ? "TERMINATION" : "UPDATE";
+    charged = (charging_type && !strcmp(charging_type, "data_volume")) ? 1 : 0;
 
     doc = BCON_NEW(
             "session_id", BCON_UTF8(session_id ? session_id : ""),
@@ -412,6 +515,8 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
             "input_octets", BCON_INT64((int64_t)input_octets),
             "output_octets", BCON_INT64((int64_t)output_octets),
             "total_octets", BCON_INT64((int64_t)total_octets),
+            "charging_type", BCON_UTF8(charging_type ? charging_type : ""),
+            "charged", BCON_BOOL(charged),
             "created_at", BCON_UTF8(timestamp));
 
     ogs_thread_mutex_lock(&ctx->db_lock);
