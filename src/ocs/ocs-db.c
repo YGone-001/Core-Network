@@ -531,6 +531,46 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
     return OGS_OK;
 }
 
+int ocs_db_usage_exists(const char *session_id, int cc_request_type,
+        int cc_request_number)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    const char *type_str;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id) return OGS_ERROR;
+
+    type_str = (cc_request_type == 3) ? "TERMINATION" : "UPDATE";
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "cc_request_type", BCON_UTF8(type_str),
+            "cc_request_number", BCON_INT32(cc_request_number));
+    opts = BCON_NEW("limit", BCON_INT64(1),
+            "projection", "{", "_id", BCON_INT32(1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.usage,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc))
+        found = 1;
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
 int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
         int64_t *new_available, int *exhausted)
 {

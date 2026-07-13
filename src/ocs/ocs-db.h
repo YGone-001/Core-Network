@@ -90,6 +90,14 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *charging_type);
 
 /*
+ * Check if a usage record already exists for the given idempotency key.
+ * Key: session_id + cc_request_type + cc_request_number
+ * Returns OGS_OK if exists (duplicate), OGS_ERROR if not found.
+ */
+int ocs_db_usage_exists(const char *session_id, int cc_request_type,
+        int cc_request_number);
+
+/*
  * Deduct used_octets from balance for the given IMSI.
  * - If used_octets <= data_available: deduct normally.
  * - If used_octets > data_available: cap at data_available.

@@ -671,6 +671,29 @@ static int ocs_gy_ccr_cb(
         charging_type = rule.charging_type;
         validity_time = (uint32_t)tariff_plan.validity_time;
 
+        /*
+         * Idempotency check: if this Session-Id + CC-Request-Type +
+         * CC-Request-Number was already processed, skip debit/insert.
+         */
+        if (ocs_db_usage_exists(sid ? (char *)sid : "",
+                cc_request_type, cc_request_number) == OGS_OK) {
+            ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+                     "request_number=%d duplicate=true "
+                     "charging_type=%s (skipped)",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    cc_request_number,
+                    charging_type);
+            /*
+             * Return CCA success. SMF already received a successful
+             * response for this request; re-sending the same grant
+             * keeps the session consistent.
+             */
+            return ocs_gy_send_cca_update(
+                    msg, sid, imsi, apn, cc_request_number,
+                    (uint64_t)rule.quota_per_grant, validity_time);
+        }
+
         if (!strcmp(charging_type, "data_volume")) {
             /*
              * data_volume APN: deduct balance.
@@ -836,6 +859,24 @@ static int ocs_gy_ccr_cb(
             charging_type = rule.charging_type;
         } else {
             charging_type = "unknown";
+        }
+
+        /*
+         * Idempotency check: if this Session-Id + CC-Request-Type +
+         * CC-Request-Number was already processed, skip debit/insert.
+         */
+        if (ocs_db_usage_exists(sid ? (char *)sid : "",
+                cc_request_type, cc_request_number) == OGS_OK) {
+            ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+                     "request_number=%d duplicate=true "
+                     "charging_type=%s (skipped)",
+                    imsi[0] ? imsi : "unknown",
+                    apn[0] ? apn : "unknown",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number,
+                    charging_type);
+            return ocs_gy_send_cca_terminate(
+                    msg, sid, imsi, apn, cc_request_number);
         }
 
         /*
