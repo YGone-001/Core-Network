@@ -37,6 +37,8 @@
 /* Local dict objects not exported by lib/diameter/gy */
 static struct dict_object *Granted_Service_Unit = NULL;
 static struct dict_object *Validity_Time = NULL;
+static struct dict_object *Final_Unit_Indication = NULL;
+static struct dict_object *Final_Unit_Action = NULL;
 
 struct sess_state {
     int placeholder;
@@ -117,10 +119,34 @@ static int ocs_gy_send_error_cca(
  * validity_time: from tariff plan or default.
  * Returns 0 on success, or a Diameter error code.
  */
+/*
+ * Add Final-Unit-Indication grouped AVP to MSCC.
+ * Final-Unit-Indication (430):
+ *   Final-Unit-Action (449) = action (0=TERMINATE)
+ */
+static int ocs_gy_add_final_unit_indication(
+        struct avp *mscc, int32_t action)
+{
+    struct avp *fui_avp = NULL;
+    struct avp *action_avp = NULL;
+    union avp_value val;
+
+    CHECK_FCT(fd_msg_avp_new(Final_Unit_Indication, 0, &fui_avp));
+
+    CHECK_FCT(fd_msg_avp_new(Final_Unit_Action, 0, &action_avp));
+    val.i32 = action;
+    CHECK_FCT(fd_msg_avp_setvalue(action_avp, &val));
+    CHECK_FCT(fd_msg_avp_add(fui_avp, MSG_BRW_LAST_CHILD, action_avp));
+
+    CHECK_FCT(fd_msg_avp_add(mscc, MSG_BRW_LAST_CHILD, fui_avp));
+
+    return 0;
+}
 static int ocs_gy_send_cca_initial(
         struct msg **msg, os0_t sid,
         char *imsi, char *apn, uint32_t cc_request_number,
-        uint64_t granted_octets, uint32_t validity_time)
+        uint64_t granted_octets, uint32_t validity_time,
+        int final_unit, int final_unit_action)
 {
     struct msg *ans = NULL;
     struct avp *avp = NULL;
@@ -156,6 +182,7 @@ static int ocs_gy_send_cca_initial(
      *   Granted-Service-Unit:
      *     CC-Total-Octets = granted_octets
      *   Validity-Time = validity_time
+     *   Final-Unit-Indication (optional)
      */
     CHECK_FCT(fd_msg_avp_new(
             ogs_diam_gy_multiple_services_cc, 0, &avp));
@@ -177,18 +204,27 @@ static int ocs_gy_send_cca_initial(
     CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
     CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
 
+    /* Final-Unit-Indication inside MSCC (if applicable) */
+    if (final_unit) {
+        CHECK_FCT(ocs_gy_add_final_unit_indication(
+                avp, (int32_t)final_unit_action));
+    }
+
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
     CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] CCA-I imsi=%s apn=%s session=%s "
-             "granted=%lu validity=%u",
+             "granted=%lu validity=%u "
+             "final_unit=%s final_unit_action=%s",
             imsi ? imsi : "unknown",
             apn ? apn : "unknown",
             sid ? (char *)sid : "unknown",
             (unsigned long)granted_octets,
-            validity_time);
+            validity_time,
+            final_unit ? "true" : "false",
+            final_unit ? "TERMINATE" : "-");
 
     /* Send the answer */
     CHECK_FCT(fd_msg_send(msg, NULL, NULL));
@@ -205,7 +241,8 @@ static int ocs_gy_send_cca_initial(
 static int ocs_gy_send_cca_update(
         struct msg **msg, os0_t sid,
         char *imsi, char *apn, uint32_t cc_request_number,
-        uint64_t granted_octets, uint32_t validity_time)
+        uint64_t granted_octets, uint32_t validity_time,
+        int final_unit, int final_unit_action)
 {
     struct msg *ans = NULL;
     struct avp *avp = NULL;
@@ -241,20 +278,23 @@ static int ocs_gy_send_cca_update(
      *   Granted-Service-Unit:
      *     CC-Total-Octets = granted_octets
      *   Validity-Time = validity_time
+     *   Final-Unit-Indication (optional)
      */
     CHECK_FCT(fd_msg_avp_new(
             ogs_diam_gy_multiple_services_cc, 0, &avp));
 
     /* Granted-Service-Unit grouped AVP */
-    CHECK_FCT(fd_msg_avp_new(Granted_Service_Unit, 0, &avpch1));
+    if (granted_octets > 0) {
+        CHECK_FCT(fd_msg_avp_new(Granted_Service_Unit, 0, &avpch1));
 
-    /* CC-Total-Octets inside Granted-Service-Unit */
-    CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
-    val.u64 = granted_octets;
-    CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
-    CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
+        /* CC-Total-Octets inside Granted-Service-Unit */
+        CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_total_octets, 0, &avpch2));
+        val.u64 = granted_octets;
+        CHECK_FCT(fd_msg_avp_setvalue(avpch2, &val));
+        CHECK_FCT(fd_msg_avp_add(avpch1, MSG_BRW_LAST_CHILD, avpch2));
 
-    CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+        CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
+    }
 
     /* Validity-Time inside MSCC */
     CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avpch1));
@@ -262,18 +302,27 @@ static int ocs_gy_send_cca_update(
     CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
     CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
 
+    /* Final-Unit-Indication inside MSCC (if applicable) */
+    if (final_unit) {
+        CHECK_FCT(ocs_gy_add_final_unit_indication(
+                avp, (int32_t)final_unit_action));
+    }
+
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
     CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] CCA-U imsi=%s apn=%s session=%s "
-             "granted=%lu validity=%u",
+             "granted=%lu validity=%u "
+             "final_unit=%s final_unit_action=%s",
             imsi ? imsi : "unknown",
             apn ? apn : "unknown",
             sid ? (char *)sid : "unknown",
             (unsigned long)granted_octets,
-            validity_time);
+            validity_time,
+            final_unit ? "true" : "false",
+            final_unit ? "TERMINATE" : "-");
 
     /* Send the answer */
     CHECK_FCT(fd_msg_send(msg, NULL, NULL));
@@ -442,6 +491,8 @@ static int ocs_gy_ccr_cb(
         uint64_t requested_octets = 0;
         uint64_t granted_octets = 0;
         uint32_t validity_time = OCS_DEFAULT_VALIDITY_TIME;
+        int final_unit = 0;
+        int final_unit_action = 0;
 
         ocs_db_subscriber_t subscriber;
         ocs_db_balance_t balance;
@@ -522,7 +573,7 @@ static int ocs_gy_ccr_cb(
 
             return ocs_gy_send_cca_initial(
                     msg, sid, imsi, apn, cc_request_number,
-                    granted_octets, validity_time);
+                    granted_octets, validity_time, 0, 0);
         }
 
         if (strcmp(rule.charging_type, "data_volume") != 0) {
@@ -560,13 +611,29 @@ static int ocs_gy_ccr_cb(
 
         validity_time = (uint32_t)tariff_plan.validity_time;
 
-        ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
-                 "charging_type=data_volume "
-                 "data_available=%ld quota_per_grant=%ld granted=%lu",
-                imsi, apn, subscriber.plan_id,
-                (long)balance.data_available,
-                (long)tariff_plan.quota_per_grant,
-                (unsigned long)granted_octets);
+        /* Determine if FUI is needed (low balance) */
+        if (balance.data_available < tariff_plan.quota_per_grant) {
+            final_unit = 1;
+            final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
+            ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
+                     "charging_type=data_volume "
+                     "data_available=%ld quota_per_grant=%ld granted=%lu "
+                     "final_unit=true final_unit_action=TERMINATE",
+                    imsi, apn, subscriber.plan_id,
+                    (long)balance.data_available,
+                    (long)tariff_plan.quota_per_grant,
+                    (unsigned long)granted_octets);
+        } else {
+            final_unit = 0;
+            final_unit_action = 0;
+            ogs_info("[ocs] CCR-I imsi=%s apn=%s plan_id=%s "
+                     "charging_type=data_volume "
+                     "data_available=%ld quota_per_grant=%ld granted=%lu",
+                    imsi, apn, subscriber.plan_id,
+                    (long)balance.data_available,
+                    (long)tariff_plan.quota_per_grant,
+                    (unsigned long)granted_octets);
+        }
 
         ocs_db_insert_session(
                 sid ? (char *)sid : "",
@@ -575,7 +642,8 @@ static int ocs_gy_ccr_cb(
 
         return ocs_gy_send_cca_initial(
                 msg, sid, imsi, apn, cc_request_number,
-                granted_octets, validity_time);
+                granted_octets, validity_time,
+                final_unit, final_unit_action);
 
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
@@ -596,6 +664,8 @@ static int ocs_gy_ccr_cb(
         uint64_t granted_octets = 0;
         uint32_t validity_time = OCS_DEFAULT_VALIDITY_TIME;
         const char *charging_type = NULL;
+        int final_unit = 0;
+        int final_unit_action = 0;
 
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
@@ -685,16 +755,18 @@ static int ocs_gy_ccr_cb(
                          "request_number=%d "
                          "duplicate=true replay=true "
                          "cached_granted=%lu cached_result=%d "
-                         "charging_type=%s",
+                         "cached_final_unit=%s charging_type=%s",
                         imsi[0] ? imsi : "unknown",
                         apn[0] ? apn : "unknown",
                         cc_request_number,
                         (unsigned long)cached.granted_octets,
                         cached.result_code,
+                        cached.final_unit ? "true" : "false",
                         cached.charging_type);
                 return ocs_gy_send_cca_update(
                         msg, sid, imsi, apn, cc_request_number,
-                        cached.granted_octets, cached.validity_time);
+                        cached.granted_octets, cached.validity_time,
+                        cached.final_unit, cached.final_unit_action);
             }
             /* Cached CCA not found — legacy record without CCA fields */
             ogs_warn("[ocs] CCR-U imsi=%s apn=%s "
@@ -739,14 +811,25 @@ static int ocs_gy_ccr_cb(
          * so we can save the CCA result for replay.
          */
         if (!strcmp(charging_type, "free")) {
-            /* Free APN: always grant full quota */
+            /* Free APN: always grant full quota, no FUI */
             granted_octets = (uint64_t)tariff_plan.quota_per_grant;
+            final_unit = 0;
+            final_unit_action = 0;
         } else if (exhausted) {
+            /* Balance exhausted: grant 0, FUI TERMINATE */
             granted_octets = 0;
+            final_unit = 1;
+            final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
         } else if (new_available >= tariff_plan.quota_per_grant) {
+            /* Sufficient balance: normal grant, no FUI */
             granted_octets = tariff_plan.quota_per_grant;
+            final_unit = 0;
+            final_unit_action = 0;
         } else {
+            /* Low balance: grant remaining, FUI TERMINATE */
             granted_octets = (uint64_t)new_available;
+            final_unit = 1;
+            final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
         }
 
         /*
@@ -760,8 +843,9 @@ static int ocs_gy_ccr_cb(
                 cc_request_type, cc_request_number,
                 input_octets, output_octets, total_octets,
                 charging_type,
-                exhausted ? 4012 : 2001,
-                granted_octets, validity_time);
+                2001,
+                granted_octets, validity_time,
+                final_unit, final_unit_action);
         ocs_db_update_session(
                 sid ? (char *)sid : "",
                 cc_request_number, total_octets);
@@ -771,7 +855,9 @@ static int ocs_gy_ccr_cb(
                      "request_number=%d "
                      "input=%lu output=%lu total=%lu "
                      "after_available=%ld granted=%lu "
-                     "charging_type=%s exhausted=%d result_code=%s",
+                     "charging_type=%s exhausted=%d "
+                     "final_unit=%s final_unit_action=%s "
+                     "result_code=2001",
                     imsi[0] ? imsi : "unknown",
                     apn[0] ? apn : "unknown",
                     cc_request_number,
@@ -782,7 +868,8 @@ static int ocs_gy_ccr_cb(
                     (unsigned long)granted_octets,
                     charging_type,
                     exhausted,
-                    exhausted ? "4012" : "2001");
+                    final_unit ? "true" : "false",
+                    final_unit ? "TERMINATE" : "-");
         } else {
             ogs_info("[ocs] CCR-U imsi=%s apn=%s "
                      "request_number=%d "
@@ -799,19 +886,10 @@ static int ocs_gy_ccr_cb(
                     charging_type);
         }
 
-        /* If balance exhausted, return CREDIT_LIMIT_REACHED */
-        if (exhausted) {
-            ogs_warn("[ocs] CCR-U balance exhausted: imsi=%s "
-                     "after_available=%ld",
-                    imsi, (long)new_available);
-            return ocs_gy_send_error_cca(msg,
-                    "DIAMETER_CREDIT_LIMIT_REACHED",
-                    cc_request_type, cc_request_number);
-        }
-
         return ocs_gy_send_cca_update(
                 msg, sid, imsi, apn, cc_request_number,
-                granted_octets, validity_time);
+                granted_octets, validity_time,
+                final_unit, final_unit_action);
 
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
@@ -964,7 +1042,7 @@ static int ocs_gy_ccr_cb(
                 cc_request_type, cc_request_number,
                 input_octets, output_octets, total_octets,
                 charging_type,
-                2001, 0, 0);
+                2001, 0, 0, 0, 0);
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
 
@@ -1016,6 +1094,12 @@ int ocs_gy_init(void)
     CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
             DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
             "Validity-Time", &Validity_Time, ENOENT));
+    CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Final-Unit-Indication", &Final_Unit_Indication, ENOENT));
+    CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Final-Unit-Action", &Final_Unit_Action, ENOENT));
 
     /* Create session handler */
     CHECK_FCT(fd_sess_handler_create(

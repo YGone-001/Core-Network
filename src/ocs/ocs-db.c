@@ -619,6 +619,12 @@ int ocs_db_find_cached_cca(const char *session_id, int cc_request_type,
         if (bson_iter_init_find(&iter, doc, "charged") &&
             BSON_ITER_HOLDS_BOOL(&iter))
             cached->charged = bson_iter_bool(&iter) ? 1 : 0;
+        if (bson_iter_init_find(&iter, doc, "final_unit") &&
+            BSON_ITER_HOLDS_BOOL(&iter))
+            cached->final_unit = bson_iter_bool(&iter) ? 1 : 0;
+        if (bson_iter_init_find(&iter, doc, "final_unit_action") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            cached->final_unit_action = bson_iter_int32(&iter);
 
         /* Consider found only if result_code was saved */
         if (cached->result_code > 0)
@@ -637,7 +643,8 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
         const char *charging_type,
-        int result_code, uint64_t granted_octets, uint32_t validity_time)
+        int result_code, uint64_t granted_octets, uint32_t validity_time,
+        int final_unit, int final_unit_action)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
@@ -667,6 +674,8 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
             "result_code", BCON_INT32(result_code),
             "granted_octets", BCON_INT64((int64_t)granted_octets),
             "validity_time", BCON_INT32((int32_t)validity_time),
+            "final_unit", BCON_BOOL(final_unit ? true : false),
+            "final_unit_action", BCON_INT32(final_unit_action),
             "created_at", BCON_UTF8(timestamp));
 
     ogs_thread_mutex_lock(&ctx->db_lock);

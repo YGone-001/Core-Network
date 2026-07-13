@@ -104,6 +104,8 @@ typedef struct ocs_db_cached_cca_s {
     uint32_t validity_time;
     char charging_type[32];
     int charged;
+    int final_unit;
+    int final_unit_action;
 } ocs_db_cached_cca_t;
 
 /*
@@ -122,7 +124,8 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
         const char *charging_type,
-        int result_code, uint64_t granted_octets, uint32_t validity_time);
+        int result_code, uint64_t granted_octets, uint32_t validity_time,
+        int final_unit, int final_unit_action);
 
 /*
  * Deduct used_octets from balance for the given IMSI.
