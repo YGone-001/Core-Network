@@ -673,25 +673,39 @@ static int ocs_gy_ccr_cb(
 
         /*
          * Idempotency check: if this Session-Id + CC-Request-Type +
-         * CC-Request-Number was already processed, skip debit/insert.
+         * CC-Request-Number was already processed, replay cached CCA.
          */
         if (ocs_db_usage_exists(sid ? (char *)sid : "",
                 cc_request_type, cc_request_number) == OGS_OK) {
-            ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+            ocs_db_cached_cca_t cached;
+            if (ocs_db_find_cached_cca(sid ? (char *)sid : "",
+                    cc_request_type, cc_request_number,
+                    &cached) == OGS_OK) {
+                ogs_info("[ocs] CCR-U imsi=%s apn=%s "
+                         "request_number=%d "
+                         "duplicate=true replay=true "
+                         "cached_granted=%lu cached_result=%d "
+                         "charging_type=%s",
+                        imsi[0] ? imsi : "unknown",
+                        apn[0] ? apn : "unknown",
+                        cc_request_number,
+                        (unsigned long)cached.granted_octets,
+                        cached.result_code,
+                        cached.charging_type);
+                return ocs_gy_send_cca_update(
+                        msg, sid, imsi, apn, cc_request_number,
+                        cached.granted_octets, cached.validity_time);
+            }
+            /* Cached CCA not found — legacy record without CCA fields */
+            ogs_warn("[ocs] CCR-U imsi=%s apn=%s "
                      "request_number=%d duplicate=true "
-                     "charging_type=%s (skipped)",
+                     "but cached CCA not found (legacy record)",
                     imsi[0] ? imsi : "unknown",
                     apn[0] ? apn : "unknown",
-                    cc_request_number,
-                    charging_type);
-            /*
-             * Return CCA success. SMF already received a successful
-             * response for this request; re-sending the same grant
-             * keeps the session consistent.
-             */
-            return ocs_gy_send_cca_update(
-                    msg, sid, imsi, apn, cc_request_number,
-                    (uint64_t)rule.quota_per_grant, validity_time);
+                    cc_request_number);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
         }
 
         if (!strcmp(charging_type, "data_volume")) {
@@ -721,21 +735,9 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
-         * Write usage record and update session.
-         * Use total_octets as reported by PGW-C (what it consumed).
+         * Calculate next grant before writing usage record,
+         * so we can save the CCA result for replay.
          */
-        ocs_db_insert_usage(
-                sid ? (char *)sid : "",
-                imsi[0] ? imsi : "",
-                apn[0] ? apn : "",
-                cc_request_type, cc_request_number,
-                input_octets, output_octets, total_octets,
-                charging_type);
-        ocs_db_update_session(
-                sid ? (char *)sid : "",
-                cc_request_number, total_octets);
-
-        /* Calculate next grant */
         if (!strcmp(charging_type, "free")) {
             /* Free APN: always grant full quota */
             granted_octets = (uint64_t)tariff_plan.quota_per_grant;
@@ -746,6 +748,23 @@ static int ocs_gy_ccr_cb(
         } else {
             granted_octets = (uint64_t)new_available;
         }
+
+        /*
+         * Write usage record with CCA result and update session.
+         * Use total_octets as reported by PGW-C (what it consumed).
+         */
+        ocs_db_insert_usage_with_cca(
+                sid ? (char *)sid : "",
+                imsi[0] ? imsi : "",
+                apn[0] ? apn : "",
+                cc_request_type, cc_request_number,
+                input_octets, output_octets, total_octets,
+                charging_type,
+                exhausted ? 4012 : 2001,
+                granted_octets, validity_time);
+        ocs_db_update_session(
+                sid ? (char *)sid : "",
+                cc_request_number, total_octets);
 
         if (!strcmp(charging_type, "data_volume")) {
             ogs_info("[ocs] CCR-U imsi=%s apn=%s "
@@ -863,20 +882,38 @@ static int ocs_gy_ccr_cb(
 
         /*
          * Idempotency check: if this Session-Id + CC-Request-Type +
-         * CC-Request-Number was already processed, skip debit/insert.
+         * CC-Request-Number was already processed, replay cached CCA.
          */
         if (ocs_db_usage_exists(sid ? (char *)sid : "",
                 cc_request_type, cc_request_number) == OGS_OK) {
-            ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+            ocs_db_cached_cca_t cached;
+            if (ocs_db_find_cached_cca(sid ? (char *)sid : "",
+                    cc_request_type, cc_request_number,
+                    &cached) == OGS_OK) {
+                ogs_info("[ocs] CCR-T imsi=%s apn=%s session=%s "
+                         "request_number=%d "
+                         "duplicate=true replay=true "
+                         "cached_result=%d charging_type=%s",
+                        imsi[0] ? imsi : "unknown",
+                        apn[0] ? apn : "unknown",
+                        sid ? (char *)sid : "unknown",
+                        cc_request_number,
+                        cached.result_code,
+                        cached.charging_type);
+                return ocs_gy_send_cca_terminate(
+                        msg, sid, imsi, apn, cc_request_number);
+            }
+            /* Cached CCA not found — legacy record */
+            ogs_warn("[ocs] CCR-T imsi=%s apn=%s session=%s "
                      "request_number=%d duplicate=true "
-                     "charging_type=%s (skipped)",
+                     "but cached CCA not found (legacy record)",
                     imsi[0] ? imsi : "unknown",
                     apn[0] ? apn : "unknown",
                     sid ? (char *)sid : "unknown",
-                    cc_request_number,
-                    charging_type);
-            return ocs_gy_send_cca_terminate(
-                    msg, sid, imsi, apn, cc_request_number);
+                    cc_request_number);
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
         }
 
         /*
@@ -919,14 +956,15 @@ static int ocs_gy_ccr_cb(
                     charging_type);
         }
 
-        /* Write final usage record and close session in MongoDB */
-        ocs_db_insert_usage(
+        /* Write final usage record with CCA result and close session */
+        ocs_db_insert_usage_with_cca(
                 sid ? (char *)sid : "",
                 imsi[0] ? imsi : "",
                 apn[0] ? apn : "",
                 cc_request_type, cc_request_number,
                 input_octets, output_octets, total_octets,
-                charging_type);
+                charging_type,
+                2001, 0, 0);
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
 

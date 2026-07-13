@@ -571,6 +571,117 @@ int ocs_db_usage_exists(const char *session_id, int cc_request_type,
     return found ? OGS_OK : OGS_ERROR;
 }
 
+int ocs_db_find_cached_cca(const char *session_id, int cc_request_type,
+        int cc_request_number, ocs_db_cached_cca_t *cached)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    const char *type_str;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !cached) return OGS_ERROR;
+
+    memset(cached, 0, sizeof(ocs_db_cached_cca_t));
+
+    type_str = (cc_request_type == 3) ? "TERMINATION" : "UPDATE";
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "cc_request_type", BCON_UTF8(type_str),
+            "cc_request_number", BCON_INT32(cc_request_number));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.usage,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "result_code") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            cached->result_code = bson_iter_int32(&iter);
+        if (bson_iter_init_find(&iter, doc, "granted_octets") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            cached->granted_octets = (uint64_t)bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "validity_time") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            cached->validity_time = (uint32_t)bson_iter_int32(&iter);
+        if (bson_iter_init_find(&iter, doc, "charging_type") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(cached->charging_type,
+                    bson_iter_utf8(&iter, NULL),
+                    sizeof(cached->charging_type));
+        if (bson_iter_init_find(&iter, doc, "charged") &&
+            BSON_ITER_HOLDS_BOOL(&iter))
+            cached->charged = bson_iter_bool(&iter) ? 1 : 0;
+
+        /* Consider found only if result_code was saved */
+        if (cached->result_code > 0)
+            found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
+int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
+        const char *apn, int cc_request_type, int cc_request_number,
+        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
+        const char *charging_type,
+        int result_code, uint64_t granted_octets, uint32_t validity_time)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *doc = NULL;
+    bson_error_t error;
+    char timestamp[32];
+    const char *type_str;
+    int charged;
+
+    if (!db_state.initialized) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    type_str = (cc_request_type == 3) ? "TERMINATION" : "UPDATE";
+    charged = (charging_type && !strcmp(charging_type, "data_volume")) ? 1 : 0;
+
+    doc = BCON_NEW(
+            "session_id", BCON_UTF8(session_id ? session_id : ""),
+            "imsi", BCON_UTF8(imsi ? imsi : ""),
+            "apn", BCON_UTF8(apn ? apn : ""),
+            "cc_request_type", BCON_UTF8(type_str),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "input_octets", BCON_INT64((int64_t)input_octets),
+            "output_octets", BCON_INT64((int64_t)output_octets),
+            "total_octets", BCON_INT64((int64_t)total_octets),
+            "charging_type", BCON_UTF8(charging_type ? charging_type : ""),
+            "charged", BCON_BOOL(charged),
+            "result_code", BCON_INT32(result_code),
+            "granted_octets", BCON_INT64((int64_t)granted_octets),
+            "validity_time", BCON_INT32((int32_t)validity_time),
+            "created_at", BCON_UTF8(timestamp));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.usage,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] MongoDB insert usage with CCA failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
+    return OGS_OK;
+}
+
 int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
         int64_t *new_available, int *exhausted)
 {

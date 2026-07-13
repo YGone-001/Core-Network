@@ -97,6 +97,33 @@ int ocs_db_insert_usage(const char *session_id, const char *imsi,
 int ocs_db_usage_exists(const char *session_id, int cc_request_type,
         int cc_request_number);
 
+/* Cached CCA result from a previous usage record */
+typedef struct ocs_db_cached_cca_s {
+    int result_code;
+    uint64_t granted_octets;
+    uint32_t validity_time;
+    char charging_type[32];
+    int charged;
+} ocs_db_cached_cca_t;
+
+/*
+ * Load cached CCA result from an existing usage record.
+ * Key: session_id + cc_request_type + cc_request_number
+ * Returns OGS_OK if found, OGS_ERROR if not found or missing fields.
+ */
+int ocs_db_find_cached_cca(const char *session_id, int cc_request_type,
+        int cc_request_number, ocs_db_cached_cca_t *cached);
+
+/*
+ * Insert usage record with CCA result fields for replay.
+ * Saves result_code, granted_octets, validity_time alongside usage data.
+ */
+int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
+        const char *apn, int cc_request_type, int cc_request_number,
+        uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
+        const char *charging_type,
+        int result_code, uint64_t granted_octets, uint32_t validity_time);
+
 /*
  * Deduct used_octets from balance for the given IMSI.
  * - If used_octets <= data_available: deduct normally.
