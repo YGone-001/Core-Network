@@ -1,0 +1,131 @@
+/*
+ * Copyright (C) 2026 by YGone
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "ogs-app.h"
+#include "ocs-context.h"
+
+#include "metrics.h"
+
+typedef struct ocs_metrics_spec_def_s {
+    unsigned int type;
+    const char *name;
+    const char *description;
+    int initial_val;
+    unsigned int num_labels;
+    const char **labels;
+} ocs_metrics_spec_def_t;
+
+static int ocs_metrics_init_inst(ogs_metrics_inst_t **inst, ogs_metrics_spec_t **specs,
+        unsigned int len, unsigned int num_labels, const char **labels)
+{
+    unsigned int i;
+    for (i = 0; i < len; i++)
+        inst[i] = ogs_metrics_inst_new(specs[i], num_labels, labels);
+    return OGS_OK;
+}
+
+static int ocs_metrics_free_inst(ogs_metrics_inst_t **inst, unsigned int len)
+{
+    unsigned int i;
+    for (i = 0; i < len; i++)
+        ogs_metrics_inst_free(inst[i]);
+    memset(inst, 0, sizeof(inst[0]) * len);
+    return OGS_OK;
+}
+
+static int ocs_metrics_init_spec(ogs_metrics_context_t *ctx,
+        ogs_metrics_spec_t **dst, ocs_metrics_spec_def_t *src, unsigned int len)
+{
+    unsigned int i;
+    for (i = 0; i < len; i++) {
+        dst[i] = ogs_metrics_spec_new(ctx, src[i].type,
+                src[i].name, src[i].description,
+                src[i].initial_val, src[i].num_labels, src[i].labels,
+                NULL);
+    }
+    return OGS_OK;
+}
+
+/* GLOBAL */
+ogs_metrics_spec_t *ocs_metrics_spec_global[_OCS_METR_GLOB_MAX];
+ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];
+ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
+    [OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_sessions_active",
+        .description = "Number of active OCS sessions",
+    },
+    [OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_reservations_active",
+        .description = "Number of active OCS quota reservations",
+    },
+    [OCS_METR_GLOB_CTR_CCR_INITIAL] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ccr_initial_total",
+        .description = "Total CCR-Initial requests received",
+    },
+    [OCS_METR_GLOB_CTR_CCR_UPDATE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ccr_update_total",
+        .description = "Total CCR-Update requests received",
+    },
+    [OCS_METR_GLOB_CTR_CCR_TERMINATE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ccr_terminate_total",
+        .description = "Total CCR-Terminate requests received",
+    },
+    [OCS_METR_GLOB_CTR_FUI_RETURNED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_fui_returned_total",
+        .description = "Total Final-Unit-Indication returned",
+    },
+    [OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_idempotent_replay_total",
+        .description = "Total idempotent CCA replays",
+    },
+};
+
+int ocs_metrics_init_inst_global(void)
+{
+    return ocs_metrics_init_inst(ocs_metrics_inst_global, ocs_metrics_spec_global,
+                _OCS_METR_GLOB_MAX, 0, NULL);
+}
+
+int ocs_metrics_free_inst_global(void)
+{
+    return ocs_metrics_free_inst(ocs_metrics_inst_global, _OCS_METR_GLOB_MAX);
+}
+
+void ocs_metrics_init(void)
+{
+    ogs_metrics_context_t *ctx = ogs_metrics_self();
+    ogs_metrics_context_init();
+
+    ocs_metrics_init_spec(ctx, ocs_metrics_spec_global,
+            ocs_metrics_spec_def_global, _OCS_METR_GLOB_MAX);
+
+    ocs_metrics_init_inst_global();
+}
+
+void ocs_metrics_final(void)
+{
+    ogs_metrics_context_final();
+}

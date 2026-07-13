@@ -1,0 +1,61 @@
+/*
+ * Copyright (C) 2026 by YGone
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef OCS_METRICS_H
+#define OCS_METRICS_H
+
+#include "ogs-metrics.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* GLOBAL */
+typedef enum ocs_metric_type_global_s {
+    OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE,
+    OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE,
+    OCS_METR_GLOB_CTR_CCR_INITIAL,
+    OCS_METR_GLOB_CTR_CCR_UPDATE,
+    OCS_METR_GLOB_CTR_CCR_TERMINATE,
+    OCS_METR_GLOB_CTR_FUI_RETURNED,
+    OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY,
+    _OCS_METR_GLOB_MAX,
+} ocs_metric_type_global_t;
+extern ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];
+
+int ocs_metrics_init_inst_global(void);
+int ocs_metrics_free_inst_global(void);
+
+static inline void ocs_metrics_inst_global_set(ocs_metric_type_global_t t, int val)
+{ ogs_metrics_inst_set(ocs_metrics_inst_global[t], val); }
+static inline void ocs_metrics_inst_global_add(ocs_metric_type_global_t t, int val)
+{ ogs_metrics_inst_add(ocs_metrics_inst_global[t], val); }
+static inline void ocs_metrics_inst_global_inc(ocs_metric_type_global_t t)
+{ ogs_metrics_inst_inc(ocs_metrics_inst_global[t]); }
+static inline void ocs_metrics_inst_global_dec(ocs_metric_type_global_t t)
+{ ogs_metrics_inst_dec(ocs_metrics_inst_global[t]); }
+
+void ocs_metrics_init(void);
+void ocs_metrics_final(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OCS_METRICS_H */

@@ -213,7 +213,7 @@ static int ocs_gy_send_cca_initial(
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
-    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+    CHECK_FCT(fd_msg_rescode_set(ans, (char *)"DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] CCA-I imsi=%s apn=%s session=%s "
              "granted=%lu validity=%u "
@@ -311,7 +311,7 @@ static int ocs_gy_send_cca_update(
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
-    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+    CHECK_FCT(fd_msg_rescode_set(ans, (char *)"DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] CCA-U imsi=%s apn=%s session=%s "
              "granted=%lu validity=%u "
@@ -366,7 +366,7 @@ static int ocs_gy_send_cca_terminate(
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Set Result-Code = DIAMETER_SUCCESS (2001) */
-    CHECK_FCT(fd_msg_rescode_set(ans, "DIAMETER_SUCCESS", NULL, NULL, 1));
+    CHECK_FCT(fd_msg_rescode_set(ans, (char *)"DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] CCA-T imsi=%s apn=%s session=%s state=closed",
             imsi ? imsi : "unknown",
@@ -411,6 +411,7 @@ static int ocs_gy_ccr_cb(
         sid = hdr->avp_value->os.data;
         sid_len = hdr->avp_value->os.len;
     }
+    (void)sid_len;
 
     /* Extract CC-Request-Type */
     CHECK_FCT(fd_msg_search_avp(qry,
@@ -510,6 +511,7 @@ static int ocs_gy_ccr_cb(
                 requested_octets = hdr->avp_value->u64;
             }
         }
+        (void)requested_octets;
 
         /* Step 1: Find subscriber by IMSI */
         if (!imsi[0] ||
@@ -757,6 +759,7 @@ static int ocs_gy_ccr_cb(
                 }
             }
         }
+        (void)requested_octets;
 
         /* Step 0: Look up subscriber, tariff plan, and APN rule */
         if (!imsi[0] ||

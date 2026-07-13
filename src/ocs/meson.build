@@ -22,28 +22,36 @@ libocs_sources = files('''
     ocs-sm.h
     ocs-init.h
     ocs-db.h
+    metrics.h
+    ocs-info.h
 
     ocs-init.c
     ocs-context.c
     ocs-event.c
     ocs-sm.c
     ocs-db.c
-
     ocs-fd-path.c
+    metrics.c
+    ocs-info.c
+    ../../lib/metrics/prometheus/json_pager.c
 '''.split())
 
 libocs = static_library('ocs',
     sources : libocs_sources,
-    dependencies : [libapp_dep,
+    dependencies : [libmetrics_dep,
+                    libapp_dep,
                     libdiameter_gy_dep,
-                    libdbi_dep],
+                    libdbi_dep,
+                    libsbi_dep],
     install : false)
 
 libocs_dep = declare_dependency(
     link_with : libocs,
-    dependencies : [libapp_dep,
+    dependencies : [libmetrics_dep,
+                    libapp_dep,
                     libdiameter_gy_dep,
-                    libdbi_dep])
+                    libdbi_dep,
+                    libsbi_dep])
 
 ocs_sources = files('''
     app-init.c

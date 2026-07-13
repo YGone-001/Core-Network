@@ -8,6 +8,7 @@ global:
   max:
     ue: 1024  # The number of UE can be increased depending on memory size.
 #    peer: 64
+
 ocs:
   freeDiameter: @sysconfdir@/freeDiameter/ocs.conf
 
@@ -16,3 +17,8 @@ ocs:
     quota_per_grant: 10485760
     validity_time: 300
     volume_threshold: 8388608
+
+  metrics:
+    server:
+      - address: 127.0.0.10
+        port: 9090

@@ -26,6 +26,14 @@
 
 #include "ogs-dbi.h"
 
+#include "metrics.h"
+#include "metrics/prometheus/json_pager.h"
+#include "ocs-info.h"
+
+/* Restore OCS log domain after ogs-metrics.h redefined it */
+#undef OGS_LOG_DOMAIN
+#define OGS_LOG_DOMAIN __ocs_log_domain
+
 static ogs_thread_t *thread;
 static void ocs_main(void *data);
 
@@ -39,6 +47,8 @@ int ocs_initialize(void)
     rv = ogs_app_parse_local_conf(APP_NAME);
     if (rv != OGS_OK) return rv;
 
+    ocs_metrics_init();
+
     ocs_context_init();
     ocs_event_init();
 
@@ -47,6 +57,9 @@ int ocs_initialize(void)
     if (rv != OGS_OK) return rv;
 
     rv = ocs_context_parse_config();
+    if (rv != OGS_OK) return rv;
+
+    rv = ogs_metrics_context_parse_config(APP_NAME);
     if (rv != OGS_OK) return rv;
 
     if (ogs_app()->db_uri) {
@@ -64,6 +77,11 @@ int ocs_initialize(void)
     } else {
         ogs_warn("No db_uri configured, MongoDB disabled");
     }
+
+    ogs_metrics_context_open(ogs_metrics_self());
+
+    /* custom endpoint /ocs-info */
+    ogs_metrics_register_custom_ep(ocs_dump_ocs_info, "/ocs-info");
 
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;
@@ -85,9 +103,11 @@ void ocs_terminate(void)
     ogs_thread_destroy(thread);
 
     ocs_fd_final();
+    ogs_metrics_context_close(ogs_metrics_self());
     ocs_db_final();
     ogs_dbi_final();
     ocs_context_final();
+    ocs_metrics_final();
     ocs_event_final();
 
     return;
