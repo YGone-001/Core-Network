@@ -1,0 +1,306 @@
+# OCS Operations Tools
+
+OCS（Online Charging System）运维工具集，用于账务检查、用户初始化、周期重置和余额调整。
+
+## 工具总览
+
+| 脚本 | 用途 | 风险等级 |
+|------|------|----------|
+| `ocs-check-billing.js` | 账务一致性检查与修复 | 低（默认只读） |
+| `ocs-seed-subscriber.js` | 初始化用户/套餐/余额/索引 | 中（写入） |
+| `ocs-reset-cycle.js` | 套餐周期重置 / 月度流量重置 | 高（重置余额） |
+| `ocs-adjust-balance.js` | 余额调整/充值/扣减 | 中（修改余额） |
+
+## 运行前提
+
+```text
+运行目录：/usr/local/src/open5gs
+数据库：open5gs
+运行方式：mongosh open5gs misc/tools/<script>.js
+测试 IMSI：417010000000003
+默认套餐：plan_default_10gb
+```
+
+---
+
+## 1. ocs-check-billing.js
+
+账务一致性检查工具。默认只读报告，`OCS_FIX=1` 可自动修复部分问题。
+
+### 检查项
+
+| # | 检查项 | 说明 |
+|---|--------|------|
+| 1 | balance invariant | `data_total = data_used + data_reserved + data_available` |
+| 2 | subscriber/balance | 每个 subscriber 有对应 balance 文档 |
+| 3 | active reservation → active session | active reservation 必须有对应 active session |
+| 4 | closed session → no active reservation | closed session 不应有 active reservation |
+| 5 | reservation sum = data_reserved | 所有 active reservation 的 granted_octets 之和 = balance.data_reserved |
+| 6 | usage_records 幂等唯一性 | (session_id, cc_request_type, cc_request_number) 唯一 |
+| 7 | reservation 幂等唯一性 | (session_id, apn, grant_cc_request_type, grant_cc_request_number) 唯一 |
+| 8 | IMS APN charged=false | IMS APN 的 usage_record 和 reservation 应为 free |
+
+### 命令
+
+```bash
+# 只读报告
+mongosh open5gs misc/tools/ocs-check-billing.js
+
+# 自动修复（当前仅修复残余 active reservation）
+OCS_FIX=1 mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### OCS_FIX 说明
+
+- 当前只修复：closed session 残留的 active reservation → state=closed
+- 不自动修复：balance invariant 违规（需人工用 `ocs-adjust-balance.js` 修账）
+
+### 输出格式
+
+```text
+[OK]   检查通过
+[ERR]  检查失败（errors++）
+[WARN] 警告（warnings++）
+[INFO] 信息提示
+```
+
+---
+
+## 2. ocs-seed-subscriber.js
+
+用户初始化工具。创建/更新 tariff plan、subscriber、balance，并确保所有 MongoDB 索引存在。
+
+### 用途
+
+- 新环境首次初始化
+- 恢复丢失的 subscriber/balance 文档
+- 重建索引
+
+### 命令
+
+```bash
+# 默认初始化（使用默认值）
+mongosh open5gs misc/tools/ocs-seed-subscriber.js
+
+# 指定 IMSI 和套餐
+OCS_IMSI=417010000000003 OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-seed-subscriber.js
+
+# 重置余额到初始状态
+OCS_IMSI=417010000000003 OCS_RESET_BALANCE=1 mongosh open5gs misc/tools/ocs-seed-subscriber.js
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OCS_IMSI` | `417010000000003` | 目标 IMSI |
+| `OCS_PLAN_ID` | `plan_default_10gb` | 套餐 ID |
+| `OCS_DATA_TOTAL` | `10737418240` | 总额度（bytes，默认 10GB） |
+| `OCS_RESET_BALANCE` | (无) | 设为 `1` 重置余额到初始状态 |
+
+### 初始数据
+
+- 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB
+- 规则：internet=data_volume（收费），ims=free（免费）
+- 索引：7 个 collection 全部创建唯一索引
+
+---
+
+## 3. ocs-reset-cycle.js
+
+套餐周期重置工具。用于月度流量清零或批量重置。
+
+### 用途
+
+- 月度流量周期重置
+- 批量清零所有 active subscriber 的流量
+- 清理残余 session/reservation
+
+### 命令
+
+```bash
+# dry-run 单 IMSI（不修改数据库）
+OCS_IMSI=417010000000003 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 真实重置单 IMSI
+OCS_IMSI=417010000000003 OCS_CONFIRM_RESET=1 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 清除 active reservation 后重置
+OCS_IMSI=417010000000003 OCS_CONFIRM_RESET=1 OCS_CLEAR_RESERVATIONS=1 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 关闭 active session 后重置
+OCS_IMSI=417010000000003 OCS_CONFIRM_RESET=1 OCS_CLOSE_ACTIVE_SESSIONS=1 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 全量重置（所有 active subscriber）
+OCS_ALL_ACTIVE=1 OCS_CONFIRM_RESET=1 mongosh open5gs misc/tools/ocs-reset-cycle.js
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OCS_IMSI` | `417010000000003` | 目标 IMSI |
+| `OCS_ALL_ACTIVE` | (无) | 设为 `1` 处理全部 active subscriber |
+| `OCS_CONFIRM_RESET` | (无) | 设为 `1` 执行真实重置 |
+| `OCS_CLOSE_ACTIVE_SESSIONS` | (无) | 设为 `1` 关闭 active session |
+| `OCS_CLEAR_RESERVATIONS` | (无) | 设为 `1` 清除 active reservation |
+| `OCS_DATA_TOTAL` | `10737418240` | 新周期总额度（bytes） |
+
+### 安全规则
+
+- **默认 dry-run**：不带 `OCS_CONFIRM_RESET=1` 不修改数据库
+- **全量重置双重确认**：`OCS_ALL_ACTIVE=1` 必须同时 `OCS_CONFIRM_RESET=1`
+- **active reservation 拦截**：有 active reservation 时默认拒绝，除非 `OCS_CLEAR_RESERVATIONS=1`
+- **active session 警告**：有 active session 时输出警告，除非 `OCS_CLOSE_ACTIVE_SESSIONS=1`
+
+### 重置行为
+
+- balance: `data_total` 重置、`data_used=0`、`data_reserved=0`、`data_available=data_total`
+- session: 如指定 `OCS_CLOSE_ACTIVE_SESSIONS=1`，state → `closed_by_cycle_reset`
+- reservation: 如指定 `OCS_CLEAR_RESERVATIONS=1`，state → `closed_by_cycle_reset`
+- event: 写入 `ocs_events`（type=cycle_reset）
+
+---
+
+## 4. ocs-adjust-balance.js
+
+余额调整工具。支持充值、扣减、设置总额、设置可用余额。
+
+### 用途
+
+- 人工充值（topup）
+- 人工扣减
+- 修正账务（修账）
+- 调整总额度
+
+### 命令
+
+```bash
+# dry-run：增加 1GB（不修改数据库）
+OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="manual topup" mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 真实执行：增加 1GB
+OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="manual topup" OCS_OPERATOR="admin" OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 设置总额度为 10GB
+OCS_IMSI=417010000000003 OCS_SET_TOTAL=10737418240 OCS_REASON="restore quota" OCS_OPERATOR="admin" OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 设置可用余额为 5MB
+OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=5242880 OCS_REASON="manual fix" OCS_OPERATOR="admin" OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 允许有 active reservation 时调整
+OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="topup" OCS_OPERATOR="admin" OCS_ALLOW_ACTIVE_RESERVATION=1 OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OCS_IMSI` | (无) | 目标 IMSI（必填） |
+| `OCS_ADD_DATA` | (无) | 增加额度（bytes） |
+| `OCS_SUB_DATA` | (无) | 扣减额度（bytes） |
+| `OCS_SET_TOTAL` | (无) | 设置总额度（bytes） |
+| `OCS_SET_AVAILABLE` | (无) | 设置可用额度（bytes） |
+| `OCS_REASON` | `manual adjustment` | 审计原因 |
+| `OCS_OPERATOR` | `unknown` | 操作人 |
+| `OCS_CONFIRM_ADJUST` | (无) | 设为 `1` 执行真实调整 |
+| `OCS_ALLOW_ACTIVE_RESERVATION` | (无) | 设为 `1` 允许有 active reservation 时调整 |
+
+### 动作语义
+
+| 动作 | 语义 | 约束 |
+|------|------|------|
+| `OCS_ADD_DATA` | total += delta, available += delta | delta > 0 |
+| `OCS_SUB_DATA` | available -= delta, total -= delta | available >= delta |
+| `OCS_SET_TOTAL` | 设置 total, available = total - used - reserved | total >= used + reserved |
+| `OCS_SET_AVAILABLE` | 设置 available, total = used + reserved + available | available >= 0 |
+
+### 安全规则
+
+- **默认 dry-run**：不带 `OCS_CONFIRM_ADJUST=1` 不修改数据库
+- **单动作限制**：每次只能指定一个动作，多动作拒绝执行
+- **active reservation 拦截**：有 active reservation 时默认拒绝，除非 `OCS_ALLOW_ACTIVE_RESERVATION=1`
+- **非负余额**：不允许出现负数余额
+- **invariant 强制**：调整后必须满足 `data_total = data_used + data_reserved + data_available`
+- **审计记录**：每次真实调整写入 `ocs_events`（type=balance_adjust），包含 before/after/delta/reason/operator
+
+---
+
+## 推荐运维流程
+
+### 新环境初始化
+
+```bash
+# 1. 初始化用户和套餐
+mongosh open5gs misc/tools/ocs-seed-subscriber.js
+
+# 2. 验证数据一致性
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### 月度流量重置
+
+```bash
+# 1. dry-run 查看影响范围
+OCS_IMSI=417010000000003 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 2. 确认后真实重置
+OCS_IMSI=417010000000003 OCS_CONFIRM_RESET=1 OCS_CLEAR_RESERVATIONS=1 OCS_CLOSE_ACTIVE_SESSIONS=1 mongosh open5gs misc/tools/ocs-reset-cycle.js
+
+# 3. 验证账务一致性
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### 人工充值
+
+```bash
+# 1. dry-run 查看变化
+OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="monthly topup" mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 2. 确认后真实充值
+OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="monthly topup" OCS_OPERATOR="admin" OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 3. 验证
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### 人工修账
+
+```bash
+# 1. 查看当前余额
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+
+# 2. dry-run 设置可用余额
+OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=10737418240 OCS_REASON="fix account" OCS_ALLOW_ACTIVE_RESERVATION=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 3. 确认后执行
+OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=10737418240 OCS_REASON="fix account" OCS_OPERATOR="admin" OCS_ALLOW_ACTIVE_RESERVATION=1 OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 4. 验证
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+---
+
+## 安全注意事项
+
+1. **不要在 active reservation 存在时随意 reset 或 adjust** — 可能导致账务不一致
+2. **真实执行前先 dry-run** — 所有工具默认 dry-run，确认无误再加 `OCS_CONFIRM_*=1`
+3. **真实执行后必须运行 `ocs-check-billing.js`** — 验证 invariant 未被破坏
+4. **不要手动改 `data_used`/`data_reserved`/`data_available`** — 除非理解 invariant：`data_total = data_used + data_reserved + data_available`
+5. **生产环境建议先备份 MongoDB** — `mongodump --db open5gs --out /backup/`
+6. **审计记录** — 所有真实调整都写入 `ocs_events`，可用于追溯
+
+---
+
+## 相关 MongoDB Collection
+
+| Collection | 用途 |
+|------------|------|
+| `ocs_subscribers` | 用户信息 |
+| `ocs_balances` | 余额（流量额度） |
+| `ocs_tariff_plans` | 套餐计划 |
+| `ocs_sessions` | Diameter Gy 会话 |
+| `ocs_usage_records` | 流量使用记录 |
+| `ocs_reservations` | quota 预留记录 |
+| `ocs_events` | 审计事件（cycle_reset, balance_adjust） |
