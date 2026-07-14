@@ -31,6 +31,8 @@
 #include "ocs-info.h"
 #include "subscriber-info.h"
 #include "balance-info.h"
+#include "session-info.h"
+#include "reservation-info.h"
 
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
@@ -88,6 +90,8 @@ int ocs_initialize(void)
     /* connection-aware endpoints (support ?imsi= query param) */
     ogs_metrics_register_custom_ep_conn(ocs_dump_subscriber_info, "/subscriber-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_balance_info, "/balance-info");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_session_info, "/session-info");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_reservation_info, "/reservation-info");
 
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;

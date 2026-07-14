@@ -43,6 +43,42 @@ typedef struct ocs_db_balance_s {
     int64_t data_available;
 } ocs_db_balance_t;
 
+/* Session info from ocs_sessions */
+typedef struct ocs_db_session_s {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char state[16];
+    int cc_request_number;
+    int64_t granted_total;
+    int64_t used_total;
+    char started_at[32];
+    char last_update_at[32];
+    char closed_at[32];
+} ocs_db_session_t;
+
+/* Reservation info from ocs_reservations */
+typedef struct ocs_db_reservation_s {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char charging_type[32];
+    char grant_cc_request_type[16];
+    int grant_cc_request_number;
+    int64_t reserved_octets;
+    int64_t used_octets;
+    int64_t released_octets;
+    int64_t overuse_octets;
+    int64_t granted_octets;
+    int32_t validity_time;
+    bool final_unit;
+    int final_unit_action;
+    char state[16];
+    char created_at[32];
+    char settled_at[32];
+    char closed_at[32];
+} ocs_db_reservation_t;
+
 /* Tariff plan info from ocs_tariff_plans */
 typedef struct ocs_db_tariff_plan_s {
     char plan_id[64];
@@ -227,6 +263,27 @@ int ocs_db_release_active_reservation(const char *imsi,
  * (settlement should have been done first).
  */
 int ocs_db_close_reservations_by_session(const char *session_id);
+
+/*
+ * List sessions with optional filters.
+ * Filters are applied when the corresponding parameter is non-NULL/non-empty.
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
+        ocs_db_session_t *out, size_t max_out, size_t *total_count);
+
+/*
+ * List reservations with optional filters.
+ * Filters are applied when the corresponding parameter is non-NULL/non-empty.
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_reservations(const char *imsi, const char *state,
+        const char *apn, const char *session_id,
+        ocs_db_reservation_t *out, size_t max_out, size_t *total_count);
 
 #ifdef __cplusplus
 }
