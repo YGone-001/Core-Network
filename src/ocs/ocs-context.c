@@ -262,6 +262,8 @@ int ocs_context_parse_config(void)
                     }
                 } else if (!strcmp(ocs_key, "gy")) {
                     /* gy config handled elsewhere; skip here */
+                } else if (!strcmp(ocs_key, "metrics")) {
+                    /* handle config in metrics library */
                 } else
                     ogs_warn("unknown key `%s`", ocs_key);
             }
