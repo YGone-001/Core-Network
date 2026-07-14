@@ -252,6 +252,14 @@ int ocs_db_find_balance_by_imsi(const char *imsi,
     return found ? OGS_OK : OGS_ERROR;
 }
 
+/* Collection handle accessors for billing-check */
+void *ocs_db_get_session_coll(void) { return db_state.collection.session; }
+void *ocs_db_get_usage_coll(void) { return db_state.collection.usage; }
+void *ocs_db_get_subscriber_coll(void) { return db_state.collection.subscriber; }
+void *ocs_db_get_balance_coll(void) { return db_state.collection.balance; }
+void *ocs_db_get_reservation_coll(void) { return db_state.collection.reservation; }
+void *ocs_db_get_event_coll(void) { return db_state.collection.event; }
+
 int ocs_db_list_subscribers(const char *imsi,
         ocs_db_subscriber_t *out, size_t max_out, size_t *total_count)
 {

@@ -356,6 +356,18 @@ int ocs_db_list_events(const char *imsi, const char *event_type,
         const char *action, const char *operator_name,
         ocs_db_event_t *out, size_t max_out, size_t *total_count);
 
+/*
+ * Collection handle accessors for billing-check.
+ * Returns opaque pointer (mongoc_collection_t*) for direct MongoDB queries.
+ * Caller must hold ctx->db_lock when using these handles.
+ */
+void *ocs_db_get_session_coll(void);
+void *ocs_db_get_usage_coll(void);
+void *ocs_db_get_subscriber_coll(void);
+void *ocs_db_get_balance_coll(void);
+void *ocs_db_get_reservation_coll(void);
+void *ocs_db_get_event_coll(void);
+
 #ifdef __cplusplus
 }
 #endif

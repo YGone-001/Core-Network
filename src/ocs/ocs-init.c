@@ -35,6 +35,7 @@
 #include "reservation-info.h"
 #include "usage-info.h"
 #include "event-info.h"
+#include "billing-check.h"
 
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
@@ -96,6 +97,7 @@ int ocs_initialize(void)
     ogs_metrics_register_custom_ep_conn(ocs_dump_reservation_info, "/reservation-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_usage_info, "/usage-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_event_info, "/event-info");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_billing_check, "/billing-check");
 
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;
