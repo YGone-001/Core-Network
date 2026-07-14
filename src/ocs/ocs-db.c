@@ -30,6 +30,7 @@ static struct {
         void *balance;      /* mongoc_collection_t* for ocs_balances */
         void *tariff_plan;  /* mongoc_collection_t* for ocs_tariff_plans */
         void *reservation;  /* mongoc_collection_t* for ocs_reservations */
+        void *event;        /* mongoc_collection_t* for ocs_events */
     } collection;
 } db_state;
 
@@ -102,12 +103,20 @@ int ocs_db_init(void)
         return OGS_ERROR;
     }
 
+    db_state.collection.event =
+        mongoc_client_get_collection(client, ogs_mongoc()->name,
+                "ocs_events");
+    if (!db_state.collection.event) {
+        ogs_error("Failed to open ocs_events collection");
+        return OGS_ERROR;
+    }
+
     db_state.initialized = true;
 
     ogs_info("[ocs] MongoDB collections initialized: "
              "ocs_sessions, ocs_usage_records, "
              "ocs_subscribers, ocs_balances, ocs_tariff_plans, "
-             "ocs_reservations");
+             "ocs_reservations, ocs_events");
 
     return OGS_OK;
 }
@@ -132,6 +141,9 @@ void ocs_db_final(void)
     if (db_state.collection.reservation)
         mongoc_collection_destroy(
                 (mongoc_collection_t *)db_state.collection.reservation);
+    if (db_state.collection.event)
+        mongoc_collection_destroy(
+                (mongoc_collection_t *)db_state.collection.event);
 
     db_state.initialized = false;
 }
@@ -1798,6 +1810,215 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
         bson_copy_string(doc, "created_at", r->created_at, sizeof(r->created_at));
         bson_copy_string(doc, "settled_at", r->settled_at, sizeof(r->settled_at));
         bson_copy_string(doc, "closed_at", r->closed_at, sizeof(r->closed_at));
+
+        count++;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    return OGS_OK;
+}
+
+int ocs_db_list_usage_records(const char *imsi, const char *apn,
+        const char *session_id, const char *cc_request_type,
+        int charged_filter,
+        ocs_db_usage_record_t *out, size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    size_t count = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    *total_count = 0;
+
+    query = bson_new();
+
+    if (imsi && *imsi)
+        BSON_APPEND_UTF8(query, "imsi", imsi);
+    if (apn && *apn)
+        BSON_APPEND_UTF8(query, "apn", apn);
+    if (session_id && *session_id)
+        BSON_APPEND_UTF8(query, "session_id", session_id);
+    if (cc_request_type && *cc_request_type)
+        BSON_APPEND_UTF8(query, "cc_request_type", cc_request_type);
+    if (charged_filter >= 0)
+        BSON_APPEND_BOOL(query, "charged", charged_filter ? true : false);
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.usage,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        (*total_count)++;
+        if (count >= max_out) continue;
+
+        ocs_db_usage_record_t *u = &out[count];
+        memset(u, 0, sizeof(*u));
+
+        bson_copy_string(doc, "session_id", u->session_id, sizeof(u->session_id));
+        bson_copy_string(doc, "imsi", u->imsi, sizeof(u->imsi));
+        bson_copy_string(doc, "apn", u->apn, sizeof(u->apn));
+        bson_copy_string(doc, "cc_request_type",
+                u->cc_request_type, sizeof(u->cc_request_type));
+
+        if (bson_iter_init_find(&iter, doc, "cc_request_number") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            u->cc_request_number = bson_iter_int32(&iter);
+
+        u->input_octets = bson_get_int64(doc, "input_octets");
+        u->output_octets = bson_get_int64(doc, "output_octets");
+        u->total_octets = bson_get_int64(doc, "total_octets");
+
+        bson_copy_string(doc, "charging_type",
+                u->charging_type, sizeof(u->charging_type));
+
+        u->charged = bson_get_bool(doc, "charged");
+
+        if (bson_iter_init_find(&iter, doc, "result_code") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            u->result_code = bson_iter_int32(&iter);
+
+        u->granted_octets = bson_get_int64(doc, "granted_octets");
+        u->validity_time = bson_get_int32(doc, "validity_time");
+        u->final_unit = bson_get_bool(doc, "final_unit");
+
+        if (bson_iter_init_find(&iter, doc, "final_unit_action") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            u->final_unit_action = bson_iter_int32(&iter);
+
+        bson_copy_string(doc, "created_at", u->created_at, sizeof(u->created_at));
+
+        count++;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    return OGS_OK;
+}
+
+int ocs_db_list_events(const char *imsi, const char *event_type,
+        const char *action, const char *operator_name,
+        ocs_db_event_t *out, size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    size_t count = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    *total_count = 0;
+
+    query = bson_new();
+
+    if (imsi && *imsi)
+        BSON_APPEND_UTF8(query, "imsi", imsi);
+    if (event_type && *event_type)
+        BSON_APPEND_UTF8(query, "event_type", event_type);
+    if (action && *action)
+        BSON_APPEND_UTF8(query, "action", action);
+    if (operator_name && *operator_name)
+        BSON_APPEND_UTF8(query, "operator", operator_name);
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.event,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        (*total_count)++;
+        if (count >= max_out) continue;
+
+        ocs_db_event_t *e = &out[count];
+        memset(e, 0, sizeof(*e));
+
+        bson_copy_string(doc, "imsi", e->imsi, sizeof(e->imsi));
+        bson_copy_string(doc, "event_type", e->event_type, sizeof(e->event_type));
+        bson_copy_string(doc, "action", e->action, sizeof(e->action));
+
+        e->delta = bson_get_int64(doc, "delta");
+
+        bson_copy_string(doc, "reason", e->reason, sizeof(e->reason));
+        bson_copy_string(doc, "operator", e->operator_name, sizeof(e->operator_name));
+        bson_copy_string(doc, "source", e->source, sizeof(e->source));
+
+        /* before/after balance snapshots (nested objects) */
+        if (bson_iter_init_find(&iter, doc, "before") &&
+            BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            bson_t before_doc;
+            const uint8_t *buf;
+            uint32_t len;
+            bson_iter_document(&iter, &len, &buf);
+            if (bson_init_static(&before_doc, buf, len)) {
+                e->before_data_total = bson_get_int64(&before_doc, "data_total");
+                e->before_data_used = bson_get_int64(&before_doc, "data_used");
+                e->before_data_reserved = bson_get_int64(&before_doc, "data_reserved");
+                e->before_data_available = bson_get_int64(&before_doc, "data_available");
+                bson_destroy(&before_doc);
+            }
+        }
+
+        if (bson_iter_init_find(&iter, doc, "after") &&
+            BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            bson_t after_doc;
+            const uint8_t *buf;
+            uint32_t len;
+            bson_iter_document(&iter, &len, &buf);
+            if (bson_init_static(&after_doc, buf, len)) {
+                e->after_data_total = bson_get_int64(&after_doc, "data_total");
+                e->after_data_used = bson_get_int64(&after_doc, "data_used");
+                e->after_data_reserved = bson_get_int64(&after_doc, "data_reserved");
+                e->after_data_available = bson_get_int64(&after_doc, "data_available");
+                bson_destroy(&after_doc);
+            }
+        }
+
+        /* cycle_reset specific fields */
+        e->data_total = bson_get_int64(doc, "data_total");
+        e->previous_used = bson_get_int64(doc, "previous_used");
+        e->previous_reserved = bson_get_int64(doc, "previous_reserved");
+
+        if (bson_iter_init_find(&iter, doc, "closed_sessions") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            e->closed_sessions = bson_iter_int32(&iter);
+        if (bson_iter_init_find(&iter, doc, "closed_reservations") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            e->closed_reservations = bson_iter_int32(&iter);
+
+        /* created_at: could be ISODate or string */
+        if (bson_iter_init_find(&iter, doc, "created_at")) {
+            if (BSON_ITER_HOLDS_UTF8(&iter)) {
+                ogs_cpystrn(e->created_at, bson_iter_utf8(&iter, NULL),
+                        sizeof(e->created_at));
+            } else if (BSON_ITER_HOLDS_DATE_TIME(&iter)) {
+                int64_t ms = bson_iter_date_time(&iter);
+                time_t secs = (time_t)(ms / 1000);
+                struct tm tm_val;
+                gmtime_r(&secs, &tm_val);
+                snprintf(e->created_at, sizeof(e->created_at),
+                        "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                        (int)(tm_val.tm_year + 1900), (int)(tm_val.tm_mon + 1),
+                        (int)tm_val.tm_mday, (int)tm_val.tm_hour,
+                        (int)tm_val.tm_min, (int)tm_val.tm_sec);
+            }
+        }
 
         count++;
     }

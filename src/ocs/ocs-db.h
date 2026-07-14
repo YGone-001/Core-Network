@@ -79,6 +79,53 @@ typedef struct ocs_db_reservation_s {
     char closed_at[32];
 } ocs_db_reservation_t;
 
+/* Usage record info from ocs_usage_records */
+typedef struct ocs_db_usage_record_s {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char cc_request_type[16];
+    int cc_request_number;
+    int64_t input_octets;
+    int64_t output_octets;
+    int64_t total_octets;
+    char charging_type[32];
+    bool charged;
+    int result_code;
+    int64_t granted_octets;
+    int32_t validity_time;
+    bool final_unit;
+    int final_unit_action;
+    char created_at[32];
+} ocs_db_usage_record_t;
+
+/* Event info from ocs_events */
+typedef struct ocs_db_event_s {
+    char imsi[16];
+    char event_type[32];
+    char action[32];
+    int64_t delta;
+    char reason[128];
+    char operator_name[64];
+    char source[32];
+    /* before/after balance snapshot (optional, 0 if absent) */
+    int64_t before_data_total;
+    int64_t before_data_used;
+    int64_t before_data_reserved;
+    int64_t before_data_available;
+    int64_t after_data_total;
+    int64_t after_data_used;
+    int64_t after_data_reserved;
+    int64_t after_data_available;
+    /* cycle_reset specific fields */
+    int64_t data_total;
+    int64_t previous_used;
+    int64_t previous_reserved;
+    int closed_sessions;
+    int closed_reservations;
+    char created_at[48];
+} ocs_db_event_t;
+
 /* Tariff plan info from ocs_tariff_plans */
 typedef struct ocs_db_tariff_plan_s {
     char plan_id[64];
@@ -284,6 +331,30 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
 int ocs_db_list_reservations(const char *imsi, const char *state,
         const char *apn, const char *session_id,
         ocs_db_reservation_t *out, size_t max_out, size_t *total_count);
+
+/*
+ * List usage records with optional filters.
+ * Filters are applied when the corresponding parameter is non-NULL/non-empty.
+ * For charged filter: pass charged_filter >= 0 to enable (0=false, 1=true).
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_usage_records(const char *imsi, const char *apn,
+        const char *session_id, const char *cc_request_type,
+        int charged_filter,
+        ocs_db_usage_record_t *out, size_t max_out, size_t *total_count);
+
+/*
+ * List events with optional filters.
+ * Filters are applied when the corresponding parameter is non-NULL/non-empty.
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_events(const char *imsi, const char *event_type,
+        const char *action, const char *operator_name,
+        ocs_db_event_t *out, size_t max_out, size_t *total_count);
 
 #ifdef __cplusplus
 }

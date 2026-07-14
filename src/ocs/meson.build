@@ -28,6 +28,8 @@ libocs_sources = files('''
     balance-info.h
     session-info.h
     reservation-info.h
+    usage-info.h
+    event-info.h
 
     ocs-init.c
     ocs-context.c
@@ -41,6 +43,8 @@ libocs_sources = files('''
     balance-info.c
     session-info.c
     reservation-info.c
+    usage-info.c
+    event-info.c
     ../../lib/metrics/prometheus/json_pager.c
 '''.split())
 
