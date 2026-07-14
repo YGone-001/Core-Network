@@ -293,6 +293,248 @@ mongosh open5gs misc/tools/ocs-check-billing.js
 
 ---
 
+## OCS Metrics / Custom Endpoint 查询接口
+
+OCS 内置 Prometheus HTTP server，除暴露 metrics 指标外，还提供一组只读 JSON 查询接口。
+
+### 服务地址
+
+```text
+http://127.0.0.17:9090
+```
+
+该接口由 `ocsd` 进程内置的 Open5GS metrics/custom endpoint 框架提供。
+**只用于只读查询与健康检查。写操作仍使用上方 mongosh 运维脚本。**
+
+### Prometheus 指标
+
+```bash
+curl -s http://127.0.0.17:9090/metrics | head -50
+```
+
+当前 OCS 指标：
+
+| 指标名 | 类型 | 说明 |
+|--------|------|------|
+| `ocs_sessions_active` | gauge | 活跃 session 数 |
+| `ocs_reservations_active` | gauge | 活跃 reservation 数 |
+| `ocs_ccr_initial_total` | counter | CCR-Initial 请求总数 |
+| `ocs_ccr_update_total` | counter | CCR-Update 请求总数 |
+| `ocs_ccr_terminate_total` | counter | CCR-Terminate 请求总数 |
+| `ocs_fui_returned_total` | counter | FUI 返回总数 |
+| `ocs_idempotent_replay_total` | counter | 幂等重放总数 |
+
+可用于 Prometheus/Grafana 接入。
+
+### 健康检查
+
+```bash
+curl -s http://127.0.0.17:9090/ocs-info | jq .
+```
+
+返回示例：
+
+```json
+{
+  "ocs_info": {
+    "status": "ok",
+    "service": "ocsd",
+    "diameter": "gy",
+    "mongodb": "connected"
+  }
+}
+```
+
+### Subscriber 查询
+
+查询 OCS subscriber 信息（IMSI、status、plan_id）。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/subscriber-info?imsi=417010000000003" | jq .
+
+# 分页列表
+curl -s "http://127.0.0.17:9090/subscriber-info?page=0&page_size=20" | jq .
+```
+
+### Balance 查询
+
+查询余额信息。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq .
+
+# 分页列表
+curl -s "http://127.0.0.17:9090/balance-info?page=0&page_size=20" | jq .
+```
+
+重点字段：
+
+| 字段 | 说明 |
+|------|------|
+| `data_total` | 总额度 |
+| `data_used` | 已使用 |
+| `data_reserved` | 已预留（active reservation） |
+| `data_available` | 可用额度 |
+| `invariant_ok` | `data_total == data_used + data_reserved + data_available` |
+
+### Session 查询
+
+查询 Diameter Gy session 状态。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003" | jq .
+
+# 按状态过滤
+curl -s "http://127.0.0.17:9090/session-info?state=active" | jq .
+
+# 组合过滤
+curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&state=active" | jq .
+
+# 按 APN 过滤
+curl -s "http://127.0.0.17:9090/session-info?apn=internet&page=0&page_size=20" | jq .
+```
+
+可过滤字段：`imsi`、`state`、`apn`、`page`、`page_size`
+
+### Reservation 查询
+
+查看 quota reservation 状态（active、settled、closed），排查 `data_reserved` 残留。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003" | jq .
+
+# 按状态过滤
+curl -s "http://127.0.0.17:9090/reservation-info?state=active" | jq .
+
+# 组合过滤
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=active" | jq .
+
+# 按 APN 和 session_id 过滤
+curl -s "http://127.0.0.17:9090/reservation-info?apn=internet&page=0&page_size=20" | jq .
+```
+
+可过滤字段：`imsi`、`state`、`apn`、`session_id`、`page`、`page_size`
+
+### Usage 查询
+
+查看 CCR-I/U/T usage record、扣费记录、IMS free usage。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/usage-info?imsi=417010000000003" | jq .
+
+# 按 APN 过滤
+curl -s "http://127.0.0.17:9090/usage-info?imsi=417010000000003&apn=internet" | jq .
+
+# 按 cc_request_type 过滤
+curl -s "http://127.0.0.17:9090/usage-info?cc_request_type=UPDATE&page=0&page_size=20" | jq .
+
+# 按 charged 过滤
+curl -s "http://127.0.0.17:9090/usage-info?charged=true&page=0&page_size=20" | jq .
+```
+
+可过滤字段：`imsi`、`apn`、`session_id`、`cc_request_type`、`charged`、`page`、`page_size`
+
+### Event 查询
+
+查看余额调整、周期重置等运维审计事件。
+
+```bash
+# 按 IMSI 查询
+curl -s "http://127.0.0.17:9090/event-info?imsi=417010000000003" | jq .
+
+# 按事件类型过滤
+curl -s "http://127.0.0.17:9090/event-info?type=cycle_reset" | jq .
+curl -s "http://127.0.0.17:9090/event-info?type=balance_adjust" | jq .
+
+# 按操作人过滤
+curl -s "http://127.0.0.17:9090/event-info?operator=admin&page=0&page_size=20" | jq .
+```
+
+可过滤字段：`imsi`、`type`、`action`、`operator`、`page`、`page_size`
+
+### Billing Check 查询
+
+账务一致性检查（只读，不修复数据库）。
+
+```bash
+# 全量检查
+curl -s "http://127.0.0.17:9090/billing-check" | jq .
+
+# 按 IMSI 检查
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
+```
+
+检查项（与 `ocs-check-billing.js` 一致）：
+
+| 检查项 | 说明 |
+|--------|------|
+| `balance_invariant` | `data_total == data_used + data_reserved + data_available` |
+| `subscriber_balance` | subscriber/balance 对应关系 |
+| `active_reservation_session` | active reservation 必须有 active session |
+| `closed_session_no_active_reservation` | closed session 不应有 active reservation |
+| `reservation_sum` | active reservation sum == balance.data_reserved |
+| `usage_idempotency` | usage_records 幂等唯一性 |
+| `reservation_idempotency` | reservation 幂等唯一性 |
+| `ims_apn_free` | IMS APN charged=false |
+
+返回字段：`ok`（true/false）、`errors`、`warnings`、`checks[]`、`generated_at`
+
+**注意**：`/billing-check` 只做检查，不会修复数据库。需要修复时仍使用 `ocs-check-billing.js` 的 `OCS_FIX=1` 或人工处理。
+
+### 分页参数
+
+所有 list endpoint 支持分页：
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `page` | 0 | 页码（从 0 开始） |
+| `page_size` | 100 | 每页数量（最大建议 500） |
+
+```bash
+curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
+```
+
+### 只读接口与写操作边界
+
+| 操作类型 | 方式 | 说明 |
+|----------|------|------|
+| 只读查询 | `curl http://127.0.0.17:9090/...` | 不修改数据库 |
+| 用户初始化 | `mongosh ... ocs-seed-subscriber.js` | 写入 subscriber/balance/plan |
+| 周期重置 | `mongosh ... ocs-reset-cycle.js` | 重置余额，需 `OCS_CONFIRM_RESET=1` |
+| 余额调整 | `mongosh ... ocs-adjust-balance.js` | 充值/扣减，需 `OCS_CONFIRM_ADJUST=1` |
+| 账务检查/修复 | `mongosh ... ocs-check-billing.js` | 默认只读，`OCS_FIX=1` 修复 |
+
+**不要通过 metrics endpoint 直接修改数据库。**
+
+### 推荐排障流程
+
+```text
+1. curl /ocs-info                              — 确认 ocsd 健康
+2. curl /metrics                                — 确认 metrics server 正常
+3. curl /balance-info?imsi=...                  — 查看余额与 invariant_ok
+4. curl /reservation-info?imsi=...&state=active — 查看 data_reserved 来源
+5. curl /session-info?imsi=...&state=active     — 查看 active session
+6. curl /usage-info?imsi=...                    — 查看扣费记录
+7. curl /event-info?imsi=...                    — 查看运维审计
+8. curl /billing-check?imsi=...                 — 做一致性检查
+9. 如需修复，再使用 mongosh 运维脚本
+```
+
+### 安全注意事项
+
+1. metrics endpoint 默认只监听 `127.0.0.17`，不应暴露公网
+2. 该接口没有设计为公网管理 API
+3. 写操作必须走带审计的 mongosh 脚本
+4. 执行 reset/adjust 前先确认 active reservation
+5. 执行真实写操作后必须运行 `/billing-check` 或 `ocs-check-billing.js`
+
+---
+
 ## 相关 MongoDB Collection
 
 | Collection | 用途 |
