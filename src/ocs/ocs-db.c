@@ -240,6 +240,121 @@ int ocs_db_find_balance_by_imsi(const char *imsi,
     return found ? OGS_OK : OGS_ERROR;
 }
 
+int ocs_db_list_subscribers(const char *imsi,
+        ocs_db_subscriber_t *out, size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    size_t count = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    *total_count = 0;
+
+    if (imsi && *imsi)
+        query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    else
+        query = bson_new();
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.subscriber,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        (*total_count)++;
+        if (count >= max_out) continue; /* keep counting for total */
+
+        ocs_db_subscriber_t *s = &out[count];
+        memset(s, 0, sizeof(*s));
+
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->imsi, bson_iter_utf8(&iter, NULL), sizeof(s->imsi));
+        if (bson_iter_init_find(&iter, doc, "msisdn") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->msisdn, bson_iter_utf8(&iter, NULL), sizeof(s->msisdn));
+        if (bson_iter_init_find(&iter, doc, "status") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->status, bson_iter_utf8(&iter, NULL), sizeof(s->status));
+        if (bson_iter_init_find(&iter, doc, "plan_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->plan_id, bson_iter_utf8(&iter, NULL), sizeof(s->plan_id));
+        count++;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    return OGS_OK;
+}
+
+int ocs_db_list_balances(const char *imsi,
+        ocs_db_balance_t *out, size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    size_t count = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    *total_count = 0;
+
+    if (imsi && *imsi)
+        query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    else
+        query = bson_new();
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        (*total_count)++;
+        if (count >= max_out) continue;
+
+        ocs_db_balance_t *b = &out[count];
+        memset(b, 0, sizeof(*b));
+
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(b->imsi, bson_iter_utf8(&iter, NULL), sizeof(b->imsi));
+        if (bson_iter_init_find(&iter, doc, "data_total") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->data_total = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_used") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->data_used = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_reserved") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->data_reserved = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "data_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->data_available = bson_iter_int64(&iter);
+        count++;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    return OGS_OK;
+}
+
 int ocs_db_find_tariff_plan(const char *plan_id,
         ocs_db_tariff_plan_t *plan)
 {

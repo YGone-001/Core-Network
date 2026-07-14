@@ -259,6 +259,71 @@ static _MHD_Result serve_json_from_dumper(struct MHD_Connection *connection,
     return (_MHD_Result)ret;
 }
 
+/* Connection-aware variant: passes MHD_Connection to handler */
+static _MHD_Result serve_json_from_conn_dumper(struct MHD_Connection *connection,
+                                          ogs_metrics_custom_ep_conn_hdlr_t handler,
+                                          size_t page, size_t page_size)
+{
+    ogs_assert(connection);
+    ogs_assert(handler);
+
+    size_t cap = 512 * 1024;
+    char *bufjson = (char *)ogs_malloc(cap);
+    if (!bufjson) {
+        const char *msg = "Out of memory\n";
+        struct MHD_Response *rsp = MHD_create_response_from_buffer(strlen(msg),
+                                (void*)msg, MHD_RESPMEM_PERSISTENT);
+        if (!rsp) return (_MHD_Result)MHD_NO;
+        int ret = MHD_queue_response(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, rsp);
+        MHD_destroy_response(rsp);
+        return (_MHD_Result)ret;
+    }
+
+    size_t n = handler(connection, bufjson, cap, page, page_size);
+    if (n >= cap - 1) {
+        size_t newcap = cap * 2;
+        char *tmp = (char *)ogs_realloc(bufjson, newcap);
+        if (!tmp) {
+            ogs_free(bufjson);
+            const char *msg = "Out of memory\n";
+            struct MHD_Response *rsp = MHD_create_response_from_buffer(strlen(msg),
+                                    (void*)msg, MHD_RESPMEM_PERSISTENT);
+            if (!rsp) return (_MHD_Result)MHD_NO;
+            int ret = MHD_queue_response(connection, MHD_HTTP_INTERNAL_SERVER_ERROR, rsp);
+            MHD_destroy_response(rsp);
+            return (_MHD_Result)ret;
+        }
+        bufjson = tmp; cap = newcap;
+        n = handler(connection, bufjson, cap, page, page_size);
+        if (n >= cap - 1) {
+            n = ogs_snprintf(bufjson, cap, "[]");
+        }
+    }
+
+    struct MHD_Response *rsp;
+#if MHD_VERSION >= 0x00096100
+    rsp = MHD_create_response_from_buffer_with_free_callback(n, (void*)bufjson, free_callback);
+    bufjson = NULL;
+#else
+    rsp = MHD_create_response_from_buffer(n, (void*)bufjson, MHD_RESPMEM_MUST_COPY);
+#endif
+    if (!rsp) {
+#if MHD_VERSION < 0x00096100
+        ogs_free(bufjson);
+#endif
+        return (_MHD_Result)MHD_NO;
+    }
+
+    MHD_add_response_header(rsp, "Content-Type", "application/json");
+    MHD_add_response_header(rsp, "Access-Control-Allow-Origin", "*");
+    int ret = MHD_queue_response(connection, MHD_HTTP_OK, rsp);
+    MHD_destroy_response(rsp);
+#if MHD_VERSION < 0x00096100
+    ogs_free(bufjson);
+#endif
+    return (_MHD_Result)ret;
+}
+
 static _MHD_Result
 mhd_server_access_handler(void *cls, struct MHD_Connection *connection,
         const char *url, const char *method, const char *version,
@@ -302,11 +367,32 @@ mhd_server_access_handler(void *cls, struct MHD_Connection *connection,
     size_t page = get_query_size_t(connection, "page", 0);
     size_t page_size = get_query_size_t(connection, "page_size", 100);
 
+    /* Strip query string from URL for endpoint matching */
+    char url_path[256];
+    const char *qmark = strchr(url, '?');
+    if (qmark && (size_t)(qmark - url) < sizeof(url_path)) {
+        memcpy(url_path, url, qmark - url);
+        url_path[qmark - url] = '\0';
+    } else {
+        ogs_cpystrn(url_path, url, sizeof(url_path));
+    }
+
+    /* Check legacy (non-conn-aware) custom endpoints */
     ogs_metrics_custom_ep_t *node = NULL;
     ogs_list_for_each(&ogs_metrics_self()->custom_eps, node) {
-        if (!strcmp(node->endpoint, url)) {
+        if (!strcmp(node->endpoint, url_path)) {
             return serve_json_from_dumper(connection,
                     node->handler,
+                    page, page_size);
+        }
+    }
+
+    /* Check connection-aware custom endpoints */
+    ogs_metrics_custom_ep_conn_t *cnode = NULL;
+    ogs_list_for_each(&ogs_metrics_self()->custom_eps_conn, cnode) {
+        if (!strcmp(cnode->endpoint, url_path)) {
+            return serve_json_from_conn_dumper(connection,
+                    cnode->handler,
                     page, page_size);
         }
     }

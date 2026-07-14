@@ -44,6 +44,7 @@ typedef struct ogs_metrics_context_s {
 
     /* custom endpoints */
     ogs_list_t custom_eps;
+    ogs_list_t custom_eps_conn;
 } ogs_metrics_context_t;
 
 typedef enum ogs_metrics_histogram_bucket_type_s  {
@@ -128,6 +129,28 @@ typedef struct ogs_metrics_custom_ep_s {
 
 
 void ogs_metrics_register_custom_ep(ogs_metrics_custom_ep_hdlr_t handler,
+        const char *endpoint);
+
+/*
+ * Connection-aware custom endpoint handler.
+ * Same as above but receives the MHD_Connection so handlers can
+ * read arbitrary query parameters (e.g. ?imsi=...).
+ */
+struct MHD_Connection;
+
+typedef size_t (*ogs_metrics_custom_ep_conn_hdlr_t)(
+    struct MHD_Connection *connection,
+    char *buf, size_t buflen, size_t page, size_t page_size);
+
+typedef struct ogs_metrics_custom_ep_conn_s {
+    ogs_lnode_t lnode;
+
+    char *endpoint;
+    ogs_metrics_custom_ep_conn_hdlr_t handler;
+} ogs_metrics_custom_ep_conn_t;
+
+void ogs_metrics_register_custom_ep_conn(
+        ogs_metrics_custom_ep_conn_hdlr_t handler,
         const char *endpoint);
 
 #ifdef __cplusplus

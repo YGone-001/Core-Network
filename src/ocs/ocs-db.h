@@ -70,6 +70,26 @@ int ocs_db_find_subscriber_by_imsi(const char *imsi,
         ocs_db_subscriber_t *sub);
 int ocs_db_find_balance_by_imsi(const char *imsi,
         ocs_db_balance_t *bal);
+
+/*
+ * List subscribers with pagination.
+ * If imsi != NULL, filter by that IMSI (returns 0 or 1 result).
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_subscribers(const char *imsi,
+        ocs_db_subscriber_t *out, size_t max_out, size_t *total_count);
+
+/*
+ * List balances with pagination.
+ * If imsi != NULL, filter by that IMSI (returns 0 or 1 result).
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching documents (for pager).
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_db_list_balances(const char *imsi,
+        ocs_db_balance_t *out, size_t max_out, size_t *total_count);
 int ocs_db_find_tariff_plan(const char *plan_id,
         ocs_db_tariff_plan_t *plan);
 
