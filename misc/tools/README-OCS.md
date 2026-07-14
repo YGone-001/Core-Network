@@ -10,6 +10,7 @@ OCS（Online Charging System）运维工具集，用于账务检查、用户初�
 | `ocs-seed-subscriber.js` | 初始化用户/套餐/余额/索引 | 中（写入） |
 | `ocs-reset-cycle.js` | 套餐周期重置 / 月度流量重置 | 高（重置余额） |
 | `ocs-adjust-balance.js` | 余额调整/充值/扣减 | 中（修改余额） |
+| `ocs-manage-tariff.js` | Tariff plan 管理/规则校验 | 低（默认 dry-run） |
 
 ## Tariff Rule 匹配规则
 
@@ -253,6 +254,155 @@ OCS_IMSI=417010000000003 OCS_ADD_DATA=1073741824 OCS_REASON="topup" OCS_OPERATOR
 
 ---
 
+## 5. ocs-manage-tariff.js
+
+Tariff plan 管理工具。支持查看套餐、查看规则、校验规则一致性、新增/更新规则、禁用规则。
+
+### 用途
+
+- 查看 tariff plans 列表
+- 查看某个 plan 的 rules
+- 校验 tariff rules 完整性、冲突、危险
+- 新增或更新 rule
+- 禁用 rule
+
+### 命令
+
+```bash
+# 列出所有 tariff plans
+OCS_ACTION=list_plans mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 列出某个 plan 的 active rules
+OCS_ACTION=list_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 列出包含 disabled rules
+OCS_ACTION=list_rules OCS_PLAN_ID=plan_default_10gb OCS_INCLUDE_DISABLED=1 mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 校验规则一致性
+OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# dry-run upsert（不写数据库）
+OCS_ACTION=upsert_rule \
+OCS_PLAN_ID=plan_default_10gb \
+OCS_RULE_ID=test_rule \
+OCS_APN=internet \
+OCS_RATING_GROUP=3001 \
+OCS_SERVICE_IDENTIFIER=1 \
+OCS_CHARGING_TYPE=data_volume \
+OCS_QUOTA_PER_GRANT=10485760 \
+OCS_VALIDITY_TIME=300 \
+OCS_VOLUME_THRESHOLD=8388608 \
+OCS_PRIORITY=90 \
+OCS_OPERATOR=admin \
+OCS_REASON="test rule" \
+mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 真实 upsert
+OCS_CONFIRM_TARIFF=1 \
+OCS_ACTION=upsert_rule \
+OCS_PLAN_ID=plan_default_10gb \
+OCS_RULE_ID=test_rule \
+OCS_APN=internet \
+OCS_RATING_GROUP=3001 \
+OCS_SERVICE_IDENTIFIER=1 \
+OCS_CHARGING_TYPE=data_volume \
+OCS_QUOTA_PER_GRANT=10485760 \
+OCS_VALIDITY_TIME=300 \
+OCS_VOLUME_THRESHOLD=8388608 \
+OCS_PRIORITY=90 \
+OCS_OPERATOR=admin \
+OCS_REASON="add test rule" \
+mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# dry-run disable（不写数据库）
+OCS_ACTION=disable_rule \
+OCS_PLAN_ID=plan_default_10gb \
+OCS_RULE_ID=test_rule \
+OCS_OPERATOR=admin \
+OCS_REASON="disable test" \
+mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 真实 disable
+OCS_CONFIRM_TARIFF=1 \
+OCS_ACTION=disable_rule \
+OCS_PLAN_ID=plan_default_10gb \
+OCS_RULE_ID=test_rule \
+OCS_OPERATOR=admin \
+OCS_REASON="disable test rule" \
+mongosh open5gs misc/tools/ocs-manage-tariff.js
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OCS_ACTION` | (无) | 动作：list_plans, list_rules, check_rules, upsert_rule, disable_rule |
+| `OCS_PLAN_ID` | (无) | 套餐 ID（list_rules/check_rules/upsert_rule/disable_rule 必填） |
+| `OCS_RULE_ID` | (无) | 规则 ID（upsert_rule/disable_rule 必填） |
+| `OCS_APN` | (无) | APN 名称（upsert_rule 必填） |
+| `OCS_RATING_GROUP` | 0 | Rating Group |
+| `OCS_SERVICE_IDENTIFIER` | 0 | Service Identifier |
+| `OCS_CHARGING_TYPE` | (无) | 计费类型：data_volume / free（upsert_rule 必填） |
+| `OCS_QUOTA_PER_GRANT` | 10485760 | 每次授权字节数 |
+| `OCS_VALIDITY_TIME` | 300 | 授权有效期（秒） |
+| `OCS_VOLUME_THRESHOLD` | 8388608 | 触发 CCR-U 的流量阈值 |
+| `OCS_PRIORITY` | 100 | 规则优先级 |
+| `OCS_INCLUDE_DISABLED` | (无) | 设为 `1` 显示 disabled rules |
+| `OCS_CONFIRM_TARIFF` | (无) | 设为 `1` 执行真实写入 |
+| `OCS_OPERATOR` | `unknown` | 操作人（审计用） |
+| `OCS_REASON` | `tariff management` | 操作原因（审计用） |
+
+### check_rules 检查项
+
+| # | 检查项 | 说明 |
+|---|--------|------|
+| 1 | rule_id_unique | rule_id 是否唯一 |
+| 2 | apn_exists | apn 是否非空 |
+| 3 | charging_type_valid | charging_type 是否为 data_volume / free |
+| 4 | data_volume_quota_fields | data_volume 规则是否有 quota_per_grant / validity_time / volume_threshold |
+| 5 | free_rule_note | 提示 free 规则不创建 reservation |
+| 6 | no_duplicate_match | 是否存在重复匹配规则 |
+| 7 | default_internet_rule | internet APN 是否有 active data_volume 规则 |
+| 8 | default_ims_rule | ims APN 是否有 active free 规则 |
+| 9 | priority_numeric | priority 是否为数字 |
+| 10 | disabled_rules_note | 提示 disabled 规则不参与匹配 |
+
+### 安全规则
+
+- **默认 dry-run**：不带 `OCS_CONFIRM_TARIFF=1` 不修改数据库
+- **写操作前/后自动 check_rules**：upsert_rule 和 disable_rule 执行前后均运行 check_rules
+- **默认规则保护**：禁用默认 internet/ims 规则时，如果禁用后 check_rules errors > 0，拒绝执行
+- **审计记录**：所有写操作写入 `ocs_events`（event_type=tariff_rule_upsert 或 tariff_rule_disable），包含 before/after/operator/reason
+- **不影响 active session/reservation**：规则变更不会影响已有会话，只影响后续 CCR
+
+### 输出格式
+
+check_rules 输出 JSON：
+
+```json
+{
+  "tariff_check": {
+    "ok": true,
+    "errors": 0,
+    "warnings": 0,
+    "plan_id": "plan_default_10gb",
+    "checks": [
+      { "name": "rule_id_unique", "status": "ok", "errors": 0 },
+      { "name": "default_internet_rule", "status": "ok", "errors": 0 },
+      { "name": "default_ims_rule", "status": "ok", "errors": 0 }
+    ]
+  }
+}
+```
+
+### 注意
+
+- 不建议在有大量 active session 时频繁调整 tariff rule
+- 规则变更只影响后续新建的 session，不影响已有 session
+- SMF 通常不在 CCR 中发送 Rating-Group AVP，此时按 APN 匹配
+
+---
+
 ## 推荐运维流程
 
 ### 新环境初始化
@@ -305,6 +455,25 @@ OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=10737418240 OCS_REASON="fix account" 
 
 # 4. 验证
 mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### Tariff 规则管理
+
+```bash
+# 1. 查看当前规则
+OCS_ACTION=list_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 2. 校验规则一致性
+OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 3. dry-run 新增规则
+OCS_ACTION=upsert_rule OCS_PLAN_ID=plan_default_10gb OCS_RULE_ID=new_rule OCS_APN=internet OCS_CHARGING_TYPE=data_volume OCS_OPERATOR=admin OCS_REASON="add new rule" mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 4. 确认后真实新增
+OCS_CONFIRM_TARIFF=1 OCS_ACTION=upsert_rule OCS_PLAN_ID=plan_default_10gb OCS_RULE_ID=new_rule OCS_APN=internet OCS_CHARGING_TYPE=data_volume OCS_OPERATOR=admin OCS_REASON="add new rule" mongosh open5gs misc/tools/ocs-manage-tariff.js
+
+# 5. 验证规则一致性
+OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/ocs-manage-tariff.js
 ```
 
 ---
@@ -535,6 +704,7 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | 周期重置 | `mongosh ... ocs-reset-cycle.js` | 重置余额，需 `OCS_CONFIRM_RESET=1` |
 | 余额调整 | `mongosh ... ocs-adjust-balance.js` | 充值/扣减，需 `OCS_CONFIRM_ADJUST=1` |
 | 账务检查/修复 | `mongosh ... ocs-check-billing.js` | 默认只读，`OCS_FIX=1` 修复 |
+| Tariff 管理 | `mongosh ... ocs-manage-tariff.js` | 查看/校验/新增/禁用规则，需 `OCS_CONFIRM_TARIFF=1` |
 
 **不要通过 metrics endpoint 直接修改数据库。**
 
