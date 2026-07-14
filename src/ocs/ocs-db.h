@@ -157,6 +157,24 @@ typedef struct ocs_db_tariff_rule_s {
     int priority;
 } ocs_db_tariff_rule_t;
 
+/* Flattened tariff rule with plan-level fields for /tariff-info endpoint */
+typedef struct ocs_db_tariff_rule_full_s {
+    char plan_id[64];
+    char plan_status[32];
+    char rule_id[64];
+    char apn[100];
+    int64_t rating_group;
+    int64_t service_identifier;
+    char charging_type[32];
+    int64_t quota_per_grant;
+    int64_t validity_time;
+    int64_t volume_threshold;
+    int priority;
+    char rule_status[32];
+    char created_at[64];
+    char updated_at[64];
+} ocs_db_tariff_rule_full_t;
+
 int ocs_db_init(void);
 void ocs_db_final(void);
 
@@ -201,6 +219,19 @@ int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
 int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
         int rating_group, int service_identifier,
         ocs_db_tariff_rule_t *rule);
+
+/*
+ * List flattened tariff rules (plan + rule fields) with optional filters.
+ * Queries ocs_tariff_plans and expands embedded rules[] array.
+ * Filters: plan_id at query level; rule_id/apn/charging_type/rating_group/
+ * service_identifier at rule iteration level. NULL = no filter.
+ * out[] is filled up to max_out entries.
+ * *total_count receives the total matching rules (for pager).
+ */
+int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
+        const char *apn, const char *charging_type,
+        const int64_t *rating_group, const int64_t *service_identifier,
+        ocs_db_tariff_rule_full_t *out, size_t max_out, size_t *total_count);
 
 int ocs_db_insert_session(const char *session_id, const char *imsi,
         const char *apn, int cc_request_number, uint64_t granted_octets,

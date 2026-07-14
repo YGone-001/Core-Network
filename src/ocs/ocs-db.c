@@ -700,6 +700,224 @@ int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
     return OGS_ERROR;
 }
 
+/*
+ * List flattened tariff rules (plan + rule fields) with optional filters.
+ * Iterates all matching plans and their embedded rules[] array.
+ */
+int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
+        const char *apn, const char *charging_type,
+        const int64_t *rating_group, const int64_t *service_identifier,
+        ocs_db_tariff_rule_full_t *out, size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter, rules_iter, child_iter;
+    size_t count = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    *total_count = 0;
+
+    query = bson_new();
+
+    if (plan_id && *plan_id)
+        BSON_APPEND_UTF8(query, "plan_id", plan_id);
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.tariff_plan,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        /* Extract plan-level fields */
+        char p_plan_id[64] = {0};
+        char p_status[32] = {0};
+        char p_created_at[64] = {0};
+        char p_updated_at[64] = {0};
+
+        if (bson_iter_init_find(&iter, doc, "plan_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(p_plan_id, bson_iter_utf8(&iter, NULL),
+                    sizeof(p_plan_id));
+
+        if (bson_iter_init_find(&iter, doc, "status") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(p_status, bson_iter_utf8(&iter, NULL),
+                    sizeof(p_status));
+        else
+            ogs_cpystrn(p_status, "active", sizeof(p_status));
+
+        /* created_at: could be ISODate or string */
+        if (bson_iter_init_find(&iter, doc, "created_at")) {
+            if (BSON_ITER_HOLDS_UTF8(&iter))
+                ogs_cpystrn(p_created_at, bson_iter_utf8(&iter, NULL),
+                        sizeof(p_created_at));
+            else if (BSON_ITER_HOLDS_DATE_TIME(&iter)) {
+                int64_t ms = bson_iter_date_time(&iter);
+                time_t secs = (time_t)(ms / 1000);
+                struct tm tm_val;
+                gmtime_r(&secs, &tm_val);
+                snprintf(p_created_at, sizeof(p_created_at),
+                        "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                        (int)(tm_val.tm_year + 1900),
+                        (int)(tm_val.tm_mon + 1),
+                        (int)tm_val.tm_mday, (int)tm_val.tm_hour,
+                        (int)tm_val.tm_min, (int)tm_val.tm_sec);
+            }
+        }
+
+        if (bson_iter_init_find(&iter, doc, "updated_at")) {
+            if (BSON_ITER_HOLDS_UTF8(&iter))
+                ogs_cpystrn(p_updated_at, bson_iter_utf8(&iter, NULL),
+                        sizeof(p_updated_at));
+            else if (BSON_ITER_HOLDS_DATE_TIME(&iter)) {
+                int64_t ms = bson_iter_date_time(&iter);
+                time_t secs = (time_t)(ms / 1000);
+                struct tm tm_val;
+                gmtime_r(&secs, &tm_val);
+                snprintf(p_updated_at, sizeof(p_updated_at),
+                        "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                        (int)(tm_val.tm_year + 1900),
+                        (int)(tm_val.tm_mon + 1),
+                        (int)tm_val.tm_mday, (int)tm_val.tm_hour,
+                        (int)tm_val.tm_min, (int)tm_val.tm_sec);
+            }
+        }
+
+        /* Iterate embedded rules[] array */
+        if (!bson_iter_init_find(&iter, doc, "rules") ||
+            !BSON_ITER_HOLDS_ARRAY(&iter) ||
+            !bson_iter_recurse(&iter, &rules_iter))
+            continue;
+
+        while (bson_iter_next(&rules_iter)) {
+            if (!BSON_ITER_HOLDS_DOCUMENT(&rules_iter) ||
+                !bson_iter_recurse(&rules_iter, &child_iter))
+                continue;
+
+            /* First pass: extract filter-relevant fields */
+            const char *r_rule_id = NULL;
+            const char *r_apn = NULL;
+            const char *r_charging_type = NULL;
+            int64_t r_rg = 0;
+            int64_t r_si = 0;
+
+            while (bson_iter_next(&child_iter)) {
+                const char *key = bson_iter_key(&child_iter);
+                if (!strcmp(key, "rule_id") &&
+                    BSON_ITER_HOLDS_UTF8(&child_iter))
+                    r_rule_id = bson_iter_utf8(&child_iter, NULL);
+                else if (!strcmp(key, "apn") &&
+                    BSON_ITER_HOLDS_UTF8(&child_iter))
+                    r_apn = bson_iter_utf8(&child_iter, NULL);
+                else if (!strcmp(key, "charging_type") &&
+                    BSON_ITER_HOLDS_UTF8(&child_iter))
+                    r_charging_type = bson_iter_utf8(&child_iter, NULL);
+                else if (!strcmp(key, "rating_group") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r_rg = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "service_identifier") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r_si = bson_iter_int64(&child_iter);
+            }
+
+            /* Apply rule-level filters */
+            if (rule_id && *rule_id &&
+                (!r_rule_id || strcmp(r_rule_id, rule_id) != 0))
+                continue;
+            if (apn && *apn &&
+                (!r_apn || strcmp(r_apn, apn) != 0))
+                continue;
+            if (charging_type && *charging_type &&
+                (!r_charging_type || strcmp(r_charging_type, charging_type) != 0))
+                continue;
+            if (rating_group && r_rg != *rating_group)
+                continue;
+            if (service_identifier && r_si != *service_identifier)
+                continue;
+
+            /* Matched — count it */
+            (*total_count)++;
+            if (count >= max_out) continue;
+
+            /* Second pass: extract all fields into output struct */
+            ocs_db_tariff_rule_full_t *r = &out[count];
+            memset(r, 0, sizeof(*r));
+
+            ogs_cpystrn(r->plan_id, p_plan_id, sizeof(r->plan_id));
+            ogs_cpystrn(r->plan_status, p_status, sizeof(r->plan_status));
+            ogs_cpystrn(r->created_at, p_created_at, sizeof(r->created_at));
+            ogs_cpystrn(r->updated_at, p_updated_at, sizeof(r->updated_at));
+
+            r->rating_group = r_rg;
+            r->service_identifier = r_si;
+            if (r_apn)
+                ogs_cpystrn(r->apn, r_apn, sizeof(r->apn));
+            if (r_charging_type)
+                ogs_cpystrn(r->charging_type, r_charging_type,
+                        sizeof(r->charging_type));
+            if (r_rule_id)
+                ogs_cpystrn(r->rule_id, r_rule_id, sizeof(r->rule_id));
+
+            /* Parse remaining fields from the rule document */
+            bson_iter_recurse(&rules_iter, &child_iter);
+            while (bson_iter_next(&child_iter)) {
+                const char *key = bson_iter_key(&child_iter);
+                if (!strcmp(key, "quota_per_grant") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r->quota_per_grant = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "validity_time") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r->validity_time = bson_iter_int32(&child_iter);
+                else if (!strcmp(key, "validity_time") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r->validity_time = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "volume_threshold") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r->volume_threshold = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "priority") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r->priority = bson_iter_int32(&child_iter);
+                else if (!strcmp(key, "priority") &&
+                    BSON_ITER_HOLDS_INT64(&child_iter))
+                    r->priority = (int)bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "unit") &&
+                    BSON_ITER_HOLDS_UTF8(&child_iter)) {
+                    /* unit field parsed but not in full struct */
+                }
+            }
+
+            /* rule_status: check if rule has explicit status field */
+            bson_iter_recurse(&rules_iter, &child_iter);
+            while (bson_iter_next(&child_iter)) {
+                if (!strcmp(bson_iter_key(&child_iter), "status") &&
+                    BSON_ITER_HOLDS_UTF8(&child_iter)) {
+                    ogs_cpystrn(r->rule_status,
+                            bson_iter_utf8(&child_iter, NULL),
+                            sizeof(r->rule_status));
+                    break;
+                }
+            }
+            if (!r->rule_status[0])
+                ogs_cpystrn(r->rule_status, "active",
+                        sizeof(r->rule_status));
+
+            count++;
+        }
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    return OGS_OK;
+}
+
 int ocs_db_insert_session(const char *session_id, const char *imsi,
         const char *apn, int cc_request_number, uint64_t granted_octets,
         int rating_group, int service_identifier, const char *tariff_rule_id)

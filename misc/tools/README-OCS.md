@@ -682,6 +682,43 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 
 **注意**：`/billing-check` 只做检查，不会修复数据库。需要修复时仍使用 `ocs-check-billing.js` 的 `OCS_FIX=1` 或人工处理。
 
+### Tariff Info 查询
+
+查看 tariff plans 与 tariff rules（只读，不修改 tariff plan）。
+
+```bash
+# 查看所有 tariff rules
+curl -s "http://127.0.0.17:9090/tariff-info" | jq .
+
+# 按 plan_id 查询
+curl -s "http://127.0.0.17:9090/tariff-info?plan_id=plan_default_10gb" | jq .
+
+# 按 rule_id 查询
+curl -s "http://127.0.0.17:9090/tariff-info?rule_id=internet_rg1001_si1" | jq .
+
+# 按 APN 查询
+curl -s "http://127.0.0.17:9090/tariff-info?apn=internet" | jq .
+curl -s "http://127.0.0.17:9090/tariff-info?apn=ims" | jq .
+
+# 按 charging_type 查询
+curl -s "http://127.0.0.17:9090/tariff-info?charging_type=data_volume" | jq .
+curl -s "http://127.0.0.17:9090/tariff-info?charging_type=free" | jq .
+
+# 按 rating_group / service_identifier 查询
+curl -s "http://127.0.0.17:9090/tariff-info?rating_group=1001" | jq .
+curl -s "http://127.0.0.17:9090/tariff-info?service_identifier=2" | jq .
+
+# 分页
+curl -s "http://127.0.0.17:9090/tariff-info?page=0&page_size=1" | jq .
+curl -s "http://127.0.0.17:9090/tariff-info?page=1&page_size=1" | jq .
+```
+
+可过滤字段：`plan_id`、`rule_id`、`apn`、`charging_type`、`rating_group`、`service_identifier`、`page`、`page_size`
+
+返回字段：`plan_id`、`plan_status`、`rule_id`、`apn`、`rating_group`、`service_identifier`、`charging_type`、`quota_per_grant`、`validity_time`、`volume_threshold`、`priority`、`rule_status`、`created_at`、`updated_at`
+
+**注意**：该接口只读，不修改 tariff plan。规则变更请使用 `ocs-manage-tariff.js`。
+
 ### 分页参数
 
 所有 list endpoint 支持分页：
@@ -718,8 +755,9 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 5. curl /session-info?imsi=...&state=active     — 查看 active session
 6. curl /usage-info?imsi=...                    — 查看扣费记录
 7. curl /event-info?imsi=...                    — 查看运维审计
-8. curl /billing-check?imsi=...                 — 做一致性检查
-9. 如需修复，再使用 mongosh 运维脚本
+8. curl /tariff-info                            — 查看 tariff rules
+9. curl /billing-check?imsi=...                 — 做一致性检查
+10. 如需修复，再使用 mongosh 运维脚本
 ```
 
 ### 安全注意事项
