@@ -11,6 +11,33 @@ OCS（Online Charging System）运维工具集，用于账务检查、用户初�
 | `ocs-reset-cycle.js` | 套餐周期重置 / 月度流量重置 | 高（重置余额） |
 | `ocs-adjust-balance.js` | 余额调整/充值/扣减 | 中（修改余额） |
 
+## Tariff Rule 匹配规则
+
+OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rule。
+
+### 匹配优先级
+
+```text
+1. apn + rating_group + service_identifier 精确匹配
+2. apn + rating_group 匹配（CCR 无 Service-Identifier 时）
+3. apn 匹配（CCR 无 Rating-Group 时，最常用）
+4. 无匹配：返回 DIAMETER_UNABLE_TO_COMPLY，不默认扣费
+```
+
+### 默认规则
+
+| rule_id | APN | Rating-Group | Service-Identifier | charging_type |
+|---------|-----|-------------|-------------------|---------------|
+| `internet_rg1001_si1` | internet | 1001 | 1 | data_volume |
+| `ims_rg2001_si2` | ims | 2001 | 2 | free |
+
+### 注意
+
+- SMF 通常不在 CCR 中发送 Rating-Group AVP，此时 rating_group=0，OCS 按 APN 匹配。
+- 未匹配规则时不会默认按 internet 扣费，而是返回 5012 / unable_to_comply。
+- sessions、reservations、usage_records 中均保存 `rating_group`、`service_identifier`、`tariff_rule_id`。
+- 旧数据（代码更新前创建）这些字段为 0/空，不影响功能。
+
 ## 运行前提
 
 ```text

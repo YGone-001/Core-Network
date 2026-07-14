@@ -52,6 +52,9 @@ typedef struct ocs_db_session_s {
     int cc_request_number;
     int64_t granted_total;
     int64_t used_total;
+    int64_t rating_group;
+    int64_t service_identifier;
+    char tariff_rule_id[64];
     char started_at[32];
     char last_update_at[32];
     char closed_at[32];
@@ -74,6 +77,9 @@ typedef struct ocs_db_reservation_s {
     bool final_unit;
     int final_unit_action;
     char state[16];
+    int64_t rating_group;
+    int64_t service_identifier;
+    char tariff_rule_id[64];
     char created_at[32];
     char settled_at[32];
     char closed_at[32];
@@ -96,6 +102,9 @@ typedef struct ocs_db_usage_record_s {
     int32_t validity_time;
     bool final_unit;
     int final_unit_action;
+    int64_t rating_group;
+    int64_t service_identifier;
+    char tariff_rule_id[64];
     char created_at[32];
 } ocs_db_usage_record_t;
 
@@ -136,6 +145,7 @@ typedef struct ocs_db_tariff_plan_s {
 
 /* Single APN tariff rule from ocs_tariff_plans.rules[] */
 typedef struct ocs_db_tariff_rule_s {
+    char rule_id[64];
     char apn[100];
     int64_t rating_group;
     int64_t service_identifier;
@@ -144,6 +154,7 @@ typedef struct ocs_db_tariff_rule_s {
     int64_t validity_time;
     int64_t volume_threshold;
     char charging_type[32];
+    int priority;
 } ocs_db_tariff_rule_t;
 
 int ocs_db_init(void);
@@ -179,8 +190,21 @@ int ocs_db_find_tariff_plan(const char *plan_id,
 int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
         ocs_db_tariff_rule_t *rule);
 
+/*
+ * Find tariff rule with APN + Rating-Group + Service-Identifier matching.
+ * Priority:
+ *   1. apn + rating_group + service_identifier exact match
+ *   2. apn + rating_group match (service_identifier=0 or absent)
+ *   3. apn only match (rating_group=0, service_identifier=0)
+ *   4. No match: returns OGS_ERROR
+ */
+int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
+        int rating_group, int service_identifier,
+        ocs_db_tariff_rule_t *rule);
+
 int ocs_db_insert_session(const char *session_id, const char *imsi,
-        const char *apn, int cc_request_number, uint64_t granted_octets);
+        const char *apn, int cc_request_number, uint64_t granted_octets,
+        int rating_group, int service_identifier, const char *tariff_rule_id);
 
 int ocs_db_update_session(const char *session_id, int cc_request_number,
         uint64_t used_octets);
@@ -228,7 +252,8 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
         const char *charging_type,
         int result_code, uint64_t granted_octets, uint32_t validity_time,
-        int final_unit, int final_unit_action);
+        int final_unit, int final_unit_action,
+        int rating_group, int service_identifier, const char *tariff_rule_id);
 
 /*
  * Deduct used_octets from balance for the given IMSI.
@@ -276,7 +301,8 @@ int ocs_db_reserve_quota(const char *session_id, const char *imsi,
         int grant_cc_request_number,
         int64_t grant_octets, int result_code, int32_t validity_time,
         int final_unit, int final_unit_action,
-        int64_t *before_available, int64_t *after_available);
+        int64_t *before_available, int64_t *after_available,
+        int rating_group, int service_identifier, const char *tariff_rule_id);
 
 /*
  * Get the active reservation for a session + apn.

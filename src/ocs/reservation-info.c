@@ -81,6 +81,9 @@ static void add_reservation_json(cJSON *arr, const ocs_db_reservation_t *r)
     cJSON_AddBoolToObject(obj, "final_unit", r->final_unit);
     cJSON_AddNumberToObject(obj, "final_unit_action", (double)r->final_unit_action);
     cJSON_AddStringToObject(obj, "state", r->state);
+    cJSON_AddNumberToObject(obj, "rating_group", (double)r->rating_group);
+    cJSON_AddNumberToObject(obj, "service_identifier", (double)r->service_identifier);
+    cJSON_AddStringToObject(obj, "tariff_rule_id", r->tariff_rule_id);
 
     if (r->created_at[0])
         cJSON_AddStringToObject(obj, "created_at", r->created_at);

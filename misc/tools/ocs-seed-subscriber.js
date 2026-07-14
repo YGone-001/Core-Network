@@ -57,6 +57,7 @@ function upsert_tariff_plan() {
         volume_threshold: NumberLong("8388608"),
         rules: [
             {
+                rule_id: "internet_rg1001_si1",
                 apn: "internet",
                 rating_group: NumberLong("1001"),
                 service_identifier: NumberLong("1"),
@@ -64,9 +65,11 @@ function upsert_tariff_plan() {
                 quota_per_grant: NumberLong("10485760"),
                 validity_time: 300,
                 volume_threshold: NumberLong("8388608"),
-                charging_type: "data_volume"
+                charging_type: "data_volume",
+                priority: 100
             },
             {
+                rule_id: "ims_rg2001_si2",
                 apn: "ims",
                 rating_group: NumberLong("2001"),
                 service_identifier: NumberLong("2"),
@@ -74,7 +77,8 @@ function upsert_tariff_plan() {
                 quota_per_grant: NumberLong("10485760"),
                 validity_time: 300,
                 volume_threshold: NumberLong("8388608"),
-                charging_type: "free"
+                charging_type: "free",
+                priority: 100
             }
         ],
         updated_at: NOW

@@ -72,6 +72,9 @@ static void add_session_json(cJSON *arr, const ocs_db_session_t *s)
     cJSON_AddNumberToObject(obj, "cc_request_number", (double)s->cc_request_number);
     cJSON_AddNumberToObject(obj, "granted_total", (double)s->granted_total);
     cJSON_AddNumberToObject(obj, "used_total", (double)s->used_total);
+    cJSON_AddNumberToObject(obj, "rating_group", (double)s->rating_group);
+    cJSON_AddNumberToObject(obj, "service_identifier", (double)s->service_identifier);
+    cJSON_AddStringToObject(obj, "tariff_rule_id", s->tariff_rule_id);
 
     /* Date fields: output string if non-empty, else null */
     if (s->started_at[0])

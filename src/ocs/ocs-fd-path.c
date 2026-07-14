@@ -44,6 +44,7 @@ static struct dict_object *Granted_Service_Unit = NULL;
 static struct dict_object *Validity_Time = NULL;
 static struct dict_object *Final_Unit_Indication = NULL;
 static struct dict_object *Final_Unit_Action = NULL;
+static struct dict_object *Rating_Group = NULL;
 
 struct sess_state {
     int placeholder;
@@ -406,6 +407,8 @@ static int ocs_gy_ccr_cb(
 
     char imsi[OCS_MAX_IMSI_BCD_LEN + 1];
     char apn[OCS_MAX_APN_LEN + 1];
+    int rating_group = 0;
+    int service_identifier = 0;
 
     qry = *msg;
 
@@ -484,12 +487,40 @@ static int ocs_gy_ccr_cb(
         }
     }
 
+    /*
+     * Extract Rating-Group and Service-Identifier from MSCC.
+     * These are inside Multiple-Services-Credit-Control.
+     */
+    CHECK_FCT(fd_msg_search_avp(qry,
+            ogs_diam_gy_multiple_services_cc, &avpch1));
+    if (avpch1) {
+        if (Rating_Group) {
+            struct avp *avprg = NULL;
+            CHECK_FCT(fd_avp_search_avp(avpch1, Rating_Group, &avprg));
+            if (avprg) {
+                CHECK_FCT(fd_msg_avp_hdr(avprg, &hdr));
+                rating_group = hdr->avp_value->i32;
+            }
+        }
+        if (ogs_diam_gy_service_id) {
+            struct avp *avpsi = NULL;
+            CHECK_FCT(fd_avp_search_avp(avpch1,
+                    ogs_diam_gy_service_id, &avpsi));
+            if (avpsi) {
+                CHECK_FCT(fd_msg_avp_hdr(avpsi, &hdr));
+                service_identifier = hdr->avp_value->i32;
+            }
+        }
+    }
+
     ogs_info("[ocs] CCR imsi=%s apn=%s session=%s "
-             "cc_request_type=%d cc_request_number=%d",
+             "cc_request_type=%d cc_request_number=%d "
+             "rating_group=%d service_identifier=%d",
             imsi[0] ? imsi : "unknown",
             apn[0] ? apn : "unknown",
             sid ? (char *)sid : "unknown",
-            cc_request_type, cc_request_number);
+            cc_request_type, cc_request_number,
+            rating_group, service_identifier);
 
     /* Prometheus counter: increment per CCR type */
     if (cc_request_type ==
@@ -560,18 +591,28 @@ static int ocs_gy_ccr_cb(
                     cc_request_type, cc_request_number);
         }
 
-        /* Step 4: Find tariff rule for this APN */
+        /* Step 4: Find tariff rule (APN + Rating-Group + Service-Identifier) */
         if (!apn[0] ||
-            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
-                    apn, &rule) != OGS_OK) {
+            ocs_db_find_tariff_rule(subscriber.plan_id,
+                    apn, rating_group, service_identifier,
+                    &rule) != OGS_OK) {
             ogs_warn("[ocs] CCR-I tariff rule not found: "
-                     "imsi=%s plan_id=%s apn=%s",
+                     "imsi=%s plan_id=%s apn=%s "
+                     "rating_group=%d service_identifier=%d",
                     imsi, subscriber.plan_id,
-                    apn[0] ? apn : "unknown");
+                    apn[0] ? apn : "unknown",
+                    rating_group, service_identifier);
             return ocs_gy_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
                     cc_request_type, cc_request_number);
         }
+
+        ogs_info("[ocs] tariff rule matched rule_id=%s charging_type=%s "
+                 "rating_group=%ld service_identifier=%ld",
+                rule.rule_id[0] ? rule.rule_id : "-",
+                rule.charging_type,
+                (long)rule.rating_group,
+                (long)rule.service_identifier);
 
         /* Step 5: Branch on charging_type */
         if (!strcmp(rule.charging_type, "free")) {
@@ -587,7 +628,10 @@ static int ocs_gy_ccr_cb(
             ocs_db_insert_session(
                     sid ? (char *)sid : "",
                     imsi, apn,
-                    cc_request_number, granted_octets);
+                    cc_request_number, granted_octets,
+                    (int)rule.rating_group,
+                    (int)rule.service_identifier,
+                    rule.rule_id);
 
             return ocs_gy_send_cca_initial(
                     msg, sid, imsi, apn, cc_request_number,
@@ -695,7 +739,10 @@ static int ocs_gy_ccr_cb(
                     (int64_t)granted_octets, 2001,
                     (int32_t)validity_time,
                     final_unit, final_unit_action,
-                    &before_avail, &after_avail) != OGS_OK) {
+                    &before_avail, &after_avail,
+                    (int)rule.rating_group,
+                    (int)rule.service_identifier,
+                    rule.rule_id) != OGS_OK) {
                 ogs_warn("[ocs] CCR-I reserve failed: imsi=%s apn=%s",
                         imsi, apn);
                 return ocs_gy_send_error_cca(msg,
@@ -709,7 +756,10 @@ static int ocs_gy_ccr_cb(
         ocs_db_insert_session(
                 sid ? (char *)sid : "",
                 imsi, apn,
-                cc_request_number, granted_octets);
+                cc_request_number, granted_octets,
+                (int)rule.rating_group,
+                (int)rule.service_identifier,
+                rule.rule_id);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
 
         /* FUI counter: CCR-I returned FUI */
@@ -806,10 +856,13 @@ static int ocs_gy_ccr_cb(
         }
 
         if (!apn[0] ||
-            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
-                    apn, &rule) != OGS_OK) {
-            ogs_warn("[ocs] CCR-U tariff rule not found: imsi=%s apn=%s",
-                    imsi, apn[0] ? apn : "unknown");
+            ocs_db_find_tariff_rule(subscriber.plan_id,
+                    apn, rating_group, service_identifier,
+                    &rule) != OGS_OK) {
+            ogs_warn("[ocs] CCR-U tariff rule not found: "
+                     "imsi=%s apn=%s rating_group=%d service_identifier=%d",
+                    imsi, apn[0] ? apn : "unknown",
+                    rating_group, service_identifier);
             return ocs_gy_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
                     cc_request_type, cc_request_number);
@@ -930,7 +983,10 @@ static int ocs_gy_ccr_cb(
                     (int64_t)granted_octets, 2001,
                     (int32_t)validity_time,
                     final_unit, final_unit_action,
-                    &before_avail, &after_avail) == OGS_OK) {
+                    &before_avail, &after_avail,
+                    (int)rule.rating_group,
+                    (int)rule.service_identifier,
+                    rule.rule_id) == OGS_OK) {
                 /* Update new_available to reflect post-reserve state */
                 new_available = after_avail;
                 ocs_metrics_inst_global_inc(
@@ -951,7 +1007,10 @@ static int ocs_gy_ccr_cb(
                 charging_type,
                 2001,
                 granted_octets, validity_time,
-                final_unit, final_unit_action);
+                final_unit, final_unit_action,
+                (int)rule.rating_group,
+                (int)rule.service_identifier,
+                rule.rule_id);
         ocs_db_update_session(
                 sid ? (char *)sid : "",
                 cc_request_number, total_octets);
@@ -1058,11 +1117,13 @@ static int ocs_gy_ccr_cb(
             }
         }
 
-        /* Look up tariff rule for this APN */
+        /* Look up tariff rule for this APN + Rating-Group + Service-Identifier */
         if (imsi[0] &&
             ocs_db_find_subscriber_by_imsi(imsi, &subscriber) == OGS_OK &&
-            ocs_db_find_tariff_rule_by_apn(subscriber.plan_id,
-                    apn[0] ? apn : "", &rule) == OGS_OK) {
+            ocs_db_find_tariff_rule(subscriber.plan_id,
+                    apn[0] ? apn : "",
+                    rating_group, service_identifier,
+                    &rule) == OGS_OK) {
             charging_type = rule.charging_type;
         } else {
             charging_type = "unknown";
@@ -1161,7 +1222,10 @@ static int ocs_gy_ccr_cb(
                 cc_request_type, cc_request_number,
                 input_octets, output_octets, total_octets,
                 charging_type,
-                2001, 0, 0, 0, 0);
+                2001, 0, 0, 0, 0,
+                (int)rule.rating_group,
+                (int)rule.service_identifier,
+                rule.rule_id);
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
         ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
@@ -1220,6 +1284,9 @@ int ocs_gy_init(void)
     CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
             DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
             "Final-Unit-Action", &Final_Unit_Action, ENOENT));
+    CHECK_FCT(fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Rating-Group", &Rating_Group, ENOENT));
 
     /* Create session handler */
     CHECK_FCT(fd_sess_handler_create(

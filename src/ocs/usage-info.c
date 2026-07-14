@@ -81,6 +81,9 @@ static void add_usage_json(cJSON *arr, const ocs_db_usage_record_t *u)
     cJSON_AddNumberToObject(obj, "validity_time", (double)u->validity_time);
     cJSON_AddBoolToObject(obj, "final_unit", u->final_unit);
     cJSON_AddNumberToObject(obj, "final_unit_action", (double)u->final_unit_action);
+    cJSON_AddNumberToObject(obj, "rating_group", (double)u->rating_group);
+    cJSON_AddNumberToObject(obj, "service_identifier", (double)u->service_identifier);
+    cJSON_AddStringToObject(obj, "tariff_rule_id", u->tariff_rule_id);
 
     if (u->created_at[0])
         cJSON_AddStringToObject(obj, "created_at", u->created_at);
