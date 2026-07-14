@@ -41,6 +41,16 @@
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
 
+/* Timer: update Prometheus gauge metrics from MongoDB every 10 seconds */
+#define METRICS_UPDATE_INTERVAL     ogs_time_from_sec(10)
+static ogs_timer_t *t_metrics_update = NULL;
+
+static void metrics_update_timer_cb(void *data)
+{
+    ocs_metrics_update_gauges_from_db();
+    ogs_timer_start(t_metrics_update, METRICS_UPDATE_INTERVAL);
+}
+
 static ogs_thread_t *thread;
 static void ocs_main(void *data);
 
@@ -102,6 +112,11 @@ int ocs_initialize(void)
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;
 
+    /* Start periodic gauge update timer */
+    t_metrics_update = ogs_timer_add(
+            ogs_app()->timer_mgr, metrics_update_timer_cb, NULL);
+    ogs_timer_start(t_metrics_update, METRICS_UPDATE_INTERVAL);
+
     thread = ogs_thread_create(ocs_main, NULL);
     if (!thread) return OGS_ERROR;
 
@@ -113,6 +128,13 @@ int ocs_initialize(void)
 void ocs_terminate(void)
 {
     if (!initialized) return;
+
+    /* Stop metrics update timer */
+    if (t_metrics_update) {
+        ogs_timer_stop(t_metrics_update);
+        ogs_timer_delete(t_metrics_update);
+        t_metrics_update = NULL;
+    }
 
     ocs_event_term();
 

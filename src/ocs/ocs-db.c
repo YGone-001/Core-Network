@@ -2038,3 +2038,80 @@ int ocs_db_list_events(const char *imsi, const char *event_type,
 
     return OGS_OK;
 }
+
+/*
+ * Count documents matching a filter in a collection.
+ * Returns OGS_OK on success, *count receives the result.
+ * Returns OGS_ERROR on failure.
+ */
+static int db_count_documents(void *coll, bson_t *filter, int64_t *count)
+{
+    bson_error_t error;
+    int64_t n;
+
+    if (!coll || !count) return OGS_ERROR;
+
+    n = mongoc_collection_count_documents(
+            (mongoc_collection_t *)coll, filter, NULL, NULL, NULL, &error);
+    if (n < 0) {
+        ogs_warn("[ocs] db_count_documents failed: %s", error.message);
+        return OGS_ERROR;
+    }
+
+    *count = n;
+    return OGS_OK;
+}
+
+int ocs_db_count_active_sessions(int64_t *count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    int ret;
+
+    if (!db_state.initialized || !count) return OGS_ERROR;
+
+    query = BCON_NEW("state", BCON_UTF8("active"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    ret = db_count_documents(db_state.collection.session, query, count);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    return ret;
+}
+
+int ocs_db_count_active_reservations(int64_t *count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    int ret;
+
+    if (!db_state.initialized || !count) return OGS_ERROR;
+
+    query = BCON_NEW("state", BCON_UTF8("active"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    ret = db_count_documents(db_state.collection.reservation, query, count);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    return ret;
+}
+
+int ocs_db_count_active_subscribers(int64_t *count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    int ret;
+
+    if (!db_state.initialized || !count) return OGS_ERROR;
+
+    query = BCON_NEW("status", BCON_UTF8("active"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    ret = db_count_documents(db_state.collection.subscriber, query, count);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    return ret;
+}

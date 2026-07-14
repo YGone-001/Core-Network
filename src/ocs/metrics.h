@@ -30,6 +30,7 @@ extern "C" {
 typedef enum ocs_metric_type_global_s {
     OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE,
     OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE,
+    OCS_METR_GLOB_GAUGE_SUBSCRIBERS_ACTIVE,
     OCS_METR_GLOB_CTR_CCR_INITIAL,
     OCS_METR_GLOB_CTR_CCR_UPDATE,
     OCS_METR_GLOB_CTR_CCR_TERMINATE,
@@ -53,6 +54,14 @@ static inline void ocs_metrics_inst_global_dec(ocs_metric_type_global_t t)
 
 void ocs_metrics_init(void);
 void ocs_metrics_final(void);
+
+/*
+ * Update gauge metrics from MongoDB.
+ * Called periodically to keep gauges in sync with DB state.
+ * Queries: active sessions, active reservations, active subscribers.
+ * Safe to call from a timer; holds db_lock internally.
+ */
+void ocs_metrics_update_gauges_from_db(void);
 
 #ifdef __cplusplus
 }

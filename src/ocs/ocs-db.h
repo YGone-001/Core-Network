@@ -368,6 +368,15 @@ void *ocs_db_get_balance_coll(void);
 void *ocs_db_get_reservation_coll(void);
 void *ocs_db_get_event_coll(void);
 
+/*
+ * Count active documents for gauge metrics.
+ * Returns OGS_OK on success, *count receives the result.
+ * Returns OGS_ERROR on failure (count unchanged).
+ */
+int ocs_db_count_active_sessions(int64_t *count);
+int ocs_db_count_active_reservations(int64_t *count);
+int ocs_db_count_active_subscribers(int64_t *count);
+
 #ifdef __cplusplus
 }
 #endif

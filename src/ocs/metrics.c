@@ -19,6 +19,7 @@
 
 #include "ogs-app.h"
 #include "ocs-context.h"
+#include "ocs-db.h"
 
 #include "metrics.h"
 
@@ -76,6 +77,11 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_reservations_active",
         .description = "Number of active OCS quota reservations",
     },
+    [OCS_METR_GLOB_GAUGE_SUBSCRIBERS_ACTIVE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_subscribers_active",
+        .description = "Number of active OCS subscribers",
+    },
     [OCS_METR_GLOB_CTR_CCR_INITIAL] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_ccr_initial_total",
@@ -128,4 +134,26 @@ void ocs_metrics_init(void)
 void ocs_metrics_final(void)
 {
     ogs_metrics_context_final();
+}
+
+/*
+ * Update gauge metrics from MongoDB.
+ * Queries active session, reservation, and subscriber counts.
+ * Safe to call from a timer callback.
+ */
+void ocs_metrics_update_gauges_from_db(void)
+{
+    int64_t count = 0;
+
+    if (ocs_db_count_active_sessions(&count) == OGS_OK)
+        ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE,
+                (int)count);
+
+    if (ocs_db_count_active_reservations(&count) == OGS_OK)
+        ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE,
+                (int)count);
+
+    if (ocs_db_count_active_subscribers(&count) == OGS_OK)
+        ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_SUBSCRIBERS_ACTIVE,
+                (int)count);
 }

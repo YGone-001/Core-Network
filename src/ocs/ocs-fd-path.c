@@ -21,6 +21,11 @@
 #include "ocs-context.h"
 #include "ocs-fd-path.h"
 #include "ocs-db.h"
+#include "metrics.h"
+
+/* Restore OCS log domain after ogs-metrics.h redefined it */
+#undef OGS_LOG_DOMAIN
+#define OGS_LOG_DOMAIN __ocs_log_domain
 
 #include "ogs-diameter-common.h"
 #include "ogs-diameter-gy.h"
@@ -486,6 +491,17 @@ static int ocs_gy_ccr_cb(
             sid ? (char *)sid : "unknown",
             cc_request_type, cc_request_number);
 
+    /* Prometheus counter: increment per CCR type */
+    if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST)
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_CCR_INITIAL);
+    else if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST)
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_CCR_UPDATE);
+    else if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST)
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_CCR_TERMINATE);
+
     if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
         /* CCR-I: query subscriber/balance/tariff, return CCA-I */
@@ -612,6 +628,8 @@ static int ocs_gy_ccr_cb(
                         sid ? (char *)sid : "unknown",
                         (long)cached_granted,
                         cached_final_unit ? "true" : "false");
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY);
                 return ocs_gy_send_cca_initial(
                         msg, sid, imsi, apn, cc_request_number,
                         (uint64_t)cached_granted, cached_validity,
@@ -684,12 +702,19 @@ static int ocs_gy_ccr_cb(
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
             }
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
         }
 
         ocs_db_insert_session(
                 sid ? (char *)sid : "",
                 imsi, apn,
                 cc_request_number, granted_octets);
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+
+        /* FUI counter: CCR-I returned FUI */
+        if (final_unit)
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_FUI_RETURNED);
 
         return ocs_gy_send_cca_initial(
                 msg, sid, imsi, apn, cc_request_number,
@@ -815,6 +840,8 @@ static int ocs_gy_ccr_cb(
                         cached.result_code,
                         cached.final_unit ? "true" : "false",
                         cached.charging_type);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY);
                 return ocs_gy_send_cca_update(
                         msg, sid, imsi, apn, cc_request_number,
                         cached.granted_octets, cached.validity_time,
@@ -850,6 +877,9 @@ static int ocs_gy_ccr_cb(
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
             }
+            /* Reservation settled → active count decreases */
+            ocs_metrics_inst_global_dec(
+                    OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
         } else if (!strcmp(charging_type, "free")) {
             /* free APN: no settlement */
             new_available = 0;
@@ -903,6 +933,8 @@ static int ocs_gy_ccr_cb(
                     &before_avail, &after_avail) == OGS_OK) {
                 /* Update new_available to reflect post-reserve state */
                 new_available = after_avail;
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
             }
         }
 
@@ -959,6 +991,10 @@ static int ocs_gy_ccr_cb(
                     (unsigned long)granted_octets,
                     charging_type);
         }
+
+        /* FUI counter: CCR-U returned FUI */
+        if (final_unit)
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_FUI_RETURNED);
 
         return ocs_gy_send_cca_update(
                 msg, sid, imsi, apn, cc_request_number,
@@ -1052,6 +1088,8 @@ static int ocs_gy_ccr_cb(
                         cc_request_number,
                         cached.result_code,
                         cached.charging_type);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY);
                 return ocs_gy_send_cca_terminate(
                         msg, sid, imsi, apn, cc_request_number);
             }
@@ -1081,6 +1119,9 @@ static int ocs_gy_ccr_cb(
             /* Close any remaining active reservations */
             ocs_db_close_reservations_by_session(
                     sid ? (char *)sid : "");
+            /* Reservation closed → active count decreases */
+            ocs_metrics_inst_global_dec(
+                    OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
         }
 
         if (!strcmp(charging_type, "data_volume")) {
@@ -1123,6 +1164,7 @@ static int ocs_gy_ccr_cb(
                 2001, 0, 0, 0, 0);
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
+        ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
 
         return ocs_gy_send_cca_terminate(
                 msg, sid, imsi, apn, cc_request_number);
