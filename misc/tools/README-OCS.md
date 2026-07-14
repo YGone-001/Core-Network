@@ -719,6 +719,61 @@ curl -s "http://127.0.0.17:9090/tariff-info?page=1&page_size=1" | jq .
 
 **注意**：该接口只读，不修改 tariff plan。规则变更请使用 `ocs-manage-tariff.js`。
 
+### Tariff Check 一致性检查
+
+检查 tariff plan / tariff rules 一致性（只读，不修改 tariff plan）。
+
+与 `ocs-manage-tariff.js` 的 `check_rules` 检查项对齐，但通过 HTTP 访问，无需 mongosh。
+
+```bash
+# 检查所有 tariff plans
+curl -s "http://127.0.0.17:9090/tariff-check" | jq .
+
+# 检查单个 plan
+curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq .
+```
+
+返回格式：
+
+```json
+{
+  "tariff_check": {
+    "ok": true,
+    "errors": 0,
+    "warnings": 0,
+    "scope": { "plan_id": "plan_default_10gb" },
+    "checks": [
+      { "name": "plan_exists", "status": "ok", "errors": 0, "warnings": 0 },
+      { "name": "rule_id_unique", "status": "ok", "errors": 0, "warnings": 0 },
+      { "name": "default_internet_rule", "status": "ok", "errors": 0, "warnings": 0 },
+      ...
+    ],
+    "generated_at": "2026-07-14T00:00:00Z"
+  }
+}
+```
+
+检查项：
+
+| 检查项 | 说明 |
+|--------|------|
+| `plan_exists` | plan_id 存在 |
+| `rule_id_unique` | rule_id 无重复 |
+| `apn_exists` | apn 不为空 |
+| `charging_type_valid` | charging_type 为 data_volume 或 free |
+| `data_volume_fields` | data_volume 规则 quota_per_grant>0, validity_time>0, volume_threshold>=0 |
+| `rating_group` | rating_group >= 0 |
+| `service_identifier` | service_identifier >= 0 |
+| `priority_numeric` | priority 为数字 |
+| `default_internet_rule` | 存在 active internet data_volume 规则 |
+| `default_ims_rule` | 存在 active ims free 规则 |
+| `no_duplicate_match` | 无重复 (apn+rating_group+service_identifier) |
+| `disabled_rules` | disabled 规则 warning |
+
+`ok=false` 表示存在 error 级别问题。warning 不影响 ok。
+
+**注意**：该接口只读，不修改 tariff plan。与 `ocs-manage-tariff.js check_rules` 结果一致。
+
 ### 分页参数
 
 所有 list endpoint 支持分页：
@@ -756,7 +811,8 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 6. curl /usage-info?imsi=...                    — 查看扣费记录
 7. curl /event-info?imsi=...                    — 查看运维审计
 8. curl /tariff-info                            — 查看 tariff rules
-9. curl /billing-check?imsi=...                 — 做一致性检查
+9. curl /tariff-check?plan_id=...               — 检查 tariff 规则一致性
+10. curl /billing-check?imsi=...                — 做账务一致性检查
 10. 如需修复，再使用 mongosh 运维脚本
 ```
 

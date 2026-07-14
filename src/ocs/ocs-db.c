@@ -259,6 +259,7 @@ void *ocs_db_get_subscriber_coll(void) { return db_state.collection.subscriber; 
 void *ocs_db_get_balance_coll(void) { return db_state.collection.balance; }
 void *ocs_db_get_reservation_coll(void) { return db_state.collection.reservation; }
 void *ocs_db_get_event_coll(void) { return db_state.collection.event; }
+void *ocs_db_get_tariff_plan_coll(void) { return db_state.collection.tariff_plan; }
 
 int ocs_db_list_subscribers(const char *imsi,
         ocs_db_subscriber_t *out, size_t max_out, size_t *total_count)

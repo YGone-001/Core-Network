@@ -37,6 +37,7 @@
 #include "event-info.h"
 #include "billing-check.h"
 #include "tariff-info.h"
+#include "tariff-check.h"
 
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
@@ -110,6 +111,7 @@ int ocs_initialize(void)
     ogs_metrics_register_custom_ep_conn(ocs_dump_event_info, "/event-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_billing_check, "/billing-check");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_info, "/tariff-info");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_check, "/tariff-check");
 
     rv = ocs_fd_init();
     if (rv != OGS_OK) return rv;

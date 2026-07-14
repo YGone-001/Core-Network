@@ -424,6 +424,7 @@ void *ocs_db_get_subscriber_coll(void);
 void *ocs_db_get_balance_coll(void);
 void *ocs_db_get_reservation_coll(void);
 void *ocs_db_get_event_coll(void);
+void *ocs_db_get_tariff_plan_coll(void);
 
 /*
  * Count active documents for gauge metrics.
