@@ -127,12 +127,12 @@ struct local_rules_definition {
       TRACE_DEBUG(INFO, "AVP Not found: '%s'", (_rulearray)[__ar].avp_vendor_plus_name.avp_name);    \
       return ENOENT;                  \
     }                      \
-    CHECK_FCT_DO( fd_dict_new( fd_g_config->cnf_dict, DICT_RULE, &__data, _parent, NULL),  \
-      {                          \
+    { int __ret = fd_dict_new( fd_g_config->cnf_dict, DICT_RULE, &__data, _parent, NULL); \
+      if (__ret != 0 && __ret != EEXIST) {                     \
         TRACE_DEBUG(INFO, "Error on rule with AVP '%s'",            \
               (_rulearray)[__ar].avp_vendor_plus_name.avp_name);    \
         return EINVAL;                      \
-      } );                          \
+      } }                          \
   }                              \
 }
 
@@ -165,7 +165,7 @@ int ogs_dict_gy_entry(char *conffile)
       {  {                      .avp_name = "Origin-Host" }, RULE_REQUIRED, -1, 1 },
       {  {                      .avp_name = "Origin-Realm" }, RULE_REQUIRED, -1, 1 },
       {  {                      .avp_name = "Destination-Realm" }, RULE_REQUIRED, -1, 1 },
-      {  {                      .avp_name = "Auth-Application-Id" }, RULE_REQUIRED, -1, 1 },
+      /* Auth-Application-Id rule removed - already defined in dict_dcca.fdx */
       //{  {                      .avp_name = "Service-Context-Id" }, RULE_REQUIRED, -1, 1 }, /* freeDiameter: Conflicting rule position */
       {  {                      .avp_name = "CC-Request-Type" }, RULE_REQUIRED, -1, 1 },
       {  {                      .avp_name = "CC-Request-Number" }, RULE_REQUIRED, -1, 1 },
