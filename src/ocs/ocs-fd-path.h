@@ -30,6 +30,16 @@ void ocs_fd_final(void);
 int ocs_gy_init(void);
 void ocs_gy_final(void);
 
+/*
+ * Shared dict objects resolved in ocs_gy_init(),
+ * used by both Gy and Ro path.
+ */
+extern struct dict_object *Granted_Service_Unit;
+extern struct dict_object *Validity_Time;
+extern struct dict_object *Final_Unit_Indication;
+extern struct dict_object *Final_Unit_Action;
+extern struct dict_object *Rating_Group;
+
 #ifdef __cplusplus
 }
 #endif

@@ -58,6 +58,14 @@ typedef struct ocs_db_session_s {
     char started_at[32];
     char last_update_at[32];
     char closed_at[32];
+    /* Ro fields */
+    char interface_type[8];     /* "gy" or "ro" */
+    char calling_party[256];
+    char called_party[256];
+    char service_context_id[128];
+    int64_t granted_seconds;
+    int64_t used_seconds;
+    char charging_type[32];
 } ocs_db_session_t;
 
 /* Reservation info from ocs_reservations */
@@ -106,6 +114,11 @@ typedef struct ocs_db_usage_record_s {
     int64_t service_identifier;
     char tariff_rule_id[64];
     char created_at[32];
+    /* Ro fields */
+    char interface_type[8];     /* "gy" or "ro" */
+    char service_context_id[128];
+    int64_t granted_seconds;
+    int64_t used_seconds;
 } ocs_db_usage_record_t;
 
 /* Event info from ocs_events */
@@ -179,6 +192,8 @@ int ocs_db_init(void);
 void ocs_db_final(void);
 
 int ocs_db_find_subscriber_by_imsi(const char *imsi,
+        ocs_db_subscriber_t *sub);
+int ocs_db_find_subscriber_by_msisdn(const char *msisdn,
         ocs_db_subscriber_t *sub);
 int ocs_db_find_balance_by_imsi(const char *imsi,
         ocs_db_balance_t *bal);
@@ -432,6 +447,26 @@ void *ocs_db_get_tariff_plan_coll(void);
  * Returns OGS_ERROR on failure (count unchanged).
  */
 int ocs_db_count_active_sessions(int64_t *count);
+
+/*
+ * Ro-specific DB functions (Phase 27.1).
+ * These create sessions and usage records with interface_type="ro"
+ * and Ro-specific fields (calling_party, called_party, service_context_id,
+ * granted_seconds, used_seconds).
+ */
+
+int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
+        const char *calling_party, const char *called_party,
+        const char *service_context_id,
+        int cc_request_number, uint64_t granted_seconds,
+        int rating_group, int service_identifier);
+
+int ocs_db_close_ro_session(const char *session_id, uint64_t used_seconds);
+
+int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
+        const char *service_context_id,
+        int cc_request_type, int cc_request_number,
+        uint64_t used_seconds, const char *charging_type);
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
 

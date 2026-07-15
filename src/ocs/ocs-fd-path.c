@@ -20,6 +20,7 @@
 #include "ogs-app.h"
 #include "ocs-context.h"
 #include "ocs-fd-path.h"
+#include "ocs-ro-path.h"
 #include "ocs-db.h"
 #include "metrics.h"
 
@@ -39,12 +40,15 @@
 #define OCS_MAX_IMSI_BCD_LEN    15
 #define OCS_MAX_APN_LEN         100
 
-/* Local dict objects not exported by lib/diameter/gy */
-static struct dict_object *Granted_Service_Unit = NULL;
-static struct dict_object *Validity_Time = NULL;
-static struct dict_object *Final_Unit_Indication = NULL;
-static struct dict_object *Final_Unit_Action = NULL;
-static struct dict_object *Rating_Group = NULL;
+/*
+ * Dict objects not exported by lib/diameter/gy.
+ * Non-static so ocs-ro-path.c can reuse them.
+ */
+struct dict_object *Granted_Service_Unit = NULL;
+struct dict_object *Validity_Time = NULL;
+struct dict_object *Final_Unit_Indication = NULL;
+struct dict_object *Final_Unit_Action = NULL;
+struct dict_object *Rating_Group = NULL;
 
 struct sess_state {
     int placeholder;
@@ -521,6 +525,15 @@ static int ocs_gy_ccr_cb(
             sid ? (char *)sid : "unknown",
             cc_request_type, cc_request_number,
             rating_group, service_identifier);
+
+    /*
+     * Ro dispatch: if this CCR is an IMS charging request,
+     * delegate to ocs_ro_handle_ccr() instead of Gy logic.
+     */
+    if (ocs_ro_is_ro_ccr(qry)) {
+        return ocs_ro_handle_ccr(msg, avp, sess, opaque, act,
+                cc_request_type, cc_request_number, sid, imsi);
+    }
 
     /* Prometheus counter: increment per CCR type */
     if (cc_request_type ==
@@ -1336,6 +1349,8 @@ int ocs_fd_init(void)
 
     CHECK_FCT(ocs_gy_init());
 
+    CHECK_FCT(ocs_ro_init());
+
     CHECK_FCT(ogs_diam_start());
 
     return 0;
@@ -1343,6 +1358,7 @@ int ocs_fd_init(void)
 
 void ocs_fd_final(void)
 {
+    ocs_ro_final();
     ocs_gy_final();
 
     ogs_diam_final();

@@ -200,6 +200,64 @@ int ocs_db_find_subscriber_by_imsi(const char *imsi,
     return found ? OGS_OK : OGS_ERROR;
 }
 
+/*
+ * Find subscriber by MSISDN (phone number).
+ * Used by Ro interface where S-CSCF sends SIP URI as Subscription-Id
+ * instead of IMSI. The SIP URI user part is the MSISDN.
+ * Returns OGS_OK if found, OGS_ERROR if not found or on failure.
+ */
+int ocs_db_find_subscriber_by_msisdn(const char *msisdn,
+        ocs_db_subscriber_t *sub)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!msisdn || !sub) return OGS_ERROR;
+
+    memset(sub, 0, sizeof(ocs_db_subscriber_t));
+
+    query = BCON_NEW("msisdn", BCON_UTF8(msisdn));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.subscriber,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(sub->imsi, bson_iter_utf8(&iter, NULL),
+                    sizeof(sub->imsi));
+        if (bson_iter_init_find(&iter, doc, "msisdn") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(sub->msisdn, bson_iter_utf8(&iter, NULL),
+                    sizeof(sub->msisdn));
+        if (bson_iter_init_find(&iter, doc, "status") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(sub->status, bson_iter_utf8(&iter, NULL),
+                    sizeof(sub->status));
+        if (bson_iter_init_find(&iter, doc, "plan_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(sub->plan_id, bson_iter_utf8(&iter, NULL),
+                    sizeof(sub->plan_id));
+        found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
 int ocs_db_find_balance_by_imsi(const char *imsi,
         ocs_db_balance_t *bal)
 {
@@ -1031,6 +1089,155 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
 
     bson_destroy(query);
     bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Ro-specific DB functions (Phase 27.1).
+ */
+
+int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
+        const char *calling_party, const char *called_party,
+        const char *service_context_id,
+        int cc_request_number, uint64_t granted_seconds,
+        int rating_group, int service_identifier)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *doc = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    doc = BCON_NEW(
+            "session_id", BCON_UTF8(session_id ? session_id : ""),
+            "imsi", BCON_UTF8(imsi ? imsi : ""),
+            "apn", BCON_UTF8(""),
+            "state", BCON_UTF8("active"),
+            "interface_type", BCON_UTF8("ro"),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "granted_total", BCON_INT64(0),
+            "used_total", BCON_INT64(0),
+            "granted_seconds", BCON_INT64((int64_t)granted_seconds),
+            "used_seconds", BCON_INT64(0),
+            "calling_party", BCON_UTF8(calling_party ? calling_party : ""),
+            "called_party", BCON_UTF8(called_party ? called_party : ""),
+            "service_context_id", BCON_UTF8(service_context_id ? service_context_id : ""),
+            "charging_type", BCON_UTF8("voice_time"),
+            "rating_group", BCON_INT64(rating_group),
+            "service_identifier", BCON_INT64(service_identifier),
+            "tariff_rule_id", BCON_UTF8(""),
+            "started_at", BCON_UTF8(timestamp),
+            "last_update_at", BCON_UTF8(timestamp));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] MongoDB insert ro session failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
+    return OGS_OK;
+}
+
+int ocs_db_close_ro_session(const char *session_id, uint64_t used_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id ? session_id : ""));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "state", BCON_UTF8("closed"),
+                "closed_at", BCON_UTF8(timestamp),
+                "last_update_at", BCON_UTF8(timestamp),
+            "}",
+            "$inc",
+            "{",
+                "used_seconds", BCON_INT64((int64_t)used_seconds),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB close ro session failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
+        const char *service_context_id,
+        int cc_request_type, int cc_request_number,
+        uint64_t used_seconds, const char *charging_type)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *doc = NULL;
+    bson_error_t error;
+    char timestamp[32];
+    const char *type_str;
+
+    if (!db_state.initialized) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    switch (cc_request_type) {
+    case 1: type_str = "INITIAL"; break;
+    case 2: type_str = "UPDATE"; break;
+    case 3: type_str = "TERMINATION"; break;
+    default: type_str = "UNKNOWN"; break;
+    }
+
+    doc = BCON_NEW(
+            "session_id", BCON_UTF8(session_id ? session_id : ""),
+            "imsi", BCON_UTF8(imsi ? imsi : ""),
+            "apn", BCON_UTF8(""),
+            "interface_type", BCON_UTF8("ro"),
+            "cc_request_type", BCON_UTF8(type_str),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "input_octets", BCON_INT64(0),
+            "output_octets", BCON_INT64(0),
+            "total_octets", BCON_INT64(0),
+            "charging_type", BCON_UTF8(charging_type ? charging_type : "voice_time"),
+            "charged", BCON_BOOL(false),
+            "result_code", BCON_INT32(2001),
+            "granted_octets", BCON_INT64(0),
+            "validity_time", BCON_INT32(0),
+            "final_unit", BCON_BOOL(false),
+            "final_unit_action", BCON_INT32(0),
+            "granted_seconds", BCON_INT64(0),
+            "used_seconds", BCON_INT64((int64_t)used_seconds),
+            "service_context_id", BCON_UTF8(service_context_id ? service_context_id : ""),
+            "rating_group", BCON_INT64(0),
+            "service_identifier", BCON_INT64(0),
+            "tariff_rule_id", BCON_UTF8(""),
+            "created_at", BCON_UTF8(timestamp));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.usage,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] MongoDB insert ro usage failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
     return OGS_OK;
 }
 
