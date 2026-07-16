@@ -490,7 +490,9 @@ static uint32_t ocs_ro_parse_cc_time_from_mscc(
  *
  * Phase 27.1: CCR-I creates session, returns CCA-I with CC-Time=60.
  *             CCR-T closes session, writes usage, returns CCA-T.
- *             CCR-U is not yet handled (returns UNABLE_TO_COMPLY).
+ * Phase 27.2: CCR-U updates session used_seconds, returns CCA-U
+ *             with CC-Time=60 + Validity-Time=60.
+ *             Idempotency: duplicate CCR-U detected by session+type+number.
  *             No voice balance deduction in this phase.
  */
 int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
@@ -679,19 +681,18 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
         /*
-         * Ro CCR-U: not yet implemented in Phase 27.1.
-         * Return success with CC-Time=0 to avoid breaking the call.
+         * Ro CCR-U (Phase 27.2):
+         * 1. Parse Used-Service-Unit / CC-Time
+         * 2. Idempotency check: skip if same session+type+number
+         * 3. Update session used_seconds
+         * 4. Write usage record
+         * 5. Return CCA-U with CC-Time=60s + Validity-Time=60s
          */
         uint32_t used_seconds_update = 0;
+        uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
+        uint32_t validity_time = OCS_RO_DEFAULT_VALIDITY_TIME;
 
-        ogs_warn("[ocs] Ro CCR-U not implemented yet "
-                 "(phase 27.1), imsi=%s session=%s "
-                 "cc_request_number=%d",
-                imsi[0] ? imsi : "unknown",
-                sid ? (char *)sid : "unknown",
-                cc_request_number);
-
-        /* Write usage record for the update */
+        /* Parse Used-Service-Unit / CC-Time from MSCC */
         CHECK_FCT(fd_msg_search_avp(qry,
                 ogs_diam_gy_multiple_services_cc, &avpch1));
         if (avpch1) {
@@ -699,7 +700,29 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     avpch1, ogs_diam_gy_used_service_unit);
         }
 
-        if (used_seconds_update > 0) {
+        ogs_info("[ocs] Ro CCR-U imsi=%s session=%s "
+                 "cc_request_number=%d used_seconds=%u",
+                imsi[0] ? imsi : "unknown",
+                sid ? (char *)sid : "unknown",
+                cc_request_number, used_seconds_update);
+
+        /* Idempotency check: if this CCR-U was already processed,
+         * skip used_seconds accumulation and usage record insert */
+        if (ocs_db_find_ro_usage_exists(
+                sid ? (char *)sid : "", "UPDATE", cc_request_number)) {
+            ogs_warn("[ocs] Ro CCR-U duplicate detected, replaying CCA-U "
+                     "session=%s cc_request_number=%d",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number);
+        } else {
+            /* Update session used_seconds */
+            if (used_seconds_update > 0) {
+                ocs_db_update_ro_session_used(
+                        sid ? (char *)sid : "",
+                        used_seconds_update);
+            }
+
+            /* Write usage record */
             ocs_db_insert_ro_usage(
                     sid ? (char *)sid : "",
                     imsi[0] ? imsi : "",
@@ -708,42 +731,77 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     used_seconds_update, "voice_time");
         }
 
-        /* Return CCA-U with CC-Time=0 (no new grant) */
+        /* Build and send CCA-U */
         {
             struct msg *ans = NULL;
-            struct avp *cca_avp = NULL;
+            struct avp *avp = NULL;
             union avp_value val;
 
             CHECK_FCT(fd_msg_new_answer_from_req(
                     fd_g_config->cnf_dict, msg, 0));
             ans = *msg;
 
-            /* Strip duplicate Origin-Host/Origin-Realm carried over from CCR */
+            /* Strip duplicate Origin-Host/Origin-Realm */
             ocs_ro_strip_duplicate_origin(ans);
 
-            CHECK_FCT(fd_msg_avp_new(ogs_diam_auth_application_id, 0, &cca_avp));
+            /* Auth-Application-Id = 4 */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_auth_application_id, 0, &avp));
             val.u32 = OGS_DIAM_GY_APPLICATION_ID;
-            CHECK_FCT(fd_msg_avp_setvalue(cca_avp, &val));
-            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, cca_avp));
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
-            CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_type, 0, &cca_avp));
+            /* CC-Request-Type = UPDATE_REQUEST (2) */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_gy_cc_request_type, 0, &avp));
             val.u32 = OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST;
-            CHECK_FCT(fd_msg_avp_setvalue(cca_avp, &val));
-            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, cca_avp));
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
-            CHECK_FCT(fd_msg_avp_new(ogs_diam_gy_cc_request_number, 0, &cca_avp));
+            /* CC-Request-Number */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_gy_cc_request_number, 0, &avp));
             val.u32 = cc_request_number;
-            CHECK_FCT(fd_msg_avp_setvalue(cca_avp, &val));
-            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, cca_avp));
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
+            /* Multiple-Services-Credit-Control */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_gy_multiple_services_cc, 0, &avp));
+
+            /* Granted-Service-Unit / CC-Time */
+            {
+                struct avp *gsu = NULL;
+                struct avp *ct = NULL;
+                CHECK_FCT(fd_msg_avp_new(
+                        Granted_Service_Unit, 0, &gsu));
+                CHECK_FCT(fd_msg_avp_new(
+                        ogs_diam_gy_cc_time, 0, &ct));
+                val.u32 = granted_seconds;
+                CHECK_FCT(fd_msg_avp_setvalue(ct, &val));
+                CHECK_FCT(fd_msg_avp_add(gsu, MSG_BRW_LAST_CHILD, ct));
+                CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, gsu));
+            }
+
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            /* Validity-Time */
+            CHECK_FCT(fd_msg_avp_new(Validity_Time, 0, &avp));
+            val.u32 = validity_time;
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            /* Result-Code = DIAMETER_SUCCESS (2001) */
             CHECK_FCT(fd_msg_rescode_set(ans,
                     (char *)"DIAMETER_SUCCESS", NULL, NULL, 1));
 
             ogs_info("[ocs] Ro CCA-U imsi=%s session=%s "
-                     "granted_seconds=0 result_code=2001 "
-                     "(CCR-U not fully implemented)",
+                     "granted_seconds=%u validity=%u "
+                     "used_seconds=%u result_code=2001",
                     imsi[0] ? imsi : "unknown",
-                    sid ? (char *)sid : "unknown");
+                    sid ? (char *)sid : "unknown",
+                    granted_seconds, validity_time,
+                    used_seconds_update);
 
             CHECK_FCT(fd_msg_send(msg, NULL, NULL));
         }

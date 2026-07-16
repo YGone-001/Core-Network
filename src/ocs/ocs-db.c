@@ -1182,6 +1182,89 @@ int ocs_db_close_ro_session(const char *session_id, uint64_t used_seconds)
     return OGS_OK;
 }
 
+/*
+ * Update Ro session used_seconds (for CCR-U).
+ * Increments used_seconds by add_used_seconds.
+ * Also updates last_update_at timestamp.
+ */
+int ocs_db_update_ro_session_used(const char *session_id,
+        uint64_t add_used_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "last_update_at", BCON_UTF8(timestamp),
+            "}",
+            "$inc",
+            "{",
+                "used_seconds", BCON_INT64((int64_t)add_used_seconds),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB update ro session used_seconds failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Check if a Ro usage record already exists for the given
+ * session_id + cc_request_type + cc_request_number.
+ * Used for idempotency: if a duplicate CCR-U arrives,
+ * skip the used_seconds accumulation.
+ */
+bool ocs_db_find_ro_usage_exists(const char *session_id,
+        const char *cc_request_type, int cc_request_number)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bool found = false;
+
+    if (!db_state.initialized) return false;
+    if (!session_id || !cc_request_type) return false;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "cc_request_type", BCON_UTF8(cc_request_type),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "interface_type", BCON_UTF8("ro"));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.usage,
+            query, opts, NULL);
+    found = mongoc_cursor_next(cursor, &doc);
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+    return found;
+}
+
 int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
         const char *service_context_id,
         int cc_request_type, int cc_request_number,
