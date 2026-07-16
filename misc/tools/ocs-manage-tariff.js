@@ -19,7 +19,8 @@
  *   OCS_APN                 - APN name (required for upsert_rule)
  *   OCS_RATING_GROUP        - Rating Group (default: 0)
  *   OCS_SERVICE_IDENTIFIER  - Service Identifier (default: 0)
- *   OCS_CHARGING_TYPE       - data_volume | free (required for upsert_rule)
+ *   OCS_CHARGING_TYPE       - data_volume | free | voice_time (required for upsert_rule)
+ *   OCS_UNIT               - octets | seconds (default: octets, use seconds for voice_time)
  *   OCS_QUOTA_PER_GRANT     - Quota per grant in bytes (default: 10485760)
  *   OCS_VALIDITY_TIME       - Validity time in seconds (default: 300)
  *   OCS_VOLUME_THRESHOLD    - Volume threshold in bytes (default: 8388608)
@@ -54,6 +55,9 @@ const SERVICE_IDENTIFIER = (typeof process !== "undefined" && process.env && pro
 const CHARGING_TYPE = (typeof process !== "undefined" && process.env && process.env.OCS_CHARGING_TYPE)
     ? process.env.OCS_CHARGING_TYPE : "";
 
+const UNIT = (typeof process !== "undefined" && process.env && process.env.OCS_UNIT)
+    ? process.env.OCS_UNIT : "octets";
+
 const QUOTA_PER_GRANT = (typeof process !== "undefined" && process.env && process.env.OCS_QUOTA_PER_GRANT)
     ? Number(process.env.OCS_QUOTA_PER_GRANT) : 10485760;
 
@@ -78,8 +82,9 @@ const REASON = (typeof process !== "undefined" && process.env && process.env.OCS
 
 const NOW = new Date().toISOString();
 
-const VALID_CHARGING_TYPES = ["data_volume", "free"];
-const DEFAULT_RULES = ["internet_rg1001_si1", "ims_rg2001_si2"];
+const VALID_CHARGING_TYPES = ["data_volume", "free", "voice_time"];
+const VALID_UNITS = ["octets", "seconds"];
+const DEFAULT_RULES = ["internet_rg1001_si1", "ims_rg2001_si2", "voice_rg3001_si1"];
 
 // ─────────────────────────────────────────────
 // Helpers
@@ -102,7 +107,7 @@ function get_rule(plan, rule_id) {
 function rule_to_string(r) {
     if (!r) return "(null)";
     return `rule_id=${r.rule_id} apn=${r.apn} rg=${r.rating_group || 0} si=${r.service_identifier || 0} ` +
-           `charging=${r.charging_type} quota=${r.quota_per_grant || 0} validity=${r.validity_time || 0} ` +
+           `charging=${r.charging_type} unit=${r.unit || "octets"} quota=${r.quota_per_grant || 0} validity=${r.validity_time || 0} ` +
            `threshold=${r.volume_threshold || 0} priority=${r.priority || 0} status=${r.status || "active"}`;
 }
 
@@ -163,9 +168,9 @@ function action_list_rules() {
 
     print(`Plan: ${PLAN_ID}  (${rules.length} ${INCLUDE_DISABLED ? "total" : "active"} rule(s))`);
     print("");
-    print("┌──────────────────────────────┬────────────┬─────┬─────┬──────────────┬──────────────┬──────┬──────────┬────────┐");
-    print("│ rule_id                      │ apn        │ rg  │ si  │ charging     │ quota_grant  │ vt   │ thr      │ pri    │");
-    print("├──────────────────────────────┼────────────┼─────┼─────┼──────────────┼──────────────┼──────┼──────────┼────────┤");
+    print("┌──────────────────────────────┬────────────┬─────┬─────┬──────────────┬──────────┬──────────────┬──────┬──────────┬────────┐");
+    print("│ rule_id                      │ apn        │ rg  │ si  │ charging     │ unit     │ quota_grant  │ vt   │ thr      │ pri    │");
+    print("├──────────────────────────────┼────────────┼─────┼─────┼──────────────┼──────────┼──────────────┼──────┼──────────┼────────┤");
 
     for (const r of rules) {
         const rid = (r.rule_id || "").padEnd(28);
@@ -173,15 +178,16 @@ function action_list_rules() {
         const rg = String(r.rating_group || 0).padStart(3);
         const si = String(r.service_identifier || 0).padStart(3);
         const ct = (r.charging_type || "").padEnd(12);
+        const un = (r.unit || "octets").padEnd(8);
         const qg = String(r.quota_per_grant || 0).padStart(12);
         const vt = String(r.validity_time || 0).padStart(4);
         const th = String(r.volume_threshold || 0).padStart(8);
         const pr = String(r.priority || 0).padStart(6);
         const st = (r.status || "active") !== "active" ? " [DISABLED]" : "";
-        print(`│ ${rid} │ ${apn} │ ${rg} │ ${si} │ ${ct} │ ${qg} │ ${vt} │ ${th} │ ${pr} │${st}`);
+        print(`│ ${rid} │ ${apn} │ ${rg} │ ${si} │ ${ct} │ ${un} │ ${qg} │ ${vt} │ ${th} │ ${pr} │${st}`);
     }
 
-    print("└──────────────────────────────┴────────────┴─────┴─────┴──────────────┴──────────────┴──────┴──────────┴────────┘");
+    print("└──────────────────────────────┴────────────┴─────┴─────┴──────────────┴──────────┴──────────────┴──────┴──────────┴────────┘");
     log_ok(`${rules.length} rule(s) listed.`);
 }
 
@@ -274,6 +280,30 @@ function action_check_rules() {
             }
         }
         checks.push({ name: "data_volume_quota_fields", status: missing === 0 ? "ok" : "error", errors: missing });
+    }
+
+    // Check 4b: voice_time rule has quota fields
+    {
+        let missing = 0;
+        for (const r of activeRules) {
+            if (r.charging_type === "voice_time") {
+                if (!r.quota_per_grant || Number(r.quota_per_grant) <= 0) {
+                    log_err(`rule_id=${r.rule_id} charging_type=voice_time but quota_per_grant=${r.quota_per_grant || 0}`);
+                    missing++;
+                    checkErrors++;
+                }
+                if (!r.validity_time || Number(r.validity_time) <= 0) {
+                    log_err(`rule_id=${r.rule_id} charging_type=voice_time but validity_time=${r.validity_time || 0}`);
+                    missing++;
+                    checkErrors++;
+                }
+                if (r.unit !== "seconds") {
+                    log_warn(`rule_id=${r.rule_id} charging_type=voice_time but unit="${r.unit || ""}" (expected: seconds)`);
+                    checkWarnings++;
+                }
+            }
+        }
+        checks.push({ name: "voice_time_quota_fields", status: missing === 0 ? "ok" : "error", errors: missing });
     }
 
     // Check 5: free rule note
@@ -440,8 +470,12 @@ function action_upsert_rule() {
         log_err(`OCS_CHARGING_TYPE="${CHARGING_TYPE}" invalid. Expected: ${VALID_CHARGING_TYPES.join(", ")}`);
         return;
     }
-    if (CHARGING_TYPE === "data_volume" && QUOTA_PER_GRANT <= 0) {
-        log_err("OCS_QUOTA_PER_GRANT must be > 0 for data_volume charging.");
+    if (!VALID_UNITS.includes(UNIT)) {
+        log_err(`OCS_UNIT="${UNIT}" invalid. Expected: ${VALID_UNITS.join(", ")}`);
+        return;
+    }
+    if ((CHARGING_TYPE === "data_volume" || CHARGING_TYPE === "voice_time") && QUOTA_PER_GRANT <= 0) {
+        log_err("OCS_QUOTA_PER_GRANT must be > 0 for data_volume/voice_time charging.");
         return;
     }
 
@@ -463,7 +497,7 @@ function action_upsert_rule() {
         apn: APN,
         rating_group: NumberLong(String(RATING_GROUP)),
         service_identifier: NumberLong(String(SERVICE_IDENTIFIER)),
-        unit: "octets",
+        unit: UNIT,
         quota_per_grant: NumberLong(String(QUOTA_PER_GRANT)),
         validity_time: VALIDITY_TIME,
         volume_threshold: NumberLong(String(VOLUME_THRESHOLD)),

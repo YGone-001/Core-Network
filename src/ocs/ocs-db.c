@@ -299,6 +299,18 @@ int ocs_db_find_balance_by_imsi(const char *imsi,
         if (bson_iter_init_find(&iter, doc, "data_available") &&
             BSON_ITER_HOLDS_INT64(&iter))
             bal->data_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_total") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            bal->voice_total = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_used") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            bal->voice_used = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_reserved") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            bal->voice_reserved = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            bal->voice_available = bson_iter_int64(&iter);
         found = 1;
     }
     mongoc_cursor_destroy(cursor);
@@ -423,6 +435,18 @@ int ocs_db_list_balances(const char *imsi,
         if (bson_iter_init_find(&iter, doc, "data_available") &&
             BSON_ITER_HOLDS_INT64(&iter))
             b->data_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_total") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->voice_total = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_used") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->voice_used = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_reserved") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->voice_reserved = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "voice_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            b->voice_available = bson_iter_int64(&iter);
         count++;
     }
 
@@ -911,6 +935,7 @@ int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
             ogs_cpystrn(r->plan_status, p_status, sizeof(r->plan_status));
             ogs_cpystrn(r->created_at, p_created_at, sizeof(r->created_at));
             ogs_cpystrn(r->updated_at, p_updated_at, sizeof(r->updated_at));
+            ogs_cpystrn(r->unit, "octets", sizeof(r->unit));
 
             r->rating_group = r_rg;
             r->service_identifier = r_si;
@@ -946,7 +971,9 @@ int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
                     r->priority = (int)bson_iter_int64(&child_iter);
                 else if (!strcmp(key, "unit") &&
                     BSON_ITER_HOLDS_UTF8(&child_iter)) {
-                    /* unit field parsed but not in full struct */
+                    ogs_cpystrn(r->unit,
+                            bson_iter_utf8(&child_iter, NULL),
+                            sizeof(r->unit));
                 }
             }
 
@@ -1321,6 +1348,379 @@ int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
     bson_destroy(doc);
+    return OGS_OK;
+}
+
+/*
+ * Voice balance operations for Ro charging (Phase 27.3).
+ */
+
+/*
+ * Reserve voice quota: moves voice_available → voice_reserved.
+ * Used by CCR-I and CCR-U to reserve granted_seconds.
+ * Returns the voice_available before and after the reservation.
+ */
+int ocs_db_reserve_voice(const char *session_id, const char *imsi,
+        const char *cc_request_type, int cc_request_number,
+        int64_t grant_seconds, int32_t result_code,
+        int32_t validity_time,
+        int64_t *before_available, int64_t *after_available)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    bson_error_t error;
+    char timestamp[32];
+    int64_t cur_available = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Read current voice_available */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "voice_available") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            cur_available = bson_iter_int64(&iter);
+    }
+    mongoc_cursor_destroy(cursor);
+
+    if (before_available) *before_available = cur_available;
+
+    /* Check if enough voice_available */
+    if (cur_available < grant_seconds) {
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(opts);
+        return OGS_ERROR;
+    }
+
+    /* Update balance: voice_available -= grant, voice_reserved += grant */
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_available", BCON_INT64(-grant_seconds),
+                "voice_reserved", BCON_INT64(grant_seconds),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB reserve voice failed: %s", error.message);
+    }
+
+    if (after_available) *after_available = cur_available - grant_seconds;
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    /* Insert reservation record */
+    {
+        bson_t *res_doc = NULL;
+        res_doc = BCON_NEW(
+                "session_id", BCON_UTF8(session_id),
+                "imsi", BCON_UTF8(imsi),
+                "apn", BCON_UTF8(""),
+                "state", BCON_UTF8("active"),
+                "interface_type", BCON_UTF8("ro"),
+                "cc_request_type", BCON_UTF8(cc_request_type ? cc_request_type : ""),
+                "cc_request_number", BCON_INT32(cc_request_number),
+                "rating_group", BCON_INT64(100),
+                "service_identifier", BCON_INT64(1000),
+                "tariff_rule_id", BCON_UTF8("voice_rg3001_si1"),
+                "granted", BCON_INT64(grant_seconds),
+                "used", BCON_INT64(0),
+                "result_code", BCON_INT32(result_code),
+                "validity_time", BCON_INT32(validity_time),
+                "final_unit", BCON_BOOL(false),
+                "final_unit_action", BCON_INT32(0),
+                "created_at", BCON_UTF8(timestamp),
+                "updated_at", BCON_UTF8(timestamp));
+
+        ogs_thread_mutex_lock(&ctx->db_lock);
+        if (!mongoc_collection_insert(
+                (mongoc_collection_t *)db_state.collection.reservation,
+                MONGOC_INSERT_NONE, res_doc, NULL, &error)) {
+            ogs_error("[ocs] MongoDB insert voice reservation failed: %s",
+                    error.message);
+        }
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(res_doc);
+    }
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Reserve voice quota without inserting a reservation record.
+ * Used by CCR-U to avoid duplicate key errors on ocs_reservations.
+ * Just moves voice_available → voice_reserved in the balance.
+ */
+int ocs_db_reserve_voice_no_record(const char *imsi,
+        int64_t grant_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_available", BCON_INT64(-grant_seconds),
+                "voice_reserved", BCON_INT64(grant_seconds),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB reserve voice (no record) failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Debit voice: used_seconds += add_used, voice_reserved -= add_used,
+ * voice_used += add_used.
+ * Used by CCR-U and CCR-T to debit consumed seconds.
+ */
+int ocs_db_debit_voice(const char *imsi, int64_t add_used_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_used", BCON_INT64(add_used_seconds),
+                "voice_reserved", BCON_INT64(-add_used_seconds),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB debit voice failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Release voice reservation: voice_reserved -= seconds,
+ * voice_available += seconds.
+ * Used by CCR-T to release unused reservation.
+ */
+int ocs_db_release_voice_reservation(const char *imsi,
+        int64_t release_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_reserved", BCON_INT64(-release_seconds),
+                "voice_available", BCON_INT64(release_seconds),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB release voice reservation failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Close voice reservation by session_id: set state=closed.
+ */
+int ocs_db_close_voice_reservation(const char *session_id)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "interface_type", BCON_UTF8("ro"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "state", BCON_UTF8("closed"),
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB close voice reservation failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Atomically swap voice reservation: release old, reserve new.
+ * Reads current voice_reserved and voice_available, computes the
+ * actual grant (capped to available + old_reserved), and applies
+ * a single $inc to voice_reserved and voice_available.
+ * Returns the actual granted seconds in *out_granted.
+ */
+int ocs_db_swap_voice_reservation(const char *imsi,
+        int64_t new_grant_seconds, int64_t *out_granted)
+{
+    ocs_context_t *ctx = ocs_self();
+    ocs_db_balance_t bal;
+    int64_t actual_grant;
+    int64_t net_change;
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+    if (out_granted) *out_granted = 0;
+
+    /* Read current balance */
+    if (ocs_db_find_balance_by_imsi(imsi, &bal) != OGS_OK) {
+        ogs_error("[ocs] swap_voice_reservation: balance not found imsi=%s",
+                imsi);
+        return OGS_ERROR;
+    }
+
+    /* Calculate actual grant: capped to voice_available + voice_reserved
+     * (the reserved portion will be released, so it's available for re-use) */
+    actual_grant = bal.voice_available + bal.voice_reserved;
+    if (actual_grant < 0) actual_grant = 0;
+    if (actual_grant > new_grant_seconds)
+        actual_grant = new_grant_seconds;
+
+    /* Net change to voice_reserved: actual_grant - current_reserved
+     * Net change to voice_available: -(actual_grant - current_reserved)
+     * i.e. voice_available += (current_reserved - actual_grant) */
+    net_change = actual_grant - bal.voice_reserved;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_reserved", BCON_INT64(net_change),
+                "voice_available", BCON_INT64(-net_change),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB swap voice reservation failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    if (out_granted) *out_granted = actual_grant;
+
+    ogs_info("[ocs] swap_voice_reservation imsi=%s "
+             "old_reserved=%ld new_grant=%ld actual_grant=%ld net=%ld",
+            imsi, (long)bal.voice_reserved, (long)new_grant_seconds,
+            (long)actual_grant, (long)net_change);
+
     return OGS_OK;
 }
 

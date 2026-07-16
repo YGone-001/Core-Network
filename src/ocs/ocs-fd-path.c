@@ -517,6 +517,16 @@ static int ocs_gy_ccr_cb(
         }
     }
 
+    /*
+     * Ro dispatch: if this CCR is an IMS charging request,
+     * delegate to ocs_ro_handle_ccr() instead of Gy logic.
+     * Ro CCR logs its own detailed message, so skip Gy log here.
+     */
+    if (ocs_ro_is_ro_ccr(qry)) {
+        return ocs_ro_handle_ccr(msg, avp, sess, opaque, act,
+                cc_request_type, cc_request_number, sid, imsi);
+    }
+
     ogs_info("[ocs] CCR imsi=%s apn=%s session=%s "
              "cc_request_type=%d cc_request_number=%d "
              "rating_group=%d service_identifier=%d",
@@ -525,15 +535,6 @@ static int ocs_gy_ccr_cb(
             sid ? (char *)sid : "unknown",
             cc_request_type, cc_request_number,
             rating_group, service_identifier);
-
-    /*
-     * Ro dispatch: if this CCR is an IMS charging request,
-     * delegate to ocs_ro_handle_ccr() instead of Gy logic.
-     */
-    if (ocs_ro_is_ro_ccr(qry)) {
-        return ocs_ro_handle_ccr(msg, avp, sess, opaque, act,
-                cc_request_type, cc_request_number, sid, imsi);
-    }
 
     /* Prometheus counter: increment per CCR type */
     if (cc_request_type ==

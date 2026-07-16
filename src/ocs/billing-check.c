@@ -164,6 +164,14 @@ static void check_balance_invariant(const char *imsi_filter, check_result_t *r)
         int64_t sum = used + reserved + available;
         const char *doc_imsi = bson_get_utf8(doc, "imsi");
 
+        /* Voice balance fields (may not exist on old records) */
+        int64_t vtotal = bson_get_int64(doc, "voice_total");
+        int64_t vused = bson_get_int64(doc, "voice_used");
+        int64_t vreserved = bson_get_int64(doc, "voice_reserved");
+        int64_t vavailable = bson_get_int64(doc, "voice_available");
+        int64_t vsum = vused + vreserved + vavailable;
+
+        /* Data balance invariant */
         if (total != sum) {
             cJSON *item = cJSON_CreateObject();
             cJSON_AddStringToObject(item, "imsi", doc_imsi);
@@ -193,6 +201,39 @@ static void check_balance_invariant(const char *imsi_filter, check_result_t *r)
             cJSON_AddStringToObject(item, "imsi", doc_imsi);
             cJSON_AddStringToObject(item, "issue", "data_available < 0");
             cJSON_AddNumberToObject(item, "value", (double)available);
+            check_add_error(r, item);
+        }
+
+        /* Voice balance invariant (only check if voice_total > 0) */
+        if (vtotal > 0 && vtotal != vsum) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddNumberToObject(item, "voice_total", (double)vtotal);
+            cJSON_AddNumberToObject(item, "voice_used", (double)vused);
+            cJSON_AddNumberToObject(item, "voice_reserved", (double)vreserved);
+            cJSON_AddNumberToObject(item, "voice_available", (double)vavailable);
+            cJSON_AddNumberToObject(item, "delta", (double)(vtotal - vsum));
+            check_add_error(r, item);
+        }
+        if (vtotal > 0 && vused < 0) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddStringToObject(item, "issue", "voice_used < 0");
+            cJSON_AddNumberToObject(item, "value", (double)vused);
+            check_add_error(r, item);
+        }
+        if (vtotal > 0 && vreserved < 0) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddStringToObject(item, "issue", "voice_reserved < 0");
+            cJSON_AddNumberToObject(item, "value", (double)vreserved);
+            check_add_error(r, item);
+        }
+        if (vtotal > 0 && vavailable < 0) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddStringToObject(item, "issue", "voice_available < 0");
+            cJSON_AddNumberToObject(item, "value", (double)vavailable);
             check_add_error(r, item);
         }
     }

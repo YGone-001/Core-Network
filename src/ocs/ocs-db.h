@@ -41,6 +41,10 @@ typedef struct ocs_db_balance_s {
     int64_t data_used;
     int64_t data_reserved;
     int64_t data_available;
+    int64_t voice_total;
+    int64_t voice_used;
+    int64_t voice_reserved;
+    int64_t voice_available;
 } ocs_db_balance_t;
 
 /* Session info from ocs_sessions */
@@ -179,6 +183,7 @@ typedef struct ocs_db_tariff_rule_full_s {
     int64_t rating_group;
     int64_t service_identifier;
     char charging_type[32];
+    char unit[16];
     int64_t quota_per_grant;
     int64_t validity_time;
     int64_t volume_threshold;
@@ -473,6 +478,29 @@ int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
         const char *service_context_id,
         int cc_request_type, int cc_request_number,
         uint64_t used_seconds, const char *charging_type);
+
+/* Voice balance operations for Ro charging (Phase 27.3) */
+int ocs_db_reserve_voice(const char *session_id, const char *imsi,
+        const char *cc_request_type, int cc_request_number,
+        int64_t grant_seconds, int32_t result_code,
+        int32_t validity_time,
+        int64_t *before_available, int64_t *after_available);
+int ocs_db_reserve_voice_no_record(const char *imsi,
+        int64_t grant_seconds);
+int ocs_db_debit_voice(const char *imsi, int64_t add_used_seconds);
+int ocs_db_release_voice_reservation(const char *imsi,
+        int64_t release_seconds);
+int ocs_db_close_voice_reservation(const char *session_id);
+
+/*
+ * Atomically release old reservation and reserve new quota.
+ * Reads voice_reserved and voice_available, computes new_grant
+ * (capped to voice_available + old_reserved), and does a single $inc.
+ * Returns the actual granted seconds in *out_granted.
+ */
+int ocs_db_swap_voice_reservation(const char *imsi,
+        int64_t new_grant_seconds, int64_t *out_granted);
+
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
 

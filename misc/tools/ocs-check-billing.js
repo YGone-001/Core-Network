@@ -7,6 +7,7 @@
  *
  * Checks:
  *   1. Balance invariant: data_total == data_used + data_reserved + data_available
+ *   1b. Voice invariant: voice_total == voice_used + voice_reserved + voice_available
  *   2. Subscriber / balance correspondence
  *   3. Active reservation has active session
  *   4. Closed session has no active reservation
@@ -52,6 +53,22 @@ function check_balance_invariant() {
         if (used < 0) log_err(`imsi=${b.imsi} data_used < 0: ${used}`);
         if (reserved < 0) log_err(`imsi=${b.imsi} data_reserved < 0: ${reserved}`);
         if (available < 0) log_err(`imsi=${b.imsi} data_available < 0: ${available}`);
+
+        // Voice balance invariant (only check if voice_total > 0)
+        const vtotal = Number(b.voice_total || 0);
+        if (vtotal > 0) {
+            const vused = Number(b.voice_used || 0);
+            const vreserved = Number(b.voice_reserved || 0);
+            const vavailable = Number(b.voice_available || 0);
+            const vsum = vused + vreserved + vavailable;
+
+            if (vtotal !== vsum) {
+                log_err(`imsi=${b.imsi} voice invariant failed total=${vtotal} used=${vused} reserved=${vreserved} available=${vavailable} sum=${vsum} delta=${vtotal - vsum}`);
+            }
+            if (vused < 0) log_err(`imsi=${b.imsi} voice_used < 0: ${vused}`);
+            if (vreserved < 0) log_err(`imsi=${b.imsi} voice_reserved < 0: ${vreserved}`);
+            if (vavailable < 0) log_err(`imsi=${b.imsi} voice_available < 0: ${vavailable}`);
+        }
     }
     if (ok === balances.length && balances.length > 0) {
         log_ok(`balances invariant (${ok} records)`);

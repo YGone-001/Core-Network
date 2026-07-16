@@ -77,6 +77,7 @@ static void add_tariff_rule_json(cJSON *arr, const ocs_db_tariff_rule_full_t *r)
     cJSON_AddNumberToObject(obj, "service_identifier",
             (double)r->service_identifier);
     cJSON_AddStringToObject(obj, "charging_type", r->charging_type);
+    cJSON_AddStringToObject(obj, "unit", r->unit[0] ? r->unit : "octets");
     cJSON_AddNumberToObject(obj, "quota_per_grant", (double)r->quota_per_grant);
     cJSON_AddNumberToObject(obj, "validity_time", (double)r->validity_time);
     cJSON_AddNumberToObject(obj, "volume_threshold",

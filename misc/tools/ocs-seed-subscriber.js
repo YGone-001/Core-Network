@@ -10,6 +10,7 @@
  *   OCS_IMSI         - IMSI (default: 417010000000003)
  *   OCS_PLAN_ID      - Plan ID (default: plan_default_10gb)
  *   OCS_DATA_TOTAL   - Total data in bytes (default: 10737418240 = 10GB)
+ *   OCS_VOICE_TOTAL  - Total voice seconds (default: 3600)
  *   OCS_RESET_BALANCE - Set to "1" to reset balance to full
  */
 
@@ -19,6 +20,8 @@ const PLAN_ID = (typeof process !== "undefined" && process.env && process.env.OC
     ? process.env.OCS_PLAN_ID : "plan_default_10gb";
 const DATA_TOTAL = (typeof process !== "undefined" && process.env && process.env.OCS_DATA_TOTAL)
     ? NumberLong(process.env.OCS_DATA_TOTAL) : NumberLong("10737418240");
+const VOICE_TOTAL = (typeof process !== "undefined" && process.env && process.env.OCS_VOICE_TOTAL)
+    ? NumberLong(process.env.OCS_VOICE_TOTAL) : NumberLong("3600");
 const RESET_BALANCE = (typeof process !== "undefined" && process.env && process.env.OCS_RESET_BALANCE === "1");
 
 const MSISDN = "963932000003";
@@ -79,6 +82,18 @@ function upsert_tariff_plan() {
                 volume_threshold: NumberLong("8388608"),
                 charging_type: "free",
                 priority: 100
+            },
+            {
+                rule_id: "voice_rg3001_si1",
+                apn: "ims",
+                rating_group: NumberLong("3001"),
+                service_identifier: NumberLong("1"),
+                unit: "seconds",
+                quota_per_grant: NumberLong("60"),
+                validity_time: 300,
+                volume_threshold: NumberLong("0"),
+                charging_type: "voice_time",
+                priority: 90
             }
         ],
         updated_at: NOW
@@ -144,6 +159,10 @@ function upsert_balance() {
         data_used: NumberLong("0"),
         data_reserved: NumberLong("0"),
         data_available: DATA_TOTAL,
+        voice_total: VOICE_TOTAL,
+        voice_used: NumberLong("0"),
+        voice_reserved: NumberLong("0"),
+        voice_available: VOICE_TOTAL,
         money_balance: NumberLong("0"),
         plan_id: PLAN_ID,
         version: 1,
@@ -159,6 +178,7 @@ function upsert_balance() {
 
     print(`[OK] upsert balance imsi=${IMSI}`);
     print(`[INFO] data_total=${DATA_TOTAL} data_used=0 data_reserved=0 data_available=${DATA_TOTAL}`);
+    print(`[INFO] voice_total=${VOICE_TOTAL} voice_used=0 voice_reserved=0 voice_available=${VOICE_TOTAL}`);
 }
 
 // ─────────────────────────────────────────────
@@ -185,5 +205,6 @@ print("════════════════════════�
 print(`  imsi=${IMSI}`);
 print(`  plan_id=${PLAN_ID}`);
 print(`  data_total=${DATA_TOTAL}`);
+print(`  voice_total=${VOICE_TOTAL}`);
 print(`  reset_balance=${RESET_BALANCE}`);
 print("═══════════════════════════════════════════");

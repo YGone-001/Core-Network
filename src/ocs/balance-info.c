@@ -125,11 +125,17 @@ size_t ocs_dump_balance_info(struct MHD_Connection *connection,
             cJSON_AddNumberToObject(obj, "data_used", (double)bals[i].data_used);
             cJSON_AddNumberToObject(obj, "data_reserved", (double)bals[i].data_reserved);
             cJSON_AddNumberToObject(obj, "data_available", (double)bals[i].data_available);
+            cJSON_AddNumberToObject(obj, "voice_total", (double)bals[i].voice_total);
+            cJSON_AddNumberToObject(obj, "voice_used", (double)bals[i].voice_used);
+            cJSON_AddNumberToObject(obj, "voice_reserved", (double)bals[i].voice_reserved);
+            cJSON_AddNumberToObject(obj, "voice_available", (double)bals[i].voice_available);
 
             /* Balance invariant check */
-            bool invariant_ok = (bals[i].data_total ==
+            bool data_ok = (bals[i].data_total ==
                                  bals[i].data_used + bals[i].data_reserved + bals[i].data_available);
-            cJSON_AddBoolToObject(obj, "invariant_ok", invariant_ok);
+            bool voice_ok = (bals[i].voice_total ==
+                                 bals[i].voice_used + bals[i].voice_reserved + bals[i].voice_available);
+            cJSON_AddBoolToObject(obj, "invariant_ok", data_ok && voice_ok);
 
             cJSON_AddItemToArray(items, obj);
             emitted++;
@@ -146,10 +152,16 @@ size_t ocs_dump_balance_info(struct MHD_Connection *connection,
             cJSON_AddNumberToObject(obj, "data_used", (double)bals[i].data_used);
             cJSON_AddNumberToObject(obj, "data_reserved", (double)bals[i].data_reserved);
             cJSON_AddNumberToObject(obj, "data_available", (double)bals[i].data_available);
+            cJSON_AddNumberToObject(obj, "voice_total", (double)bals[i].voice_total);
+            cJSON_AddNumberToObject(obj, "voice_used", (double)bals[i].voice_used);
+            cJSON_AddNumberToObject(obj, "voice_reserved", (double)bals[i].voice_reserved);
+            cJSON_AddNumberToObject(obj, "voice_available", (double)bals[i].voice_available);
 
-            bool invariant_ok = (bals[i].data_total ==
+            bool data_ok = (bals[i].data_total ==
                                  bals[i].data_used + bals[i].data_reserved + bals[i].data_available);
-            cJSON_AddBoolToObject(obj, "invariant_ok", invariant_ok);
+            bool voice_ok = (bals[i].voice_total ==
+                                 bals[i].voice_used + bals[i].voice_reserved + bals[i].voice_available);
+            cJSON_AddBoolToObject(obj, "invariant_ok", data_ok && voice_ok);
 
             cJSON_AddItemToArray(items, obj);
             emitted++;

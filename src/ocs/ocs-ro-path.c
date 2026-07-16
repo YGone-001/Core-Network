@@ -24,6 +24,8 @@
 #include "ocs-db.h"
 #include "metrics.h"
 
+#include <mongoc/mongoc.h>
+
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
@@ -591,14 +593,18 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
         /*
-         * Ro CCR-I:
+         * Ro CCR-I (Phase 27.3):
          * 1. Parse Requested-Service-Unit / CC-Time
-         * 2. Create session with interface_type="ro"
-         * 3. Return CCA-I with CC-Time=60 (fixed grant, no balance check)
+         * 2. Find subscriber and balance
+         * 3. Check voice_available
+         * 4. Reserve voice quota
+         * 5. Return CCA-I with CC-Time = min(requested, voice_available)
          */
         uint32_t requested_seconds = 0;
         uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
         uint32_t validity_time = OCS_RO_DEFAULT_VALIDITY_TIME;
+        ocs_db_subscriber_t subscriber;
+        ocs_db_balance_t balance;
 
         /* Parse Requested-Service-Unit / CC-Time */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -608,16 +614,113 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     avpch1, ogs_diam_gy_requested_service_unit);
         }
 
+        /* Find subscriber */
+        if (!imsi[0] ||
+            ocs_db_find_subscriber_by_imsi(imsi, &subscriber) != OGS_OK) {
+            ogs_warn("[ocs] Ro CCR-I subscriber not found: imsi=%s",
+                    imsi[0] ? imsi : "unknown");
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Find balance */
+        if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
+            ogs_warn("[ocs] Ro CCR-I balance not found: imsi=%s", imsi);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Check voice_available */
+        if (balance.voice_available <= 0) {
+            ogs_warn("[ocs] Ro CCR-I no voice balance: imsi=%s "
+                     "voice_available=%ld",
+                    imsi, (long)balance.voice_available);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_CREDIT_LIMIT_REACHED",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Calculate granted_seconds = min(requested, default, available) */
+        if (balance.voice_available < (int64_t)granted_seconds) {
+            granted_seconds = (uint32_t)balance.voice_available;
+        }
+
         ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
                  "requested_seconds=%u granted_seconds=%u "
+                 "voice_available=%ld "
                  "service_context_id=%s "
                  "calling=%s called=%s",
                 imsi[0] ? imsi : "unknown",
                 sid ? (char *)sid : "unknown",
                 requested_seconds, granted_seconds,
+                (long)balance.voice_available,
                 service_context_id[0] ? service_context_id : "-",
                 calling_party[0] ? calling_party : "-",
                 called_party[0] ? called_party : "-");
+
+        /* Reserve voice quota using atomic swap */
+        {
+            int64_t actual_granted = 0;
+            ocs_db_swap_voice_reservation(imsi,
+                    (int64_t)granted_seconds, &actual_granted);
+            if (actual_granted <= 0) {
+                ogs_warn("[ocs] Ro CCR-I voice reserve failed: imsi=%s "
+                         "grant=%u actual_granted=%ld",
+                        imsi, granted_seconds, (long)actual_granted);
+                return ocs_ro_send_error_cca(msg,
+                        "DIAMETER_CREDIT_LIMIT_REACHED",
+                        cc_request_type, cc_request_number);
+            }
+            granted_seconds = (uint32_t)actual_granted;
+            ogs_info("[ocs] Ro CCR-I voice reserved: imsi=%s grant=%u",
+                    imsi, granted_seconds);
+
+            /* Insert reservation record (balance already updated by swap) */
+            {
+                ocs_context_t *ctx = ocs_self();
+                bson_t *res_doc = NULL;
+                bson_error_t error;
+                char ts[64];
+                time_t now;
+                struct tm tm;
+                time(&now);
+                gmtime_r(&now, &tm);
+                snprintf(ts, sizeof(ts),
+                        "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                        tm.tm_hour, tm.tm_min, tm.tm_sec);
+                res_doc = BCON_NEW(
+                        "session_id", BCON_UTF8(sid ? (char *)sid : ""),
+                        "imsi", BCON_UTF8(imsi),
+                        "apn", BCON_UTF8(""),
+                        "state", BCON_UTF8("active"),
+                        "interface_type", BCON_UTF8("ro"),
+                        "cc_request_type", BCON_UTF8("INITIAL"),
+                        "cc_request_number", BCON_INT32((int)cc_request_number),
+                        "rating_group", BCON_INT64(100),
+                        "service_identifier", BCON_INT64(1000),
+                        "tariff_rule_id", BCON_UTF8("voice_rg3001_si1"),
+                        "granted", BCON_INT64((int64_t)granted_seconds),
+                        "used", BCON_INT64(0),
+                        "result_code", BCON_INT32(2001),
+                        "validity_time", BCON_INT32((int32_t)validity_time),
+                        "final_unit", BCON_BOOL(false),
+                        "final_unit_action", BCON_INT32(0),
+                        "created_at", BCON_UTF8(ts),
+                        "updated_at", BCON_UTF8(ts));
+                ogs_thread_mutex_lock(&ctx->db_lock);
+                if (!mongoc_collection_insert(
+                        (mongoc_collection_t *)ocs_db_get_reservation_coll(),
+                        MONGOC_INSERT_NONE, res_doc, NULL, &error)) {
+                    ogs_warn("[ocs] insert voice reservation record: %s",
+                            error.message);
+                }
+                ogs_thread_mutex_unlock(&ctx->db_lock);
+                bson_destroy(res_doc);
+            }
+        }
 
         /* Create session in MongoDB */
         ocs_db_insert_ro_session(
@@ -637,11 +740,13 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
         /*
-         * Ro CCR-T:
+         * Ro CCR-T (Phase 27.3):
          * 1. Parse Used-Service-Unit / CC-Time
-         * 2. Write usage record
-         * 3. Close session
-         * 4. Return CCA-T
+         * 2. Debit voice_used
+         * 3. Release unused voice reservation
+         * 4. Write usage record
+         * 5. Close session and reservation
+         * 6. Return CCA-T
          */
         uint32_t used_seconds = 0;
 
@@ -660,6 +765,26 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 sid ? (char *)sid : "unknown",
                 used_seconds,
                 service_context_id[0] ? service_context_id : "-");
+
+        /* Debit voice_used and release all remaining reservation */
+        {
+            int64_t actual_granted = 0;
+
+            /* Always debit voice_used, regardless of reservation state */
+            if (used_seconds > 0 && imsi[0]) {
+                ocs_db_debit_voice(imsi, (int64_t)used_seconds);
+                ogs_info("[ocs] Ro CCR-T voice debited: imsi=%s used=%u",
+                        imsi, used_seconds);
+            }
+
+            /* Release all remaining reservation (swap with grant=0) */
+            if (imsi[0]) {
+                ocs_db_swap_voice_reservation(imsi, 0, &actual_granted);
+            }
+
+            /* Close voice reservation record */
+            ocs_db_close_voice_reservation(sid ? (char *)sid : "");
+        }
 
         /* Write Ro usage record */
         ocs_db_insert_ro_usage(
@@ -720,6 +845,19 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 ocs_db_update_ro_session_used(
                         sid ? (char *)sid : "",
                         used_seconds_update);
+            }
+
+            /* Debit voice_used, then atomically swap reservation */
+            if (used_seconds_update > 0 && imsi[0]) {
+                int64_t actual_granted = 0;
+
+                ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
+
+                /* Atomically release old reservation + reserve new quota */
+                ocs_db_swap_voice_reservation(imsi,
+                        (int64_t)granted_seconds, &actual_granted);
+
+                granted_seconds = (uint32_t)actual_granted;
             }
 
             /* Write usage record */

@@ -27,10 +27,11 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 
 ### 默认规则
 
-| rule_id | APN | Rating-Group | Service-Identifier | charging_type |
-|---------|-----|-------------|-------------------|---------------|
-| `internet_rg1001_si1` | internet | 1001 | 1 | data_volume |
-| `ims_rg2001_si2` | ims | 2001 | 2 | free |
+| rule_id | APN | Rating-Group | Service-Identifier | charging_type | unit |
+|---------|-----|-------------|-------------------|---------------|------|
+| `internet_rg1001_si1` | internet | 1001 | 1 | data_volume | octets |
+| `ims_rg2001_si2` | ims | 2001 | 2 | free | octets |
+| `voice_rg3001_si1` | ims | 3001 | 1 | voice_time | seconds |
 
 ### 注意
 
@@ -60,6 +61,7 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 | # | 检查项 | 说明 |
 |---|--------|------|
 | 1 | balance invariant | `data_total = data_used + data_reserved + data_available` |
+| 1b | voice invariant | `voice_total = voice_used + voice_reserved + voice_available`（仅 voice_total>0 时检查） |
 | 2 | subscriber/balance | 每个 subscriber 有对应 balance 文档 |
 | 3 | active reservation → active session | active reservation 必须有对应 active session |
 | 4 | closed session → no active reservation | closed session 不应有 active reservation |
@@ -124,12 +126,13 @@ OCS_IMSI=417010000000003 OCS_RESET_BALANCE=1 mongosh open5gs misc/tools/ocs-seed
 | `OCS_IMSI` | `417010000000003` | 目标 IMSI |
 | `OCS_PLAN_ID` | `plan_default_10gb` | 套餐 ID |
 | `OCS_DATA_TOTAL` | `10737418240` | 总额度（bytes，默认 10GB） |
+| `OCS_VOICE_TOTAL` | `3600` | 语音总额度（秒，默认 3600） |
 | `OCS_RESET_BALANCE` | (无) | 设为 `1` 重置余额到初始状态 |
 
 ### 初始数据
 
-- 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB
-- 规则：internet=data_volume（收费），ims=free（免费）
+- 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB；语音 3600 秒，每 grant 60 秒
+- 规则：internet=data_volume（收费），ims=free（免费），voice=voice_time（语音计费）
 - 索引：7 个 collection 全部创建唯一索引
 
 ---
@@ -342,8 +345,9 @@ mongosh open5gs misc/tools/ocs-manage-tariff.js
 | `OCS_APN` | (无) | APN 名称（upsert_rule 必填） |
 | `OCS_RATING_GROUP` | 0 | Rating Group |
 | `OCS_SERVICE_IDENTIFIER` | 0 | Service Identifier |
-| `OCS_CHARGING_TYPE` | (无) | 计费类型：data_volume / free（upsert_rule 必填） |
-| `OCS_QUOTA_PER_GRANT` | 10485760 | 每次授权字节数 |
+| `OCS_CHARGING_TYPE` | (无) | 计费类型：data_volume / free / voice_time（upsert_rule 必填） |
+| `OCS_UNIT` | `octets` | 单位：octets（数据）/ seconds（语音） |
+| `OCS_QUOTA_PER_GRANT` | 10485760 | 每次授权量（bytes 或秒） |
 | `OCS_VALIDITY_TIME` | 300 | 授权有效期（秒） |
 | `OCS_VOLUME_THRESHOLD` | 8388608 | 触发 CCR-U 的流量阈值 |
 | `OCS_PRIORITY` | 100 | 规则优先级 |
@@ -360,6 +364,7 @@ mongosh open5gs misc/tools/ocs-manage-tariff.js
 | 2 | apn_exists | apn 是否非空 |
 | 3 | charging_type_valid | charging_type 是否为 data_volume / free |
 | 4 | data_volume_quota_fields | data_volume 规则是否有 quota_per_grant / validity_time / volume_threshold |
+| 4b | voice_time_quota_fields | voice_time 规则是否有 quota_per_grant / validity_time / unit=seconds |
 | 5 | free_rule_note | 提示 free 规则不创建 reservation |
 | 6 | no_duplicate_match | 是否存在重复匹配规则 |
 | 7 | default_internet_rule | internet APN 是否有 active data_volume 规则 |
@@ -483,7 +488,7 @@ OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/
 1. **不要在 active reservation 存在时随意 reset 或 adjust** — 可能导致账务不一致
 2. **真实执行前先 dry-run** — 所有工具默认 dry-run，确认无误再加 `OCS_CONFIRM_*=1`
 3. **真实执行后必须运行 `ocs-check-billing.js`** — 验证 invariant 未被破坏
-4. **不要手动改 `data_used`/`data_reserved`/`data_available`** — 除非理解 invariant：`data_total = data_used + data_reserved + data_available`
+4. **不要手动改 `data_used`/`data_reserved`/`data_available` 或 `voice_used`/`voice_reserved`/`voice_available`** — 除非理解 invariant：`total = used + reserved + available`
 5. **生产环境建议先备份 MongoDB** — `mongodump --db open5gs --out /backup/`
 6. **审计记录** — 所有真实调整都写入 `ocs_events`，可用于追溯
 
@@ -569,11 +574,15 @@ curl -s "http://127.0.0.17:9090/balance-info?page=0&page_size=20" | jq .
 
 | 字段 | 说明 |
 |------|------|
-| `data_total` | 总额度 |
-| `data_used` | 已使用 |
-| `data_reserved` | 已预留（active reservation） |
-| `data_available` | 可用额度 |
-| `invariant_ok` | `data_total == data_used + data_reserved + data_available` |
+| `data_total` | 总额度（bytes） |
+| `data_used` | 已使用（bytes） |
+| `data_reserved` | 已预留（bytes，active reservation） |
+| `data_available` | 可用额度（bytes） |
+| `voice_total` | 语音总额度（秒） |
+| `voice_used` | 语音已使用（秒） |
+| `voice_reserved` | 语音已预留（秒） |
+| `voice_available` | 语音可用额度（秒） |
+| `invariant_ok` | data + voice invariant 均通过 |
 
 ### Session 查询
 
@@ -669,7 +678,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 
 | 检查项 | 说明 |
 |--------|------|
-| `balance_invariant` | `data_total == data_used + data_reserved + data_available` |
+| `balance_invariant` | `data_total == data_used + data_reserved + data_available` + voice invariant |
 | `subscriber_balance` | subscriber/balance 对应关系 |
 | `active_reservation_session` | active reservation 必须有 active session |
 | `closed_session_no_active_reservation` | closed session 不应有 active reservation |
