@@ -205,13 +205,40 @@ bool ocs_ro_is_ro_ccr(struct msg *qry)
 }
 
 /*
+ * Add Final-Unit-Indication grouped AVP to MSCC for Ro.
+ * Reuses Gy dictionary objects (Final_Unit_Indication, Final_Unit_Action).
+ * Final-Unit-Indication (430):
+ *   Final-Unit-Action (449) = action (0=TERMINATE)
+ */
+static int ocs_ro_add_final_unit_indication(
+        struct avp *mscc, int32_t action)
+{
+    struct avp *fui_avp = NULL;
+    struct avp *action_avp = NULL;
+    union avp_value val;
+
+    CHECK_FCT(fd_msg_avp_new(Final_Unit_Indication, 0, &fui_avp));
+
+    CHECK_FCT(fd_msg_avp_new(Final_Unit_Action, 0, &action_avp));
+    val.i32 = action;
+    CHECK_FCT(fd_msg_avp_setvalue(action_avp, &val));
+    CHECK_FCT(fd_msg_avp_add(fui_avp, MSG_BRW_LAST_CHILD, action_avp));
+
+    CHECK_FCT(fd_msg_avp_add(mscc, MSG_BRW_LAST_CHILD, fui_avp));
+
+    return 0;
+}
+
+/*
  * Build and send Ro CCA for CCR-I.
  * Grants CC-Time = granted_seconds.
+ * When final_unit=true, includes Final-Unit-Indication TERMINATE.
  */
 static int ocs_ro_send_cca_initial(
         struct msg **msg, os0_t sid,
         char *imsi, uint32_t cc_request_number,
-        uint32_t granted_seconds, uint32_t validity_time)
+        uint32_t granted_seconds, uint32_t validity_time,
+        int final_unit, int final_unit_action)
 {
     struct msg *ans = NULL;
     struct avp *avp = NULL;
@@ -270,16 +297,25 @@ static int ocs_ro_send_cca_initial(
     CHECK_FCT(fd_msg_avp_setvalue(avpch1, &val));
     CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, avpch1));
 
+    /* Final-Unit-Indication inside MSCC (if applicable) */
+    if (final_unit) {
+        CHECK_FCT(ocs_ro_add_final_unit_indication(
+                avp, (int32_t)final_unit_action));
+    }
+
     CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
     /* Result-Code = DIAMETER_SUCCESS (2001) */
     CHECK_FCT(fd_msg_rescode_set(ans, (char *)"DIAMETER_SUCCESS", NULL, NULL, 1));
 
     ogs_info("[ocs] Ro CCA-I imsi=%s session=%s "
-             "granted_seconds=%u validity=%u result_code=2001",
+             "granted_seconds=%u validity=%u "
+             "final_unit=%s final_unit_action=%s result_code=2001",
             imsi ? imsi : "unknown",
             sid ? (char *)sid : "unknown",
-            granted_seconds, validity_time);
+            granted_seconds, validity_time,
+            final_unit ? "true" : "false",
+            final_unit ? "TERMINATE" : "-");
 
     CHECK_FCT(fd_msg_send(msg, NULL, NULL));
     return 0;
@@ -593,16 +629,19 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
         /*
-         * Ro CCR-I (Phase 27.3):
+         * Ro CCR-I (Phase 27.4):
          * 1. Parse Requested-Service-Unit / CC-Time
          * 2. Find subscriber and balance
          * 3. Check voice_available
-         * 4. Reserve voice quota
-         * 5. Return CCA-I with CC-Time = min(requested, voice_available)
+         * 4. Determine FUI if low balance
+         * 5. Reserve voice quota
+         * 6. Return CCA-I with CC-Time + optional FUI TERMINATE
          */
         uint32_t requested_seconds = 0;
         uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
         uint32_t validity_time = OCS_RO_DEFAULT_VALIDITY_TIME;
+        int final_unit = 0;
+        int final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
         ocs_db_subscriber_t subscriber;
         ocs_db_balance_t balance;
 
@@ -647,15 +686,25 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
             granted_seconds = (uint32_t)balance.voice_available;
         }
 
+        /* Determine FUI: if voice_available < quota_per_grant, partial grant */
+        if (balance.voice_available < (int64_t)OCS_RO_DEFAULT_GRANT_SECONDS) {
+            final_unit = 1;
+            final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
+            ogs_info("[ocs] Ro CCR-I imsi=%s low voice balance, "
+                     "enabling FUI TERMINATE: voice_available=%ld grant=%u",
+                    imsi, (long)balance.voice_available, granted_seconds);
+        }
+
         ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
                  "requested_seconds=%u granted_seconds=%u "
-                 "voice_available=%ld "
+                 "voice_available=%ld final_unit=%s "
                  "service_context_id=%s "
                  "calling=%s called=%s",
                 imsi[0] ? imsi : "unknown",
                 sid ? (char *)sid : "unknown",
                 requested_seconds, granted_seconds,
                 (long)balance.voice_available,
+                final_unit ? "true" : "false",
                 service_context_id[0] ? service_context_id : "-",
                 calling_party[0] ? calling_party : "-",
                 called_party[0] ? called_party : "-");
@@ -706,8 +755,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         "used", BCON_INT64(0),
                         "result_code", BCON_INT32(2001),
                         "validity_time", BCON_INT32((int32_t)validity_time),
-                        "final_unit", BCON_BOOL(false),
-                        "final_unit_action", BCON_INT32(0),
+                        "final_unit", BCON_BOOL(final_unit ? true : false),
+                        "final_unit_action", BCON_INT32(final_unit_action),
                         "created_at", BCON_UTF8(ts),
                         "updated_at", BCON_UTF8(ts));
                 ogs_thread_mutex_lock(&ctx->db_lock);
@@ -735,7 +784,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         return ocs_ro_send_cca_initial(
                 msg, sid, (char *)imsi, cc_request_number,
-                granted_seconds, validity_time);
+                granted_seconds, validity_time,
+                final_unit, final_unit_action);
 
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
@@ -806,16 +856,19 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
         /*
-         * Ro CCR-U (Phase 27.2):
+         * Ro CCR-U (Phase 27.4):
          * 1. Parse Used-Service-Unit / CC-Time
          * 2. Idempotency check: skip if same session+type+number
-         * 3. Update session used_seconds
-         * 4. Write usage record
-         * 5. Return CCA-U with CC-Time=60s + Validity-Time=60s
+         * 3. Debit voice_used + atomic swap reservation
+         * 4. Determine FUI if low balance
+         * 5. Write usage record
+         * 6. Return CCA-U with CC-Time + optional FUI TERMINATE
          */
         uint32_t used_seconds_update = 0;
         uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
         uint32_t validity_time = OCS_RO_DEFAULT_VALIDITY_TIME;
+        int final_unit = 0;
+        int final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
 
         /* Parse Used-Service-Unit / CC-Time from MSCC */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -849,11 +902,13 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
             /* Debit voice_used, then atomically swap reservation */
             if (used_seconds_update > 0 && imsi[0]) {
+                ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
+            }
+
+            /* Always swap reservation: releases old, reserves new quota */
+            if (imsi[0]) {
                 int64_t actual_granted = 0;
 
-                ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
-
-                /* Atomically release old reservation + reserve new quota */
                 ocs_db_swap_voice_reservation(imsi,
                         (int64_t)granted_seconds, &actual_granted);
 
@@ -867,6 +922,15 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     service_context_id,
                     cc_request_type, cc_request_number,
                     used_seconds_update, "voice_time");
+        }
+
+        /* Determine FUI: if granted < quota_per_grant, low balance */
+        if (granted_seconds < OCS_RO_DEFAULT_GRANT_SECONDS) {
+            final_unit = 1;
+            final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
+            ogs_info("[ocs] Ro CCR-U imsi=%s low voice balance, "
+                     "enabling FUI TERMINATE: granted_seconds=%u",
+                    imsi[0] ? imsi : "unknown", granted_seconds);
         }
 
         /* Build and send CCA-U */
@@ -921,6 +985,12 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 CHECK_FCT(fd_msg_avp_add(avp, MSG_BRW_LAST_CHILD, gsu));
             }
 
+            /* Final-Unit-Indication inside MSCC (if applicable) */
+            if (final_unit) {
+                CHECK_FCT(ocs_ro_add_final_unit_indication(
+                        avp, (int32_t)final_unit_action));
+            }
+
             CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
 
             /* Validity-Time */
@@ -935,11 +1005,14 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
             ogs_info("[ocs] Ro CCA-U imsi=%s session=%s "
                      "granted_seconds=%u validity=%u "
-                     "used_seconds=%u result_code=2001",
+                     "used_seconds=%u "
+                     "final_unit=%s final_unit_action=%s result_code=2001",
                     imsi[0] ? imsi : "unknown",
                     sid ? (char *)sid : "unknown",
                     granted_seconds, validity_time,
-                    used_seconds_update);
+                    used_seconds_update,
+                    final_unit ? "true" : "false",
+                    final_unit ? "TERMINATE" : "-");
 
             CHECK_FCT(fd_msg_send(msg, NULL, NULL));
         }
