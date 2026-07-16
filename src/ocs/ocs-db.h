@@ -396,6 +396,7 @@ int ocs_db_close_reservations_by_session(const char *session_id);
  * Returns OGS_OK on success, OGS_ERROR on failure.
  */
 int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
+        const char *interface_type,
         ocs_db_session_t *out, size_t max_out, size_t *total_count);
 
 /*
@@ -419,7 +420,7 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
  */
 int ocs_db_list_usage_records(const char *imsi, const char *apn,
         const char *session_id, const char *cc_request_type,
-        int charged_filter,
+        int charged_filter, const char *interface_type,
         ocs_db_usage_record_t *out, size_t max_out, size_t *total_count);
 
 /*
@@ -503,6 +504,16 @@ int ocs_db_swap_voice_reservation(const char *imsi,
 
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
+
+/*
+ * Ro-specific gauge queries for Prometheus metrics.
+ * ocs_db_count_active_ro_sessions: count sessions with interface_type="ro", state="active"
+ * ocs_db_count_active_ro_reservations: count reservations with interface_type="ro", state="active"
+ * ocs_db_get_voice_balance_summary: sum voice_available and voice_reserved across all subscribers
+ */
+int ocs_db_count_active_ro_sessions(int64_t *count);
+int ocs_db_count_active_ro_reservations(int64_t *count);
+int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_reserved);
 
 #ifdef __cplusplus
 }

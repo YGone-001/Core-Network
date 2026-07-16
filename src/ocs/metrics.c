@@ -107,6 +107,63 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_idempotent_replay_total",
         .description = "Total idempotent CCA replays",
     },
+    /* Ro-specific counters */
+    [OCS_METR_GLOB_CTR_RO_CCR_INITIAL] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_ccr_initial_total",
+        .description = "Total Ro CCR-Initial requests received",
+    },
+    [OCS_METR_GLOB_CTR_RO_CCR_UPDATE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_ccr_update_total",
+        .description = "Total Ro CCR-Update requests received",
+    },
+    [OCS_METR_GLOB_CTR_RO_CCR_TERMINATE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_ccr_terminate_total",
+        .description = "Total Ro CCR-Terminate requests received",
+    },
+    [OCS_METR_GLOB_CTR_RO_FUI_RETURNED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_fui_returned_total",
+        .description = "Total Ro Final-Unit-Indication returned",
+    },
+    [OCS_METR_GLOB_CTR_RO_CREDIT_LIMIT_REACHED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_credit_limit_reached_total",
+        .description = "Total Ro credit limit rejections",
+    },
+    [OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_GRANTED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_voice_seconds_granted_total",
+        .description = "Total voice seconds granted via Ro",
+    },
+    [OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_USED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_voice_seconds_used_total",
+        .description = "Total voice seconds used (debited) via Ro",
+    },
+    /* Ro-specific gauges */
+    [OCS_METR_GLOB_GAUGE_RO_SESSIONS_ACTIVE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_sessions_active",
+        .description = "Number of active Ro sessions",
+    },
+    [OCS_METR_GLOB_GAUGE_RO_RESERVATIONS_ACTIVE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_reservations_active",
+        .description = "Number of active Ro reservations",
+    },
+    [OCS_METR_GLOB_GAUGE_RO_VOICE_AVAILABLE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_voice_available",
+        .description = "Total voice seconds available across all subscribers",
+    },
+    [OCS_METR_GLOB_GAUGE_RO_VOICE_RESERVED] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_voice_reserved",
+        .description = "Total voice seconds reserved across all subscribers",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)
@@ -156,4 +213,23 @@ void ocs_metrics_update_gauges_from_db(void)
     if (ocs_db_count_active_subscribers(&count) == OGS_OK)
         ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_SUBSCRIBERS_ACTIVE,
                 (int)count);
+
+    /* Ro-specific gauges */
+    if (ocs_db_count_active_ro_sessions(&count) == OGS_OK)
+        ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_RO_SESSIONS_ACTIVE,
+                (int)count);
+
+    if (ocs_db_count_active_ro_reservations(&count) == OGS_OK)
+        ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_RO_RESERVATIONS_ACTIVE,
+                (int)count);
+
+    {
+        int64_t voice_avail = 0, voice_res = 0;
+        if (ocs_db_get_voice_balance_summary(&voice_avail, &voice_res) == OGS_OK) {
+            ocs_metrics_inst_global_set(
+                    OCS_METR_GLOB_GAUGE_RO_VOICE_AVAILABLE, (int)voice_avail);
+            ocs_metrics_inst_global_set(
+                    OCS_METR_GLOB_GAUGE_RO_VOICE_RESERVED, (int)voice_res);
+        }
+    }
 }

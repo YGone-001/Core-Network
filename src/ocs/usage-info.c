@@ -85,6 +85,16 @@ static void add_usage_json(cJSON *arr, const ocs_db_usage_record_t *u)
     cJSON_AddNumberToObject(obj, "service_identifier", (double)u->service_identifier);
     cJSON_AddStringToObject(obj, "tariff_rule_id", u->tariff_rule_id);
 
+    /* Ro fields */
+    if (u->interface_type[0])
+        cJSON_AddStringToObject(obj, "interface_type", u->interface_type);
+    if (u->service_context_id[0])
+        cJSON_AddStringToObject(obj, "service_context_id", u->service_context_id);
+    if (u->granted_seconds > 0)
+        cJSON_AddNumberToObject(obj, "granted_seconds", (double)u->granted_seconds);
+    if (u->used_seconds > 0)
+        cJSON_AddNumberToObject(obj, "used_seconds", (double)u->used_seconds);
+
     if (u->created_at[0])
         cJSON_AddStringToObject(obj, "created_at", u->created_at);
     else
@@ -108,6 +118,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
     const char *sid = NULL;
     const char *ccrt = NULL;
     const char *charged_str = NULL;
+    const char *interface_type = NULL;
 
     if (connection) {
         imsi = get_query_param(connection, "imsi");
@@ -115,12 +126,14 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
         sid = get_query_param(connection, "session_id");
         ccrt = get_query_param(connection, "cc_request_type");
         charged_str = get_query_param(connection, "charged");
+        interface_type = get_query_param(connection, "interface_type");
     }
     if (imsi && !*imsi) imsi = NULL;
     if (apn && !*apn) apn = NULL;
     if (sid && !*sid) sid = NULL;
     if (ccrt && !*ccrt) ccrt = NULL;
     if (charged_str && !*charged_str) charged_str = NULL;
+    if (interface_type && !*interface_type) interface_type = NULL;
 
     int charged_filter = -1; /* -1 = not set */
     if (charged_str) {
@@ -130,7 +143,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
             charged_filter = 0;
     }
 
-    const bool single_imsi = (imsi != NULL && !apn && !sid && !ccrt && charged_filter < 0);
+    const bool single_imsi = (imsi != NULL && !apn && !sid && !ccrt && charged_filter < 0 && !interface_type);
     const bool use_pager = !single_imsi;
 
     size_t start_index = 0;
@@ -152,7 +165,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
 
     size_t total_count = 0;
     int rv = ocs_db_list_usage_records(
-            single_imsi ? imsi : NULL, apn, sid, ccrt, charged_filter,
+            single_imsi ? imsi : NULL, apn, sid, ccrt, charged_filter, interface_type,
             records, fetch_limit, &total_count);
     if (rv != OGS_OK) {
         ogs_free(records);

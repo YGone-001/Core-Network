@@ -2775,6 +2775,7 @@ static bool bson_get_bool(const bson_t *doc, const char *field)
 }
 
 int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
+        const char *interface_type,
         ocs_db_session_t *out, size_t max_out, size_t *total_count)
 {
     ocs_context_t *ctx = ocs_self();
@@ -2802,6 +2803,10 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
     }
     if (apn && *apn) {
         BSON_APPEND_UTF8(query, "apn", apn);
+        has_filter = true;
+    }
+    if (interface_type && *interface_type) {
+        BSON_APPEND_UTF8(query, "interface_type", interface_type);
         has_filter = true;
     }
     (void)has_filter;
@@ -2838,6 +2843,15 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
         bson_copy_string(doc, "started_at", s->started_at, sizeof(s->started_at));
         bson_copy_string(doc, "last_update_at", s->last_update_at, sizeof(s->last_update_at));
         bson_copy_string(doc, "closed_at", s->closed_at, sizeof(s->closed_at));
+
+        /* Ro fields */
+        bson_copy_string(doc, "interface_type", s->interface_type, sizeof(s->interface_type));
+        bson_copy_string(doc, "calling_party", s->calling_party, sizeof(s->calling_party));
+        bson_copy_string(doc, "called_party", s->called_party, sizeof(s->called_party));
+        bson_copy_string(doc, "service_context_id", s->service_context_id, sizeof(s->service_context_id));
+        s->granted_seconds = bson_get_int64(doc, "granted_seconds");
+        s->used_seconds = bson_get_int64(doc, "used_seconds");
+        bson_copy_string(doc, "charging_type", s->charging_type, sizeof(s->charging_type));
 
         count++;
     }
@@ -2935,7 +2949,7 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
 
 int ocs_db_list_usage_records(const char *imsi, const char *apn,
         const char *session_id, const char *cc_request_type,
-        int charged_filter,
+        int charged_filter, const char *interface_type,
         ocs_db_usage_record_t *out, size_t max_out, size_t *total_count)
 {
     ocs_context_t *ctx = ocs_self();
@@ -2962,6 +2976,8 @@ int ocs_db_list_usage_records(const char *imsi, const char *apn,
         BSON_APPEND_UTF8(query, "cc_request_type", cc_request_type);
     if (charged_filter >= 0)
         BSON_APPEND_BOOL(query, "charged", charged_filter ? true : false);
+    if (interface_type && *interface_type)
+        BSON_APPEND_UTF8(query, "interface_type", interface_type);
 
     ogs_thread_mutex_lock(&ctx->db_lock);
 
@@ -3012,6 +3028,12 @@ int ocs_db_list_usage_records(const char *imsi, const char *apn,
         bson_copy_string(doc, "tariff_rule_id", u->tariff_rule_id, sizeof(u->tariff_rule_id));
 
         bson_copy_string(doc, "created_at", u->created_at, sizeof(u->created_at));
+
+        /* Ro fields */
+        bson_copy_string(doc, "interface_type", u->interface_type, sizeof(u->interface_type));
+        bson_copy_string(doc, "service_context_id", u->service_context_id, sizeof(u->service_context_id));
+        u->granted_seconds = bson_get_int64(doc, "granted_seconds");
+        u->used_seconds = bson_get_int64(doc, "used_seconds");
 
         count++;
     }
@@ -3221,4 +3243,78 @@ int ocs_db_count_active_subscribers(int64_t *count)
 
     bson_destroy(query);
     return ret;
+}
+
+int ocs_db_count_active_ro_sessions(int64_t *count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    int ret;
+
+    if (!db_state.initialized || !count) return OGS_ERROR;
+
+    query = BCON_NEW(
+            "interface_type", BCON_UTF8("ro"),
+            "state", BCON_UTF8("active"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    ret = db_count_documents(db_state.collection.session, query, count);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    return ret;
+}
+
+int ocs_db_count_active_ro_reservations(int64_t *count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    int ret;
+
+    if (!db_state.initialized || !count) return OGS_ERROR;
+
+    query = BCON_NEW(
+            "interface_type", BCON_UTF8("ro"),
+            "state", BCON_UTF8("active"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    ret = db_count_documents(db_state.collection.reservation, query, count);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    return ret;
+}
+
+int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_reserved)
+{
+    ocs_context_t *ctx = ocs_self();
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_t *query;
+    int64_t total_avail = 0, total_res = 0;
+
+    if (!db_state.initialized || !voice_available || !voice_reserved)
+        return OGS_ERROR;
+
+    query = bson_new();
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        total_avail += bson_get_int64(doc, "voice_available");
+        total_res += bson_get_int64(doc, "voice_reserved");
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    *voice_available = total_avail;
+    *voice_reserved = total_res;
+    return OGS_OK;
 }

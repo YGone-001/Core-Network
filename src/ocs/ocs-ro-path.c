@@ -676,6 +676,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
             ogs_warn("[ocs] Ro CCR-I no voice balance: imsi=%s "
                      "voice_available=%ld",
                     imsi, (long)balance.voice_available);
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CCR_INITIAL);
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CREDIT_LIMIT_REACHED);
             return ocs_ro_send_error_cca(msg,
                     "DIAMETER_CREDIT_LIMIT_REACHED",
                     cc_request_type, cc_request_number);
@@ -782,6 +784,13 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
 
+        /* Ro metrics */
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CCR_INITIAL);
+        ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_GRANTED,
+                (int)granted_seconds);
+        if (final_unit)
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_FUI_RETURNED);
+
         return ocs_ro_send_cca_initial(
                 msg, sid, (char *)imsi, cc_request_number,
                 granted_seconds, validity_time,
@@ -849,6 +858,12 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 sid ? (char *)sid : "", used_seconds);
 
         ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+
+        /* Ro metrics */
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CCR_TERMINATE);
+        if (used_seconds > 0)
+            ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_USED,
+                    (int)used_seconds);
 
         return ocs_ro_send_cca_terminate(
                 msg, sid, (char *)imsi, cc_request_number);
@@ -1013,6 +1028,16 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     used_seconds_update,
                     final_unit ? "true" : "false",
                     final_unit ? "TERMINATE" : "-");
+
+            /* Ro metrics */
+            ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CCR_UPDATE);
+            ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_GRANTED,
+                    (int)granted_seconds);
+            if (used_seconds_update > 0)
+                ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_USED,
+                        (int)used_seconds_update);
+            if (final_unit)
+                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_FUI_RETURNED);
 
             CHECK_FCT(fd_msg_send(msg, NULL, NULL));
         }

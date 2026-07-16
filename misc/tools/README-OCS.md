@@ -524,6 +524,17 @@ curl -s http://127.0.0.17:9090/metrics | head -50
 | `ocs_ccr_terminate_total` | counter | CCR-Terminate 请求总数 |
 | `ocs_fui_returned_total` | counter | FUI 返回总数 |
 | `ocs_idempotent_replay_total` | counter | 幂等重放总数 |
+| `ocs_ro_ccr_initial_total` | counter | Ro CCR-Initial 请求总数 |
+| `ocs_ro_ccr_update_total` | counter | Ro CCR-Update 请求总数 |
+| `ocs_ro_ccr_terminate_total` | counter | Ro CCR-Terminate 请求总数 |
+| `ocs_ro_fui_returned_total` | counter | Ro FUI TERMINATE 返回总数 |
+| `ocs_ro_credit_limit_reached_total` | counter | Ro 0 秒余额拒绝总数 |
+| `ocs_ro_voice_seconds_granted_total` | counter | Ro 授权语音秒数累计 |
+| `ocs_ro_voice_seconds_used_total` | counter | Ro 使用语音秒数累计 |
+| `ocs_ro_sessions_active` | gauge | 活跃 Ro session 数 |
+| `ocs_ro_reservations_active` | gauge | 活跃 Ro reservation 数 |
+| `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
+| `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
 
 可用于 Prometheus/Grafana 接入。
 
@@ -600,9 +611,14 @@ curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&state=active" 
 
 # 按 APN 过滤
 curl -s "http://127.0.0.17:9090/session-info?apn=internet&page=0&page_size=20" | jq .
+
+# 按 interface_type 过滤（Ro IMS 语音 session）
+curl -s "http://127.0.0.17:9090/session-info?interface_type=ro" | jq .
 ```
 
-可过滤字段：`imsi`、`state`、`apn`、`page`、`page_size`
+可过滤字段：`imsi`、`state`、`apn`、`interface_type`、`page`、`page_size`
+
+Ro session 输出额外字段：`interface_type`、`calling_party`、`called_party`、`service_context_id`、`granted_seconds`、`used_seconds`、`charging_type`
 
 ### Reservation 查询
 
@@ -640,9 +656,17 @@ curl -s "http://127.0.0.17:9090/usage-info?cc_request_type=UPDATE&page=0&page_si
 
 # 按 charged 过滤
 curl -s "http://127.0.0.17:9090/usage-info?charged=true&page=0&page_size=20" | jq .
+
+# 按 interface_type 过滤（Ro IMS 语音 usage）
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq .
+
+# Ro CCR-U usage 过滤
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&cc_request_type=UPDATE" | jq .
 ```
 
-可过滤字段：`imsi`、`apn`、`session_id`、`cc_request_type`、`charged`、`page`、`page_size`
+可过滤字段：`imsi`、`apn`、`session_id`、`cc_request_type`、`charged`、`interface_type`、`page`、`page_size`
+
+Ro usage 输出额外字段：`interface_type`、`service_context_id`、`granted_seconds`、`used_seconds`
 
 ### Event 查询
 

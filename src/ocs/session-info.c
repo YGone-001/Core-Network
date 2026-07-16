@@ -76,6 +76,22 @@ static void add_session_json(cJSON *arr, const ocs_db_session_t *s)
     cJSON_AddNumberToObject(obj, "service_identifier", (double)s->service_identifier);
     cJSON_AddStringToObject(obj, "tariff_rule_id", s->tariff_rule_id);
 
+    /* Ro fields */
+    if (s->interface_type[0])
+        cJSON_AddStringToObject(obj, "interface_type", s->interface_type);
+    if (s->calling_party[0])
+        cJSON_AddStringToObject(obj, "calling_party", s->calling_party);
+    if (s->called_party[0])
+        cJSON_AddStringToObject(obj, "called_party", s->called_party);
+    if (s->service_context_id[0])
+        cJSON_AddStringToObject(obj, "service_context_id", s->service_context_id);
+    if (s->granted_seconds > 0)
+        cJSON_AddNumberToObject(obj, "granted_seconds", (double)s->granted_seconds);
+    if (s->used_seconds > 0)
+        cJSON_AddNumberToObject(obj, "used_seconds", (double)s->used_seconds);
+    if (s->charging_type[0])
+        cJSON_AddStringToObject(obj, "charging_type", s->charging_type);
+
     /* Date fields: output string if non-empty, else null */
     if (s->started_at[0])
         cJSON_AddStringToObject(obj, "started_at", s->started_at);
@@ -109,21 +125,24 @@ size_t ocs_dump_session_info(struct MHD_Connection *connection,
     const char *imsi = NULL;
     const char *state = NULL;
     const char *apn = NULL;
+    const char *interface_type = NULL;
 
     if (connection) {
         imsi = get_query_param(connection, "imsi");
         state = get_query_param(connection, "state");
         apn = get_query_param(connection, "apn");
+        interface_type = get_query_param(connection, "interface_type");
     }
     if (imsi && !*imsi) imsi = NULL;
     if (state && !*state) state = NULL;
     if (apn && !*apn) apn = NULL;
+    if (interface_type && !*interface_type) interface_type = NULL;
 
     /*
      * When a single-field IMSI filter is given (and no other filters),
      * we bypass pagination for backward compat. Otherwise use pager.
      */
-    const bool single_imsi = (imsi != NULL && !state && !apn);
+    const bool single_imsi = (imsi != NULL && !state && !apn && !interface_type);
     const bool use_pager = !single_imsi;
 
     size_t start_index = 0;
@@ -146,7 +165,7 @@ size_t ocs_dump_session_info(struct MHD_Connection *connection,
 
     size_t total_count = 0;
     int rv = ocs_db_list_sessions(
-            single_imsi ? imsi : NULL, state, apn,
+            single_imsi ? imsi : NULL, state, apn, interface_type,
             sessions, fetch_limit > SESSION_INFO_MAX_BUF ? SESSION_INFO_MAX_BUF : fetch_limit,
             &total_count);
     if (rv != OGS_OK) {
