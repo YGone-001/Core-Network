@@ -2,6 +2,17 @@
 
 OCS（Online Charging System）运维工具集，用于账务检查、用户初始化、周期重置和余额调整。
 
+## 相关文档
+
+| 文档 | 路径 | 说明 |
+|------|------|------|
+| 部署手册 | `docs/ocs/OCS-GY-RO-DEPLOYMENT.md` | OCS 架构、配置、Diameter peer、build/install |
+| 测试手册 | `docs/ocs/OCS-GY-RO-TESTING.md` | Gy/Ro 完整测试流程、余额恢复、抓包 |
+| 排障手册 | `docs/ocs/OCS-GY-RO-TROUBLESHOOTING.md` | 19 个常见故障场景与修复方法 |
+| DB 字段说明 | `docs/ocs/OCS-DB-DESCRIBER.md` | 7 个 MongoDB Collection 完整字段定义 |
+| Ro 设计评估 | `docs/ocs/OCS-RO-DESIGN-EVALUATION.md` | Ro 接口设计评估报告（阶段 27.0） |
+| Ro 测试指南 | `docs/ocs/OCS-RO-MOCK-TEST.md` | Ro 测试方法与验证流程 |
+
 ## 工具总览
 
 | 脚本 | 用途 | 风险等级 |

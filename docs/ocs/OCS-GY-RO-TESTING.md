@@ -1,0 +1,424 @@
+# OCS Gy/Ro 测试手册
+
+Open5GS OCS Gy 数据计费与 Ro IMS 语音计费测试流程。
+
+---
+
+## 环境信息
+
+```text
+OCS Diameter: 10.10.0.139:3892
+OCS Metrics:  127.0.0.17:9090
+OCS 日志:     /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+MongoDB:      open5gs
+测试 IMSI:    417010000000003
+默认套餐:     plan_default_10gb
+```
+
+---
+
+## 1. OCS 基础启动检查
+
+```bash
+# 检查进程
+ps aux | grep ocsd | grep -v grep
+
+# 检查端口监听
+ss -lntup | grep -E "3892|9090"
+
+# 健康检查
+curl -s http://127.0.0.17:9090/ocs-info | jq .
+```
+
+预期：`status=ok`, `mongodb=connected`
+
+---
+
+## 2. Diameter Peer 检查
+
+```bash
+# 检查日志中的 CONNECTED 信息
+grep "CONNECTED TO" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：
+
+```text
+CONNECTED TO 'smf.epc.mnc001.mcc417.3gppnetwork.org'
+CONNECTED TO 'scscf.ims.mnc001.mcc417.3gppnetwork.org'
+```
+
+如有 `UNKNOWN_PEER` 或 `NO_COMMON_APPLICATION`，检查 freeDiameter 配置。
+
+---
+
+## 3. 余额初始化
+
+```bash
+# 使用 seed 工具初始化
+mongosh open5gs misc/tools/ocs-seed-subscriber.js
+
+# 或手动恢复余额
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    data_total:NumberLong("10737418240"),
+    data_used:NumberLong("0"),
+    data_reserved:NumberLong("0"),
+    data_available:NumberLong("10737418240"),
+    voice_total:NumberLong("3600"),
+    voice_used:NumberLong("0"),
+    voice_reserved:NumberLong("0"),
+    voice_available:NumberLong("3600"),
+    updated_at:new Date()
+  }}
+)'
+
+# 清理旧 session/reservation
+mongosh open5gs --eval '
+db.ocs_sessions.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
+db.ocs_reservations.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
+'
+
+# 验证
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq .
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
+```
+
+预期：`data_available=10737418240`, `voice_available=3600`, `invariant_ok=true`, `billing ok=true`
+
+---
+
+## 4. Gy 数据计费测试
+
+### 4.1 正常 internet APN 扣费测试
+
+```bash
+# 触发 UE attach（internet APN），等待 PGW-C 发送 CCR-I
+# 观察日志
+tail -f /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | grep -E "CCR-I|CCA-I|CCR-U|CCA-U|CCR-T|CCA-T|reserve|settle"
+
+# 查看 Ro metrics
+curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ccr_'
+```
+
+预期日志：
+
+```text
+CCR-I imsi=417010000000003 apn=internet plan_id=plan_default_10gb charging_type=data_volume data_available=... quota_per_grant=10485760 granted=10485760
+CCA-I imsi=417010000000003 apn=internet granted=10485760 validity=300 final_unit=false
+```
+
+验证 MongoDB：
+
+```bash
+# 查看余额变化
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+
+# 查看 session
+curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&state=active" | jq .
+
+# 查看 reservation
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=active" | jq .
+```
+
+预期：`data_reserved=10485760`, `data_available` 减少
+
+### 4.2 Gy ims APN free 测试
+
+ims APN 使用 `free` charging_type，不创建 reservation。
+
+```bash
+# 查看 ims APN session
+curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&apn=ims" | jq .
+```
+
+预期：`charged=false`, `charging_type=free`
+
+### 4.3 Gy 低余额 FUI 测试
+
+```bash
+# 设置余额为 5MB（低于单次授权 10MB）
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{data_available:NumberLong("5242880"), data_total:NumberLong("5242880"), data_used:NumberLong("0"), data_reserved:NumberLong("0"), updated_at:new Date()}}
+)'
+
+# 触发 UE attach，观察 CCA-I
+grep -i "final_unit\|FUI\|TERMINATE" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：`final_unit=true`, `final_unit_action=TERMINATE`, `granted=5242880`
+
+---
+
+## 5. Ro IMS 语音计费测试
+
+### 5.1 正常 IMS 通话测试
+
+```bash
+# 确认 IMS 注册在线
+# 发起 IMS 通话，保持 75~90 秒，挂断
+
+# 观察 Ro 日志
+grep -i "Ro CCR\|Ro CCA\|voice" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -20
+```
+
+预期日志：
+
+```text
+Ro CCR-I imsi=417010000000003 ... calling=sip:963932000003@... called=sip:963932000002@... rating_group=100
+Ro CCA-I imsi=417010000000003 ... granted_seconds=60 validity=60 final_unit=false
+Ro CCR-U imsi=417010000000003 ... used_seconds=55
+Ro CCA-U imsi=417010000000003 ... granted_seconds=60
+Ro CCR-T imsi=417010000000003 ... used_seconds=13 state=closed
+Ro CCA-T imsi=417010000000003 ... state=closed result_code=2001
+```
+
+### 5.2 验证 voice balance 扣减
+
+```bash
+# 查看余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {voice_used, voice_reserved, voice_available, invariant_ok}'
+```
+
+预期：`voice_used` 增加, `voice_reserved=0`, `voice_available=3600-voice_used`, `invariant_ok=true`
+
+### 5.3 验证 Ro session/usage
+
+```bash
+# Ro session
+curl -s "http://127.0.0.17:9090/session-info?interface_type=ro" | jq '.session_info[-1]'
+
+# Ro usage records
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq '.usage_records[] | {cc_request_type, used_seconds, created_at}'
+
+# Ro UPDATE usage
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&cc_request_type=UPDATE" | jq '.total_count'
+```
+
+预期：session 包含 `calling_party`, `called_party`, `granted_seconds`, `used_seconds`
+
+### 5.4 Ro 低余额 FUI 测试
+
+```bash
+# 设置 voice_available=30
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    voice_total:NumberLong("3600"),
+    voice_used:NumberLong("3570"),
+    voice_reserved:NumberLong("0"),
+    voice_available:NumberLong("30"),
+    updated_at:new Date()
+  }}
+)'
+
+# 发起 IMS 通话
+
+# 检查日志
+grep -i "FUI\|final_unit\|TERMINATE\|grant_seconds=30" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：
+
+```text
+Ro CCR-I ... low voice balance, enabling FUI TERMINATE: voice_available=30 grant=30
+Ro CCA-I ... granted_seconds=30 final_unit=true final_unit_action=TERMINATE
+```
+
+### 5.5 Ro 0 秒余额拒绝测试
+
+```bash
+# 设置 voice_available=0
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    voice_total:NumberLong("3600"),
+    voice_used:NumberLong("3600"),
+    voice_reserved:NumberLong("0"),
+    voice_available:NumberLong("0"),
+    updated_at:new Date()
+  }}
+)'
+
+# 尝试发起 IMS 通话
+
+# 检查日志
+grep -i "CREDIT_LIMIT\|no voice balance\|reject" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：
+
+```text
+Ro CCR-I no voice balance: imsi=417010000000003 voice_available=0
+```
+
+通话被拒绝，S-CSCF 返回 402 Payment Required。
+
+---
+
+## 6. Metrics 验证
+
+```bash
+# 全部 Ro metrics
+curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ro_'
+
+# 全部 Gy metrics
+curl -s http://127.0.0.17:9090/metrics | grep '^ocs_' | grep -v '^ocs_ro_'
+```
+
+Ro metrics 列表：
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `ocs_ro_ccr_initial_total` | counter | Ro CCR-I 总数 |
+| `ocs_ro_ccr_update_total` | counter | Ro CCR-U 总数 |
+| `ocs_ro_ccr_terminate_total` | counter | Ro CCR-T 总数 |
+| `ocs_ro_fui_returned_total` | counter | Ro FUI TERMINATE 返回总数 |
+| `ocs_ro_credit_limit_reached_total` | counter | Ro 0 余额拒绝总数 |
+| `ocs_ro_voice_seconds_granted_total` | counter | 授权语音秒数累计 |
+| `ocs_ro_voice_seconds_used_total` | counter | 使用语音秒数累计 |
+| `ocs_ro_sessions_active` | gauge | 活跃 Ro session 数 |
+| `ocs_ro_reservations_active` | gauge | 活跃 Ro reservation 数 |
+| `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
+| `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
+
+---
+
+## 7. Endpoint 验证
+
+### 健康检查
+
+```bash
+curl -s http://127.0.0.17:9090/ocs-info | jq .
+```
+
+### Billing Check
+
+```bash
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
+```
+
+检查项：balance_invariant, subscriber_balance, active_reservation_session, reservation_sum, usage_idempotency, reservation_idempotency, ims_apn_free
+
+### Tariff Check
+
+```bash
+curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq .
+```
+
+检查项：plan_exists, rule_id_unique, charging_type_valid, default_internet_rule, default_ims_rule
+
+### Balance Info
+
+```bash
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq .
+```
+
+### Session Info
+
+```bash
+# 所有 session
+curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003" | jq .
+
+# 仅 Ro session
+curl -s "http://127.0.0.17:9090/session-info?interface_type=ro" | jq .
+
+# 仅 active session
+curl -s "http://127.0.0.17:9090/session-info?state=active" | jq .
+```
+
+### Usage Info
+
+```bash
+# 所有 usage
+curl -s "http://127.0.0.17:9090/usage-info?imsi=417010000000003" | jq .
+
+# 仅 Ro usage
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq .
+
+# Ro UPDATE usage
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&cc_request_type=UPDATE" | jq .
+
+# 已扣费 usage
+curl -s "http://127.0.0.17:9090/usage-info?charged=true" | jq .
+```
+
+---
+
+## 8. MongoDB 常用查询
+
+```bash
+# 查看余额
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+
+# 查看 active session
+mongosh open5gs --eval 'db.ocs_sessions.find({imsi:"417010000000003", state:"active"}).pretty()'
+
+# 查看 Ro session
+mongosh open5gs --eval 'db.ocs_sessions.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
+
+# 查看 Ro usage
+mongosh open5gs --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({created_at:-1}).limit(10).pretty()'
+
+# 查看 active reservation
+mongosh open5gs --eval 'db.ocs_reservations.find({imsi:"417010000000003", state:"active"}).pretty()'
+
+# 查看 tariff plan
+mongosh open5gs --eval 'db.ocs_tariff_plans.find({plan_id:"plan_default_10gb"}).pretty()'
+
+# 查看审计事件
+mongosh open5gs --eval 'db.ocs_events.find({imsi:"417010000000003"}).sort({created_at:-1}).limit(10).pretty()'
+```
+
+---
+
+## 9. 余额恢复命令
+
+测试后恢复余额到初始状态：
+
+```bash
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    data_total:NumberLong("10737418240"),
+    data_used:NumberLong("0"),
+    data_reserved:NumberLong("0"),
+    data_available:NumberLong("10737418240"),
+    voice_total:NumberLong("3600"),
+    voice_used:NumberLong("0"),
+    voice_reserved:NumberLong("0"),
+    voice_available:NumberLong("3600"),
+    updated_at:new Date()
+  }}
+)'
+
+# 清理 stale session/reservation
+mongosh open5gs --eval '
+db.ocs_sessions.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
+db.ocs_reservations.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
+'
+
+# 验证
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+---
+
+## 10. 抓包命令
+
+```bash
+# 抓 Diameter 流量
+sudo tcpdump -i any -nn -s0 -w gy_ro_ocs.pcap 'port 3892 or port 3890 or port 3870'
+
+# 只抓 OCS 端口
+sudo tcpdump -i any -nn -s0 -w ocs.pcap 'port 3892'
+```
+
+用 Wireshark 过滤 `diameter` 查看 CCR/CCA 消息。

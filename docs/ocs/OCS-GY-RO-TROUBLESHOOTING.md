@@ -1,0 +1,539 @@
+# OCS Gy/Ro 排障手册
+
+Open5GS OCS 常见故障排查指南。
+
+---
+
+## 1. OCS 无法启动
+
+**现象**：`./ocsd` 启动后立即退出或崩溃
+
+**常见原因**：
+- 配置文件路径错误
+- MongoDB 未启动
+- freeDiameter 配置语法错误
+- 端口被占用
+
+**检查命令**：
+
+```bash
+# 查看日志
+tail -50 /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+
+# 检查 MongoDB
+mongosh open5gs --eval 'db.runCommand({ping:1})'
+
+# 检查端口占用
+ss -lntup | grep 3892
+
+# 检查配置文件
+cat /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+cat /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
+```
+
+**修复方向**：
+- 确保 MongoDB 运行
+- 确保 ocs.yaml 路径正确
+- 确保 ocs.conf 语法正确
+- 杀掉占用端口的进程
+
+---
+
+## 2. OCS 没有监听 3892
+
+**现象**：`ss -lntup | grep 3892` 无输出
+
+**常见原因**：
+- OCS 未启动
+- freeDiameter 配置中 Port 不是 3892
+- ListenOn 地址错误
+
+**检查命令**：
+
+```bash
+ps aux | grep ocsd
+ss -lntup | grep ocsd
+grep "Port\|ListenOn" /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
+```
+
+**修复方向**：
+- 确认 OCS 进程存活
+- 确认 `ocs.conf` 中 `Port = 3892`
+- 确认 `ListenOn = "10.10.0.139"`
+
+---
+
+## 3. OCS Metrics 9090 不通
+
+**现象**：`curl http://127.0.0.17:9090/ocs-info` 超时或拒绝连接
+
+**常见原因**：
+- OCS 未启动
+- metrics 地址/端口配置错误
+- 防火墙
+
+**检查命令**：
+
+```bash
+ps aux | grep ocsd
+ss -lntup | grep 9090
+grep -A5 "metrics:" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+```
+
+**修复方向**：
+- 确认 OCS 进程存活
+- 确认 `ocs.yaml` 中 metrics 配置正确
+- metrics 默认只监听 `127.0.0.17`，不能从外部访问
+
+---
+
+## 4. SMF Gy Peer 未连接
+
+**现象**：OCS 日志中没有 `CONNECTED TO 'smf...'`
+
+**常见原因**：
+- SMF freeDiameter 配置中没有 OCS peer
+- SMF 和 OCS 的 Identity/Realm 不匹配
+- 网络不通
+- 端口不匹配
+
+**检查命令**：
+
+```bash
+# OCS 侧
+grep "CONNECTED\|peer\|smf" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# SMF 侧
+grep "CONNECTED\|ocs\|peer" /usr/local/src/open5gs/install/var/log/open5gs/smf.log | tail -10
+
+# 检查 SMF 配置
+grep "ocs\|ConnectPeer" /usr/local/src/open5gs/install/etc/freeDiameter/smf.conf
+
+# 测试网络连通
+nc -zv 10.10.0.139 3892
+```
+
+**修复方向**：
+- 在 `smf.conf` 中添加 `ConnectPeer = "ocs.epc.mnc001.mcc417.3gppnetwork.org" { ConnectTo = "10.10.0.139"; No_TLS; Port = 3892; };`
+- 确保 Identity 和 Realm 完全匹配
+- 重启 SMF
+
+---
+
+## 5. S-CSCF Ro Peer 未连接
+
+**现象**：OCS 日志中没有 `CONNECTED TO 'scscf...'`
+
+**常见原因**：
+- Kamailio scscf.xml 中没有 OCS peer
+- Identity/Realm 不匹配
+- 端口不匹配
+- Kamailio ims_charging 模块未加载
+
+**检查命令**：
+
+```bash
+# OCS 侧
+grep "CONNECTED\|scscf\|peer" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# Kamailio 侧
+grep -i "ocs\|diameter\|ro" /var/log/kamailio/kamailio.log | tail -10
+
+# 检查 Kamailio 配置
+grep -E "ocs|3892|WITH_RO" /etc/kamailio_scscf/scscf.cfg
+grep -E "ocs|3892" /etc/kamailio_scscf/scscf.xml
+```
+
+**修复方向**：
+- 在 `scscf.xml` 中添加 `<Peer FQDN="ocs.epc.mnc001.mcc417.3gppnetwork.org" ... port="3892"/>`
+- 确保 `scscf.cfg` 中定义了 `WITH_RO`
+- 重启 Kamailio
+
+---
+
+## 6. S-CSCF 连接 OCS DNS 解析错误
+
+**现象**：Kamailio 日志中出现 DNS resolution failed 或 Identity mismatch
+
+**常见原因**：
+- S-CSCF 使用 FQDN 连接 OCS，但 DNS 无法解析
+- Identity 不匹配
+
+**检查命令**：
+
+```bash
+# 检查 DNS 解析
+nslookup ocs.epc.mnc001.mcc417.3gppnetwork.org
+
+# 检查 /etc/hosts
+grep ocs /etc/hosts
+
+# 检查 Kamailio 日志
+grep -i "dns\|resolve\|identity\|mismatch" /var/log/kamailio/kamailio.log | tail -10
+```
+
+**修复方向**：
+- 在 `/etc/hosts` 中添加 `10.10.0.139 ocs.epc.mnc001.mcc417.3gppnetwork.org`
+- 或在 Kamailio 配置中使用 IP 地址而非 FQDN
+
+---
+
+## 7. S-CSCF 不发送 Ro CCR
+
+**现象**：OCS 连接正常，但通话时没有 Ro CCR
+
+**常见原因**：
+- `WITH_RO` 未定义
+- ims_charging 模块未加载或配置错误
+- 通话未走 S-CSCF
+
+**检查命令**：
+
+```bash
+# 检查 WITH_RO 定义
+grep "WITH_RO" /etc/kamailio_scscf/scscf.cfg
+
+# 检查 Kamailio 日志
+grep -i "ro\|charging\|ccr\|diameter" /var/log/kamailio/kamailio.log | tail -20
+
+# 检查 OCS 日志
+grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**修复方向**：
+- 确保 `scscf.cfg` 中有 `#!define WITH_RO`
+- 确保 ims_charging 模块已加载
+- 确保通话路由经过 S-CSCF
+
+---
+
+## 8. OCS 收到 CCR 但没有识别 Ro
+
+**现象**：OCS 日志中 CCR 没有 `Ro` 前缀，只显示普通 CCR
+
+**常见原因**：
+- Service-Context-Id 不匹配
+- OCS Ro 初始化失败
+- AVP dictionary 缺失
+
+**检查命令**：
+
+```bash
+# 检查 Ro 初始化
+grep "Ro initialized\|Ro AVP dictionary" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+
+# 检查 CCR 内容（tcpdump）
+sudo tcpdump -i any -nn -s0 -w ro_debug.pcap 'port 3892'
+```
+
+**修复方向**：
+- 确保 `dict_dcca.fdx` 和 `dict_dcca_3gpp.fdx` 已加载
+- 检查 S-CSCF 发送的 Service-Context-Id 是否包含 `3gpp.org`
+- 检查 OCS Ro 初始化日志是否有 WARNING
+
+---
+
+## 9. Ro CCA-I 没有 CC-Time
+
+**现象**：OCS 返回 CCA 但没有 Granted-Service-Unit 中没有 CC-Time
+
+**常见原因**：
+- Tariff plan 中没有 voice_time 规则
+- voice_available=0 且没有正确拒绝
+- 代码逻辑问题
+
+**检查命令**：
+
+```bash
+# 检查 tariff rules
+curl -s "http://127.0.0.17:9090/tariff-info?charging_type=voice_time" | jq .
+
+# 检查余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].voice_available'
+
+# 检查日志
+grep "Ro CCA-I\|granted_seconds" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**修复方向**：
+- 确保 tariff plan 中有 `charging_type=voice_time` 规则
+- 确保 `voice_available > 0`
+- 检查 OCS 日志中的 tariff rule matched 信息
+
+---
+
+## 10. Ro CCR-U 不触发
+
+**现象**：通话持续但只有 CCR-I 和 CCR-T，没有 CCR-U
+
+**常见原因**：
+- Validity-Time 过长
+- S-CSCF 未配置 CCR-U 触发条件
+- 通话时间过短
+
+**检查命令**：
+
+```bash
+# 检查 CCA-I 中的 Validity-Time
+grep "CCA-I.*validity" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+
+# 检查通话时长
+grep "CCR-T.*used_seconds" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+```
+
+**修复方向**：
+- tariff plan 中 `validity_time` 设为较小值（如 60 秒）
+- 确保通话时长超过 Validity-Time
+
+---
+
+## 11. voice_reserved 不归零
+
+**现象**：通话结束后 `voice_reserved > 0`
+
+**常见原因**：
+- CCR-T 未正确处理
+- MongoDB 更新失败
+- 并发问题
+
+**检查命令**：
+
+```bash
+# 查看余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {voice_reserved, voice_available}'
+
+# 查看 active reservation
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=active" | jq .
+
+# 检查 billing check
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="reservation_sum")'
+```
+
+**修复方向**：
+- 手动清理 stale reservation：`mongosh open5gs --eval 'db.ocs_reservations.updateMany({imsi:"...", state:"active"}, {$set:{state:"closed", closed_at:new Date()}})'`
+- 使用 `OCS_FIX=1 mongosh open5gs misc/tools/ocs-check-billing.js` 自动修复
+- 检查 OCS 日志中 CCR-T 处理是否有错误
+
+---
+
+## 12. voice_available 变负
+
+**现象**：`voice_available < 0`
+
+**常见原因**：
+- 并发 CCR-U 同时扣费
+- 余额计算逻辑 bug
+- 手动修改余额不当
+
+**检查命令**：
+
+```bash
+# 查看余额
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}, {voice_total:1, voice_used:1, voice_reserved:1, voice_available:1}).pretty()'
+
+# 检查 invariant
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="balance_invariant")'
+```
+
+**修复方向**：
+- 使用 `ocs-adjust-balance.js` 修正余额
+- 确保 `voice_total = voice_used + voice_reserved + voice_available`
+- 检查是否有残留 active reservation
+
+---
+
+## 13. billing-check 失败
+
+**现象**：`/billing-check` 返回 `ok=false`
+
+**常见原因**：
+- balance invariant 违规
+- active reservation 无对应 active session
+- reservation sum 与 data_reserved 不匹配
+
+**检查命令**：
+
+```bash
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.status!="ok")'
+```
+
+**修复方向**：
+- 根据具体失败项修复
+- `balance_invariant`：使用 `ocs-adjust-balance.js` 修正
+- `reservation_sum`：清理 stale reservation
+- `active_reservation_session`：关闭 stale session 或清理 reservation
+- 使用 `OCS_FIX=1 mongosh open5gs misc/tools/ocs-check-billing.js` 自动修复部分问题
+
+---
+
+## 14. tariff-check 失败
+
+**现象**：`/tariff-check` 返回 `ok=false`
+
+**常见原因**：
+- 缺少 internet APN data_volume 规则
+- 缺少 ims APN free 规则
+- 重复规则
+- charging_type 无效
+
+**检查命令**：
+
+```bash
+curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq '.tariff_check.checks[] | select(.status!="ok")'
+```
+
+**修复方向**：
+- 使用 `ocs-manage-tariff.js` 修复规则
+- 确保有 internet APN 的 data_volume 规则
+- 确保有 ims APN 的 free 规则
+- 删除重复规则
+
+---
+
+## 15. session-info / usage-info 查询不到 Ro
+
+**现象**：`/session-info?interface_type=ro` 返回空
+
+**常见原因**：
+- 没有 Ro 通话记录
+- interface_type 字段未写入
+- 查询条件错误
+
+**检查命令**：
+
+```bash
+# 直接查 MongoDB
+mongosh open5gs --eval 'db.ocs_sessions.find({interface_type:"ro"}).count()'
+
+# 不带过滤条件查
+curl -s "http://127.0.0.17:9090/session-info" | jq '.session_info[] | select(.calling_party)'
+```
+
+**修复方向**：
+- 确认有 Ro 通话发生
+- 旧数据可能没有 `interface_type` 字段（代码更新前创建）
+- 检查查询参数拼写
+
+---
+
+## 16. Ro Metrics 不变化
+
+**现象**：通话后 Ro metrics 值不变
+
+**常见原因**：
+- Metrics 缓存（30 秒刷新）
+- OCS 重启后计数器归零
+- 通话未走 Ro 接口
+
+**检查命令**：
+
+```bash
+# 等待 30 秒后再查
+sleep 30 && curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ro_'
+
+# 检查日志确认 Ro CCR
+grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**修复方向**：
+- Metrics gauge 每 30 秒从 DB 同步，等待后重试
+- Counter 是进程内累积值，OCS 重启后归零属正常
+- 确认通话确实走了 Ro 接口
+
+---
+
+## 17. Kamailio 返回 402 Payment Required
+
+**现象**：IMS 通话被拒，SIP 返回 402
+
+**常见原因**：
+- voice_available=0
+- OCS 拒绝授权（CREDIT_LIMIT_REACHED）
+- OCS 未返回 CCA
+
+**检查命令**：
+
+```bash
+# 检查余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].voice_available'
+
+# 检查 OCS 日志
+grep "no voice balance\|CREDIT_LIMIT\|reject" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+
+# 检查 Kamailio 日志
+grep -i "402\|payment\|ro\|diameter" /var/log/kamailio/kamailio.log | tail -10
+```
+
+**修复方向**：
+- 充值 voice balance
+- 使用 `ocs-adjust-balance.js` 增加 voice 额度
+- 检查 OCS 是否正确返回了 CCA
+
+---
+
+## 18. 低余额 FUI 不释放通话
+
+**现象**：OCS 返回 FUI TERMINATE 但通话未被释放
+
+**常见原因**：
+- S-CSCF 未处理 FUI
+- Kamailio ims_charging 模块不支持 FUI
+- Final-Unit-Action AVP 未正确解析
+
+**检查命令**：
+
+```bash
+# 检查 OCS 是否返回 FUI
+grep "final_unit=true\|FUI\|TERMINATE" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+
+# 抓包确认 CCA 中有 Final-Unit-Indication
+sudo tcpdump -i any -nn -s0 -w fui_debug.pcap 'port 3892'
+```
+
+**修复方向**：
+- 确认 OCS CCA 中包含 `Final-Unit-Indication` + `Final-Unit-Action=TERMINATE`
+- 检查 Kamailio ims_charging 模块是否处理 FUI
+- 可能需要更新 Kamailio 模块
+
+---
+
+## 19. 0 秒余额没有拒绝通话
+
+**现象**：voice_available=0 但通话仍能接通
+
+**常见原因**：
+- OCS 没有正确检查 voice_available
+- OCS 返回了 CCA-I 但没有拒绝
+- S-CSCF 没有检查 CCA 结果码
+
+**检查命令**：
+
+```bash
+# 检查 OCS 日志
+grep "no voice balance\|CREDIT_LIMIT\|voice_available=0" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+
+# 检查 CCA result_code
+grep "CCA-I.*result_code" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**修复方向**：
+- 确认 OCS 日志中有 `no voice balance` 警告
+- 确认 OCS 返回了 `DIAMETER_CREDIT_LIMIT_REACHED` (4012)
+- 检查 S-CSCF 是否正确处理拒绝响应
+
+---
+
+## 通用排障流程
+
+```text
+1. curl /ocs-info                              — 确认 ocsd 健康
+2. curl /metrics | grep '^ocs_ro_'             — 确认 Ro metrics
+3. curl /balance-info?imsi=...                 — 查看余额与 invariant_ok
+4. curl /session-info?interface_type=ro        — 查看 Ro session
+5. curl /usage-info?interface_type=ro          — 查看 Ro usage
+6. curl /billing-check?imsi=...               — 账务一致性检查
+7. curl /tariff-check?plan_id=...             — tariff 规则检查
+8. grep "Ro CCR\|Ro CCA" ocs.log              — 查看 Ro CCR 处理
+9. tcpdump port 3892                           — 抓包分析
+10. mongosh 直接查 DB                          — 底层数据验证
+```
