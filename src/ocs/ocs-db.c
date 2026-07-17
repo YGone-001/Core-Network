@@ -487,15 +487,21 @@ int ocs_db_find_tariff_plan(const char *plan_id,
             BSON_ITER_HOLDS_UTF8(&iter))
             ogs_cpystrn(plan->plan_id, bson_iter_utf8(&iter, NULL),
                     sizeof(plan->plan_id));
-        if (bson_iter_init_find(&iter, doc, "quota_per_grant") &&
-            BSON_ITER_HOLDS_INT64(&iter))
-            plan->quota_per_grant = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "quota_per_grant")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                plan->quota_per_grant = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                plan->quota_per_grant = bson_iter_int32(&iter);
+        }
         if (bson_iter_init_find(&iter, doc, "validity_time") &&
             BSON_ITER_HOLDS_INT32(&iter))
             plan->validity_time = bson_iter_int32(&iter);
-        if (bson_iter_init_find(&iter, doc, "volume_threshold") &&
-            BSON_ITER_HOLDS_INT64(&iter))
-            plan->volume_threshold = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "volume_threshold")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                plan->volume_threshold = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                plan->volume_threshold = bson_iter_int32(&iter);
+        }
         found = 1;
     }
     mongoc_cursor_destroy(cursor);
@@ -556,23 +562,34 @@ int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
                                 ogs_cpystrn(rule->apn,
                                         bson_iter_utf8(&child_iter, NULL),
                                         sizeof(rule->apn));
-                            else if (!strcmp(key, "rating_group") &&
-                                BSON_ITER_HOLDS_INT64(&child_iter))
-                                rule->rating_group =
-                                        bson_iter_int64(&child_iter);
-                            else if (!strcmp(key, "service_identifier") &&
-                                BSON_ITER_HOLDS_INT64(&child_iter))
-                                rule->service_identifier =
-                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "rating_group")) {
+                                if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                    rule->rating_group =
+                                            bson_iter_int64(&child_iter);
+                                else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                    rule->rating_group =
+                                            bson_iter_int32(&child_iter);
+                            } else if (!strcmp(key, "service_identifier")) {
+                                if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                    rule->service_identifier =
+                                            bson_iter_int64(&child_iter);
+                                else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                    rule->service_identifier =
+                                            bson_iter_int32(&child_iter);
+                            }
                             else if (!strcmp(key, "unit") &&
                                 BSON_ITER_HOLDS_UTF8(&child_iter))
                                 ogs_cpystrn(rule->unit,
                                         bson_iter_utf8(&child_iter, NULL),
                                         sizeof(rule->unit));
-                            else if (!strcmp(key, "quota_per_grant") &&
-                                BSON_ITER_HOLDS_INT64(&child_iter))
-                                rule->quota_per_grant =
-                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "quota_per_grant")) {
+                                if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                    rule->quota_per_grant =
+                                            bson_iter_int64(&child_iter);
+                                else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                    rule->quota_per_grant =
+                                            bson_iter_int32(&child_iter);
+                            }
                             else if (!strcmp(key, "validity_time") &&
                                 BSON_ITER_HOLDS_INT32(&child_iter))
                                 rule->validity_time =
@@ -581,10 +598,14 @@ int ocs_db_find_tariff_rule_by_apn(const char *plan_id, const char *apn,
                                 BSON_ITER_HOLDS_INT64(&child_iter))
                                 rule->validity_time =
                                         bson_iter_int64(&child_iter);
-                            else if (!strcmp(key, "volume_threshold") &&
-                                BSON_ITER_HOLDS_INT64(&child_iter))
-                                rule->volume_threshold =
-                                        bson_iter_int64(&child_iter);
+                            else if (!strcmp(key, "volume_threshold")) {
+                                if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                    rule->volume_threshold =
+                                            bson_iter_int64(&child_iter);
+                                else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                    rule->volume_threshold =
+                                            bson_iter_int32(&child_iter);
+                            }
                             else if (!strcmp(key, "charging_type") &&
                                 BSON_ITER_HOLDS_UTF8(&child_iter))
                                 ogs_cpystrn(rule->charging_type,
@@ -676,12 +697,17 @@ int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
                     if (!strcmp(key, "apn") &&
                         BSON_ITER_HOLDS_UTF8(&child_iter))
                         rule_apn = bson_iter_utf8(&child_iter, NULL);
-                    else if (!strcmp(key, "rating_group") &&
-                        BSON_ITER_HOLDS_INT64(&child_iter))
-                        rule_rg = bson_iter_int64(&child_iter);
-                    else if (!strcmp(key, "service_identifier") &&
-                        BSON_ITER_HOLDS_INT64(&child_iter))
-                        rule_si = bson_iter_int64(&child_iter);
+                    else if (!strcmp(key, "rating_group")) {
+                        if (BSON_ITER_HOLDS_INT64(&child_iter))
+                            rule_rg = bson_iter_int64(&child_iter);
+                        else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                            rule_rg = bson_iter_int32(&child_iter);
+                    } else if (!strcmp(key, "service_identifier")) {
+                        if (BSON_ITER_HOLDS_INT64(&child_iter))
+                            rule_si = bson_iter_int64(&child_iter);
+                        else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                            rule_si = bson_iter_int32(&child_iter);
+                    }
                 }
 
                 if (!rule_apn || strcmp(rule_apn, apn) != 0)
@@ -736,11 +762,14 @@ int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
                             ogs_cpystrn(candidate.rule_id,
                                 bson_iter_utf8(&child_iter, NULL),
                                 sizeof(candidate.rule_id));
-                        else if (!strcmp(key, "quota_per_grant") &&
-                            BSON_ITER_HOLDS_INT64(&child_iter))
-                            candidate.quota_per_grant =
-                                bson_iter_int64(&child_iter);
-                        else if (!strcmp(key, "validity_time") &&
+                        else if (!strcmp(key, "quota_per_grant")) {
+                            if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                candidate.quota_per_grant =
+                                    bson_iter_int64(&child_iter);
+                            else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                candidate.quota_per_grant =
+                                    bson_iter_int32(&child_iter);
+                        } else if (!strcmp(key, "validity_time") &&
                             BSON_ITER_HOLDS_INT32(&child_iter))
                             candidate.validity_time =
                                 bson_iter_int32(&child_iter);
@@ -748,10 +777,14 @@ int ocs_db_find_tariff_rule(const char *plan_id, const char *apn,
                             BSON_ITER_HOLDS_INT64(&child_iter))
                             candidate.validity_time =
                                 bson_iter_int64(&child_iter);
-                        else if (!strcmp(key, "volume_threshold") &&
-                            BSON_ITER_HOLDS_INT64(&child_iter))
-                            candidate.volume_threshold =
-                                bson_iter_int64(&child_iter);
+                        else if (!strcmp(key, "volume_threshold")) {
+                            if (BSON_ITER_HOLDS_INT64(&child_iter))
+                                candidate.volume_threshold =
+                                    bson_iter_int64(&child_iter);
+                            else if (BSON_ITER_HOLDS_INT32(&child_iter))
+                                candidate.volume_threshold =
+                                    bson_iter_int32(&child_iter);
+                        }
                         else if (!strcmp(key, "priority") &&
                             BSON_ITER_HOLDS_INT32(&child_iter))
                             candidate.priority =
