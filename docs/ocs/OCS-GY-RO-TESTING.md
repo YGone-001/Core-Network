@@ -288,6 +288,19 @@ Ro metrics 列表：
 | `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
 | `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
 
+Gy metrics 列表：
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `ocs_sessions_active` | gauge | 活跃 Gy session 数 |
+| `ocs_reservations_active` | gauge | 活跃 Gy reservation 数 |
+| `ocs_subscribers_active` | gauge | 活跃签约用户数 |
+| `ocs_ccr_initial_total` | counter | Gy CCR-I 总数 |
+| `ocs_ccr_update_total` | counter | Gy CCR-U 总数 |
+| `ocs_ccr_terminate_total` | counter | Gy CCR-T 总数 |
+| `ocs_fui_returned_total` | counter | Gy FUI 返回总数 |
+| `ocs_idempotent_replay_total` | counter | Gy 幂等重放总数 |
+
 ---
 
 ## 7. Endpoint 验证

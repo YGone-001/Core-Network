@@ -758,7 +758,7 @@ print("invariant_ok:", sum == b.data_total);
 
 ```
 # HTTP 端点验证
-curl -s http://127.0.0.1:9090/balance-info | python3 -m json.tool
+curl -s http://127.0.0.17:9090/balance-info | python3 -m json.tool
 ```
 
 ---

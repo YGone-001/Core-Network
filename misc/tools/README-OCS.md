@@ -530,6 +530,7 @@ curl -s http://127.0.0.17:9090/metrics | head -50
 |--------|------|------|
 | `ocs_sessions_active` | gauge | 活跃 session 数 |
 | `ocs_reservations_active` | gauge | 活跃 reservation 数 |
+| `ocs_subscribers_active` | gauge | 活跃签约用户数 |
 | `ocs_ccr_initial_total` | counter | CCR-Initial 请求总数 |
 | `ocs_ccr_update_total` | counter | CCR-Update 请求总数 |
 | `ocs_ccr_terminate_total` | counter | CCR-Terminate 请求总数 |
