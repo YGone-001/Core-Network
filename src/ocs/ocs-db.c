@@ -903,9 +903,15 @@ int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
                 else if (!strcmp(key, "rating_group") &&
                     BSON_ITER_HOLDS_INT64(&child_iter))
                     r_rg = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "rating_group") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r_rg = bson_iter_int32(&child_iter);
                 else if (!strcmp(key, "service_identifier") &&
                     BSON_ITER_HOLDS_INT64(&child_iter))
                     r_si = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "service_identifier") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r_si = bson_iter_int32(&child_iter);
             }
 
             /* Apply rule-level filters */
@@ -954,6 +960,9 @@ int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
                 if (!strcmp(key, "quota_per_grant") &&
                     BSON_ITER_HOLDS_INT64(&child_iter))
                     r->quota_per_grant = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "quota_per_grant") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r->quota_per_grant = bson_iter_int32(&child_iter);
                 else if (!strcmp(key, "validity_time") &&
                     BSON_ITER_HOLDS_INT32(&child_iter))
                     r->validity_time = bson_iter_int32(&child_iter);
@@ -963,6 +972,9 @@ int ocs_db_list_tariff_rules(const char *plan_id, const char *rule_id,
                 else if (!strcmp(key, "volume_threshold") &&
                     BSON_ITER_HOLDS_INT64(&child_iter))
                     r->volume_threshold = bson_iter_int64(&child_iter);
+                else if (!strcmp(key, "volume_threshold") &&
+                    BSON_ITER_HOLDS_INT32(&child_iter))
+                    r->volume_threshold = bson_iter_int32(&child_iter);
                 else if (!strcmp(key, "priority") &&
                     BSON_ITER_HOLDS_INT32(&child_iter))
                     r->priority = bson_iter_int32(&child_iter);
