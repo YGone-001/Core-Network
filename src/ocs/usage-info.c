@@ -21,15 +21,18 @@
  * Usage-info JSON endpoint for the Prometheus HTTP server.
  *
  * path: http://OCS_IP:9090/usage-info
- * query: ?imsi=417010000000003  (optional)
- *        ?apn=internet           (optional)
- *        ?session_id=...         (optional)
- *        ?cc_request_type=UPDATE (optional)
- *        ?charged=true           (optional)
- *        ?page=0&page_size=20   (optional, paginated list)
+ * query: ?imsi=417010000000003       (optional)
+ *        ?apn=internet                (optional)
+ *        ?session_id=...              (optional)
+ *        ?cc_request_type=UPDATE      (optional)
+ *        ?charged=true                (optional)
+ *        ?interface_type=gy|ro        (optional)
+ *        ?charging_type=data_volume|voice_time|sms_event (optional)
+ *        ?page=0&page_size=20        (optional, paginated list)
  *
  * curl -s "http://127.0.0.17:9090/usage-info?imsi=417010000000003" | jq .
- * curl -s "http://127.0.0.17:9090/usage-info?imsi=417010000000003&apn=internet" | jq .
+ * curl -s "http://127.0.0.17:9090/usage-info?interface_type=gy" | jq .
+ * curl -s "http://127.0.0.17:9090/usage-info?charging_type=sms_event" | jq .
  */
 
 #include <string.h>
@@ -119,6 +122,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
     const char *ccrt = NULL;
     const char *charged_str = NULL;
     const char *interface_type = NULL;
+    const char *charging_type = NULL;
 
     if (connection) {
         imsi = get_query_param(connection, "imsi");
@@ -127,6 +131,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
         ccrt = get_query_param(connection, "cc_request_type");
         charged_str = get_query_param(connection, "charged");
         interface_type = get_query_param(connection, "interface_type");
+        charging_type = get_query_param(connection, "charging_type");
     }
     if (imsi && !*imsi) imsi = NULL;
     if (apn && !*apn) apn = NULL;
@@ -134,6 +139,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
     if (ccrt && !*ccrt) ccrt = NULL;
     if (charged_str && !*charged_str) charged_str = NULL;
     if (interface_type && !*interface_type) interface_type = NULL;
+    if (charging_type && !*charging_type) charging_type = NULL;
 
     int charged_filter = -1; /* -1 = not set */
     if (charged_str) {
@@ -143,7 +149,7 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
             charged_filter = 0;
     }
 
-    const bool single_imsi = (imsi != NULL && !apn && !sid && !ccrt && charged_filter < 0 && !interface_type);
+    const bool single_imsi = (imsi != NULL && !apn && !sid && !ccrt && charged_filter < 0 && !interface_type && !charging_type);
     const bool use_pager = !single_imsi;
 
     size_t start_index = 0;
@@ -165,7 +171,8 @@ size_t ocs_dump_usage_info(struct MHD_Connection *connection,
 
     size_t total_count = 0;
     int rv = ocs_db_list_usage_records(
-            single_imsi ? imsi : NULL, apn, sid, ccrt, charged_filter, interface_type,
+            single_imsi ? imsi : NULL, apn, sid, ccrt, charged_filter,
+            interface_type, charging_type,
             records, fetch_limit, &total_count);
     if (rv != OGS_OK) {
         ogs_free(records);

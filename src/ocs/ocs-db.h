@@ -424,6 +424,7 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
 int ocs_db_list_usage_records(const char *imsi, const char *apn,
         const char *session_id, const char *cc_request_type,
         int charged_filter, const char *interface_type,
+        const char *charging_type,
         ocs_db_usage_record_t *out, size_t max_out, size_t *total_count);
 
 /*

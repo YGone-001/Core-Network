@@ -3028,9 +3028,12 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
     return OGS_OK;
 }
 
+static int db_count_documents(void *coll, bson_t *filter, int64_t *count);
+
 int ocs_db_list_usage_records(const char *imsi, const char *apn,
         const char *session_id, const char *cc_request_type,
         int charged_filter, const char *interface_type,
+        const char *charging_type,
         ocs_db_usage_record_t *out, size_t max_out, size_t *total_count)
 {
     ocs_context_t *ctx = ocs_self();
@@ -3057,17 +3060,55 @@ int ocs_db_list_usage_records(const char *imsi, const char *apn,
         BSON_APPEND_UTF8(query, "cc_request_type", cc_request_type);
     if (charged_filter >= 0)
         BSON_APPEND_BOOL(query, "charged", charged_filter ? true : false);
-    if (interface_type && *interface_type)
-        BSON_APPEND_UTF8(query, "interface_type", interface_type);
+    if (charging_type && *charging_type)
+        BSON_APPEND_UTF8(query, "charging_type", charging_type);
+
+    /*
+     * Historical Gy usage records (pre-SMS) lack the interface_type field;
+     * they only have charging_type="data_volume".  When filtering for "gy",
+     * match either interface_type="gy" OR (no interface_type AND
+     * charging_type="data_volume") so the old records are included.
+     */
+    if (interface_type && *interface_type) {
+        if (strcmp(interface_type, "gy") == 0) {
+            bson_t or_arr;
+            bson_t or_doc0, or_doc1, exists_doc;
+            bson_init(&or_arr);
+
+            /* {interface_type: "gy"} */
+            bson_append_document_begin(&or_arr, "0", -1, &or_doc0);
+            BSON_APPEND_UTF8(&or_doc0, "interface_type", "gy");
+            bson_append_document_end(&or_arr, &or_doc0);
+
+            /* {interface_type: {$exists: false}, charging_type: "data_volume"} */
+            bson_append_document_begin(&or_arr, "1", -1, &or_doc1);
+            bson_append_document_begin(&or_doc1, "interface_type", -1, &exists_doc);
+            BSON_APPEND_BOOL(&exists_doc, "$exists", false);
+            bson_append_document_end(&or_doc1, &exists_doc);
+            BSON_APPEND_UTF8(&or_doc1, "charging_type", "data_volume");
+            bson_append_document_end(&or_arr, &or_doc1);
+
+            BSON_APPEND_ARRAY(query, "$or", &or_arr);
+            bson_destroy(&or_arr);
+        } else {
+            BSON_APPEND_UTF8(query, "interface_type", interface_type);
+        }
+    }
 
     ogs_thread_mutex_lock(&ctx->db_lock);
+
+    /* Get real total count for pagination */
+    {
+        int64_t n = 0;
+        if (db_count_documents(db_state.collection.usage, query, &n) == OGS_OK)
+            *total_count = (size_t)n;
+    }
 
     cursor = mongoc_collection_find_with_opts(
             (mongoc_collection_t *)db_state.collection.usage,
             query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc)) {
-        (*total_count)++;
         if (count >= max_out) continue;
 
         ocs_db_usage_record_t *u = &out[count];
