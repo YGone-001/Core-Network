@@ -8,6 +8,7 @@
  * Checks:
  *   1. Balance invariant: data_total == data_used + data_reserved + data_available
  *   1b. Voice invariant: voice_total == voice_used + voice_reserved + voice_available
+ *   1c. SMS invariant: sms_total == sms_used + sms_available
  *   2. Subscriber / balance correspondence
  *   3. Active reservation has active session
  *   4. Closed session has no active reservation
@@ -68,6 +69,20 @@ function check_balance_invariant() {
             if (vused < 0) log_err(`imsi=${b.imsi} voice_used < 0: ${vused}`);
             if (vreserved < 0) log_err(`imsi=${b.imsi} voice_reserved < 0: ${vreserved}`);
             if (vavailable < 0) log_err(`imsi=${b.imsi} voice_available < 0: ${vavailable}`);
+        }
+
+        // SMS balance invariant (only check if sms_total > 0)
+        const stotal = Number(b.sms_total || 0);
+        if (stotal > 0) {
+            const sused = Number(b.sms_used || 0);
+            const savailable = Number(b.sms_available || 0);
+            const ssum = sused + savailable;
+
+            if (stotal !== ssum) {
+                log_err(`imsi=${b.imsi} sms invariant failed total=${stotal} used=${sused} available=${savailable} sum=${ssum} delta=${stotal - ssum}`);
+            }
+            if (sused < 0) log_err(`imsi=${b.imsi} sms_used < 0: ${sused}`);
+            if (savailable < 0) log_err(`imsi=${b.imsi} sms_available < 0: ${savailable}`);
         }
     }
     if (ok === balances.length && balances.length > 0) {

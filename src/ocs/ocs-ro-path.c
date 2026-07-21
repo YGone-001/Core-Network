@@ -537,7 +537,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         struct session *sess, void *opaque,
         enum disp_action *act,
         uint32_t cc_request_type, uint32_t cc_request_number,
-        os0_t sid, const char *imsi)
+        os0_t sid, char *imsi)
 {
     struct msg *qry = *msg;
     struct avp *avpch1 = NULL;
@@ -559,12 +559,13 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
      * from Calling-Party-Address (e.g. "sip:963932000002@..." → "963932000002").
      * Then resolve MSISDN → IMSI via MongoDB subscriber lookup.
      */
-    char imsi_buf[OGS_MAX_IMSI_BCD_LEN + 1];
     if (!imsi[0] && calling_party[0]) {
         const char *at = strchr(calling_party, ':');
         if (at) at++; else at = calling_party;
         const char *end = strchr(at, '@');
-        if (end) {
+        /* tel: URIs have no '@', use the whole string after ':' */
+        if (!end) end = at + strlen(at);
+        if (end > at) {
             char msisdn[32];
             size_t len = (size_t)(end - at);
             if (len < sizeof(msisdn)) {
@@ -575,8 +576,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 ocs_db_subscriber_t sub;
                 if (ocs_db_find_subscriber_by_msisdn(msisdn, &sub)
                         == OGS_OK && sub.imsi[0]) {
-                    ogs_cpystrn(imsi_buf, sub.imsi, sizeof(imsi_buf));
-                    imsi = imsi_buf;
+                    ogs_cpystrn(imsi, sub.imsi,
+                            OGS_MAX_IMSI_BCD_LEN + 1);
                     ogs_info("[ocs-ro] Resolved MSISDN %s → IMSI %s "
                              "(from Calling-Party-Address)",
                             msisdn, imsi);
@@ -1038,6 +1039,151 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         (int)used_seconds_update);
             if (final_unit)
                 ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_FUI_RETURNED);
+
+            CHECK_FCT(fd_msg_send(msg, NULL, NULL));
+        }
+        return 0;
+
+    } else if (cc_request_type ==
+            OGS_DIAM_GY_CC_REQUEST_TYPE_EVENT_REQUEST) {
+        /*
+         * Ro CCR-E (SMS event charging, Phase 30.1):
+         * 1. Match tariff rule by rating_group + service_identifier
+         * 2. If sms_event: check sms_available, debit 1, write usage
+         * 3. Idempotent: skip if same session+EVENT+number already processed
+         * 4. No active session or reservation created
+         */
+        ocs_db_subscriber_t subscriber;
+        ocs_db_balance_t balance;
+        ocs_db_tariff_rule_t rule;
+
+        ogs_info("[ocs] Ro CCR-E imsi=%s session=%s "
+                 "cc_request_number=%d rating_group=%d service_identifier=%d",
+                imsi[0] ? imsi : "unknown",
+                sid ? (char *)sid : "unknown",
+                cc_request_number, rating_group, service_identifier);
+
+        /* Find subscriber */
+        if (!imsi[0] ||
+            ocs_db_find_subscriber_by_imsi(imsi, &subscriber) != OGS_OK) {
+            ogs_warn("[ocs] Ro CCR-E subscriber not found: imsi=%s",
+                    imsi[0] ? imsi : "unknown");
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Find tariff rule */
+        if (ocs_db_find_tariff_rule(subscriber.plan_id,
+                "ims", rating_group, service_identifier,
+                &rule) != OGS_OK) {
+            ogs_warn("[ocs] Ro CCR-E tariff rule not found: "
+                     "imsi=%s plan_id=%s rating_group=%d service_identifier=%d",
+                    imsi, subscriber.plan_id,
+                    rating_group, service_identifier);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Only sms_event charging_type handled here */
+        if (strcmp(rule.charging_type, "sms_event") != 0) {
+            ogs_warn("[ocs] Ro CCR-E unsupported charging_type: "
+                     "imsi=%s charging_type=%s",
+                    imsi, rule.charging_type);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Idempotency check */
+        if (ocs_db_find_sms_usage_exists(
+                sid ? (char *)sid : "", "EVENT", cc_request_number)) {
+            ogs_warn("[ocs] Ro CCR-E duplicate detected, replaying CCA "
+                     "session=%s cc_request_number=%d",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number);
+            /* Return success (already debited) */
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_SUCCESS",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Find balance */
+        if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
+            ogs_warn("[ocs] Ro CCR-E balance not found: imsi=%s", imsi);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Check sms_available */
+        if (balance.sms_available <= 0) {
+            ogs_warn("[ocs] Ro CCR-E no sms balance: imsi=%s "
+                     "sms_available=%ld",
+                    imsi, (long)balance.sms_available);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_CREDIT_LIMIT_REACHED",
+                    cc_request_type, cc_request_number);
+        }
+
+        /* Debit 1 SMS */
+        ocs_db_debit_sms(imsi, 1);
+
+        /* Write usage record */
+        ocs_db_insert_sms_usage(
+                sid ? (char *)sid : "",
+                imsi, cc_request_type, cc_request_number,
+                1, 1, "sms_event", rule.rule_id);
+
+        ogs_info("[ocs] Ro CCR-E sms debited: imsi=%s rule_id=%s "
+                 "sms_available was=%ld now=%ld",
+                imsi, rule.rule_id,
+                (long)balance.sms_available,
+                (long)(balance.sms_available - 1));
+
+        /* Send CCA with Result-Code 2001 */
+        {
+            struct msg *ans = NULL;
+            struct avp *avp = NULL;
+            union avp_value val;
+
+            CHECK_FCT(fd_msg_new_answer_from_req(
+                    fd_g_config->cnf_dict, msg, 0));
+            ans = *msg;
+
+            ocs_ro_strip_duplicate_origin(ans);
+
+            /* Auth-Application-Id = 4 */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_auth_application_id, 0, &avp));
+            val.u32 = OGS_DIAM_GY_APPLICATION_ID;
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            /* CC-Request-Type = EVENT_REQUEST (4) */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_gy_cc_request_type, 0, &avp));
+            val.u32 = OGS_DIAM_GY_CC_REQUEST_TYPE_EVENT_REQUEST;
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            /* CC-Request-Number */
+            CHECK_FCT(fd_msg_avp_new(
+                    ogs_diam_gy_cc_request_number, 0, &avp));
+            val.u32 = cc_request_number;
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            /* Result-Code = 2001 (Success) */
+            CHECK_FCT(fd_msg_avp_new(ogs_diam_result_code, 0, &avp));
+            val.u32 = 2001;
+            CHECK_FCT(fd_msg_avp_setvalue(avp, &val));
+            CHECK_FCT(fd_msg_avp_add(ans, MSG_BRW_LAST_CHILD, avp));
+
+            ogs_info("[ocs] Ro CCA-E imsi=%s session=%s result_code=2001",
+                    imsi[0] ? imsi : "unknown",
+                    sid ? (char *)sid : "unknown");
 
             CHECK_FCT(fd_msg_send(msg, NULL, NULL));
         }

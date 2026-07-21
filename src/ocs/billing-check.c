@@ -65,13 +65,16 @@ static void get_iso_now(char *buf, size_t len)
              tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
-/* Helper: read int64 from bson doc */
+/* Helper: read int64 from bson doc (handles both int32 and int64) */
 static int64_t bson_get_int64(const bson_t *doc, const char *field)
 {
     bson_iter_t iter;
-    if (bson_iter_init_find(&iter, doc, field) &&
-        BSON_ITER_HOLDS_INT64(&iter))
-        return bson_iter_int64(&iter);
+    if (bson_iter_init_find(&iter, doc, field)) {
+        if (BSON_ITER_HOLDS_INT64(&iter))
+            return bson_iter_int64(&iter);
+        if (BSON_ITER_HOLDS_INT32(&iter))
+            return bson_iter_int32(&iter);
+    }
     return 0;
 }
 
@@ -234,6 +237,37 @@ static void check_balance_invariant(const char *imsi_filter, check_result_t *r)
             cJSON_AddStringToObject(item, "imsi", doc_imsi);
             cJSON_AddStringToObject(item, "issue", "voice_available < 0");
             cJSON_AddNumberToObject(item, "value", (double)vavailable);
+            check_add_error(r, item);
+        }
+
+        /* SMS balance fields (may not exist on old records) */
+        int64_t stotal = bson_get_int64(doc, "sms_total");
+        int64_t sused = bson_get_int64(doc, "sms_used");
+        int64_t savailable = bson_get_int64(doc, "sms_available");
+        int64_t ssum = sused + savailable;
+
+        /* SMS balance invariant (only check if sms_total > 0) */
+        if (stotal > 0 && stotal != ssum) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddNumberToObject(item, "sms_total", (double)stotal);
+            cJSON_AddNumberToObject(item, "sms_used", (double)sused);
+            cJSON_AddNumberToObject(item, "sms_available", (double)savailable);
+            cJSON_AddNumberToObject(item, "delta", (double)(stotal - ssum));
+            check_add_error(r, item);
+        }
+        if (stotal > 0 && sused < 0) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddStringToObject(item, "issue", "sms_used < 0");
+            cJSON_AddNumberToObject(item, "value", (double)sused);
+            check_add_error(r, item);
+        }
+        if (stotal > 0 && savailable < 0) {
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "imsi", doc_imsi);
+            cJSON_AddStringToObject(item, "issue", "sms_available < 0");
+            cJSON_AddNumberToObject(item, "value", (double)savailable);
             check_add_error(r, item);
         }
     }

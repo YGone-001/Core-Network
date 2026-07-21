@@ -45,6 +45,9 @@ typedef struct ocs_db_balance_s {
     int64_t voice_used;
     int64_t voice_reserved;
     int64_t voice_available;
+    int64_t sms_total;
+    int64_t sms_used;
+    int64_t sms_available;
 } ocs_db_balance_t;
 
 /* Session info from ocs_sessions */
@@ -514,6 +517,15 @@ int ocs_db_count_active_subscribers(int64_t *count);
 int ocs_db_count_active_ro_sessions(int64_t *count);
 int ocs_db_count_active_ro_reservations(int64_t *count);
 int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_reserved);
+
+/* SMS event charging (Phase 30.1) */
+int ocs_db_debit_sms(const char *imsi, int64_t count);
+int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
+        int cc_request_type, int cc_request_number,
+        int64_t used_events, int64_t granted_events,
+        const char *charging_type, const char *tariff_rule_id);
+bool ocs_db_find_sms_usage_exists(const char *session_id,
+        const char *cc_request_type, int cc_request_number);
 
 #ifdef __cplusplus
 }

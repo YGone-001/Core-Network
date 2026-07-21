@@ -82,9 +82,9 @@ const REASON = (typeof process !== "undefined" && process.env && process.env.OCS
 
 const NOW = new Date().toISOString();
 
-const VALID_CHARGING_TYPES = ["data_volume", "free", "voice_time"];
-const VALID_UNITS = ["octets", "seconds"];
-const DEFAULT_RULES = ["internet_rg1001_si1", "ims_rg2001_si2", "voice_rg3001_si1"];
+const VALID_CHARGING_TYPES = ["data_volume", "free", "voice_time", "sms_event"];
+const VALID_UNITS = ["octets", "seconds", "events"];
+const DEFAULT_RULES = ["internet_rg1001_si1", "ims_rg2001_si2", "voice_rg3001_si1", "sms_rg4001_si1"];
 
 // ─────────────────────────────────────────────
 // Helpers
@@ -304,6 +304,24 @@ function action_check_rules() {
             }
         }
         checks.push({ name: "voice_time_quota_fields", status: missing === 0 ? "ok" : "error", errors: missing });
+    }
+
+    // Check 4d: sms_event quota fields
+    {
+        let missing = 0;
+        for (const r of activeRules) {
+            if (r.charging_type !== "sms_event") continue;
+            if (!r.quota_per_grant || Number(r.quota_per_grant) <= 0) {
+                log_err(`rule_id=${r.rule_id} charging_type=sms_event but quota_per_grant=${r.quota_per_grant || 0}`);
+                missing++;
+                checkErrors++;
+            }
+            if (r.unit !== "events") {
+                log_warn(`rule_id=${r.rule_id} charging_type=sms_event but unit="${r.unit || ""}" (expected: events)`);
+                checkWarnings++;
+            }
+        }
+        checks.push({ name: "sms_event_fields", status: missing === 0 ? "ok" : "error", errors: missing });
     }
 
     // Check 5: free rule note

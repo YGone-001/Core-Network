@@ -311,6 +311,24 @@ int ocs_db_find_balance_by_imsi(const char *imsi,
         if (bson_iter_init_find(&iter, doc, "voice_available") &&
             BSON_ITER_HOLDS_INT64(&iter))
             bal->voice_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "sms_total")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                bal->sms_total = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                bal->sms_total = bson_iter_int32(&iter);
+        }
+        if (bson_iter_init_find(&iter, doc, "sms_used")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                bal->sms_used = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                bal->sms_used = bson_iter_int32(&iter);
+        }
+        if (bson_iter_init_find(&iter, doc, "sms_available")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                bal->sms_available = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                bal->sms_available = bson_iter_int32(&iter);
+        }
         found = 1;
     }
     mongoc_cursor_destroy(cursor);
@@ -447,6 +465,24 @@ int ocs_db_list_balances(const char *imsi,
         if (bson_iter_init_find(&iter, doc, "voice_available") &&
             BSON_ITER_HOLDS_INT64(&iter))
             b->voice_available = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "sms_total")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                b->sms_total = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                b->sms_total = bson_iter_int32(&iter);
+        }
+        if (bson_iter_init_find(&iter, doc, "sms_used")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                b->sms_used = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                b->sms_used = bson_iter_int32(&iter);
+        }
+        if (bson_iter_init_find(&iter, doc, "sms_available")) {
+            if (BSON_ITER_HOLDS_INT64(&iter))
+                b->sms_available = bson_iter_int64(&iter);
+            else if (BSON_ITER_HOLDS_INT32(&iter))
+                b->sms_available = bson_iter_int32(&iter);
+        }
         count++;
     }
 
@@ -3362,4 +3398,155 @@ int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_re
     *voice_available = total_avail;
     *voice_reserved = total_res;
     return OGS_OK;
+}
+
+/*
+ * SMS event charging: debit sms_used and decrease sms_available atomically.
+ * count is typically 1 (one SMS = one event).
+ */
+int ocs_db_debit_sms(const char *imsi, int64_t count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi || !imsi[0] || count <= 0) return OGS_OK;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc", "{",
+                "sms_used", BCON_INT64(count),
+                "sms_available", BCON_INT64(-count),
+                "updated_at", BCON_UTF8(""),
+            "}");
+
+    /* Use $set for updated_at instead */
+    bson_destroy(update);
+    char timestamp[32];
+    get_iso8601(timestamp, sizeof(timestamp));
+    update = BCON_NEW(
+            "$inc", "{",
+                "sms_used", BCON_INT64(count),
+                "sms_available", BCON_INT64(-count),
+            "}",
+            "$set", "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB debit_sms failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Insert SMS usage record into ocs_usage_records.
+ */
+int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
+        int cc_request_type, int cc_request_number,
+        int64_t used_events, int64_t granted_events,
+        const char *charging_type, const char *tariff_rule_id)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *doc = NULL;
+    bson_error_t error;
+    char timestamp[32];
+    const char *type_str;
+
+    if (!db_state.initialized) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    switch (cc_request_type) {
+    case 1: type_str = "INITIAL"; break;
+    case 2: type_str = "UPDATE"; break;
+    case 3: type_str = "TERMINATION"; break;
+    case 4: type_str = "EVENT"; break;
+    default: type_str = "UNKNOWN"; break;
+    }
+
+    doc = BCON_NEW(
+            "session_id", BCON_UTF8(session_id ? session_id : ""),
+            "imsi", BCON_UTF8(imsi ? imsi : ""),
+            "apn", BCON_UTF8(""),
+            "interface_type", BCON_UTF8("ro"),
+            "cc_request_type", BCON_UTF8(type_str),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "input_octets", BCON_INT64(0),
+            "output_octets", BCON_INT64(0),
+            "total_octets", BCON_INT64(0),
+            "charging_type", BCON_UTF8(charging_type ? charging_type : "sms_event"),
+            "charged", BCON_BOOL(true),
+            "result_code", BCON_INT32(2001),
+            "granted_octets", BCON_INT64(0),
+            "validity_time", BCON_INT32(0),
+            "final_unit", BCON_BOOL(false),
+            "final_unit_action", BCON_INT32(0),
+            "granted_seconds", BCON_INT64(0),
+            "used_seconds", BCON_INT64(0),
+            "used_events", BCON_INT64(used_events),
+            "granted_events", BCON_INT64(granted_events),
+            "service", BCON_UTF8("sms"),
+            "service_context_id", BCON_UTF8(""),
+            "rating_group", BCON_INT64(0),
+            "service_identifier", BCON_INT64(0),
+            "tariff_rule_id", BCON_UTF8(tariff_rule_id ? tariff_rule_id : ""),
+            "created_at", BCON_UTF8(timestamp));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.usage,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] MongoDB insert sms usage failed: %s", error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
+    return OGS_OK;
+}
+
+/*
+ * Check if an SMS usage record already exists for idempotency.
+ */
+bool ocs_db_find_sms_usage_exists(const char *session_id,
+        const char *cc_request_type, int cc_request_number)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bool found = false;
+
+    if (!db_state.initialized) return false;
+    if (!session_id || !cc_request_type) return false;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "cc_request_type", BCON_UTF8(cc_request_type),
+            "cc_request_number", BCON_INT32(cc_request_number),
+            "charging_type", BCON_UTF8("sms_event"));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.usage,
+            query, opts, NULL);
+    if (mongoc_cursor_next(cursor, &doc))
+        found = true;
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+    return found;
 }

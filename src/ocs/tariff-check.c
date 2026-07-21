@@ -355,13 +355,14 @@ static void run_plan_checks(const bson_t *plan_doc,
         for (int i = 0; i < rule_count; i++) {
             if (strcmp(rules[i].charging_type, "data_volume") != 0 &&
                 strcmp(rules[i].charging_type, "free") != 0 &&
-                strcmp(rules[i].charging_type, "voice_time") != 0) {
+                strcmp(rules[i].charging_type, "voice_time") != 0 &&
+                strcmp(rules[i].charging_type, "sms_event") != 0) {
                 cJSON *item = cJSON_CreateObject();
                 cJSON_AddStringToObject(item, "rule_id", rules[i].rule_id);
                 cJSON_AddStringToObject(item, "charging_type",
                                         rules[i].charging_type);
                 cJSON_AddStringToObject(item, "message",
-                                        "invalid charging_type, expected data_volume, free, or voice_time");
+                                        "invalid charging_type, expected data_volume, free, voice_time, or sms_event");
                 check_add_error(&cr, item);
             }
         }
@@ -470,6 +471,42 @@ static void run_plan_checks(const bson_t *plan_doc,
 
         cJSON *entry = cJSON_CreateObject();
         cJSON_AddStringToObject(entry, "name", "voice_time_fields");
+        cJSON_AddStringToObject(entry, "status",
+                                cr.errors > 0 ? "error" : "ok");
+        cJSON_AddNumberToObject(entry, "errors", (double)cr.errors);
+        cJSON_AddNumberToObject(entry, "warnings", (double)cr.warnings);
+        if (cr.items && cJSON_GetArraySize(cr.items) > 0)
+            cJSON_AddItemToObjectCS(entry, "items", cr.items);
+        else if (cr.items)
+            cJSON_Delete(cr.items);
+        cJSON_AddItemToArray(checks_array, entry);
+    }
+
+    /* ---- Check 5c: sms_event quota fields ---- */
+    {
+        check_result_t cr;
+        check_init(&cr);
+
+        for (int i = 0; i < rule_count; i++) {
+            if (strcmp(rules[i].charging_type, "sms_event") != 0)
+                continue;
+
+            if (rules[i].quota_per_grant <= 0) {
+                cJSON *item = cJSON_CreateObject();
+                cJSON_AddStringToObject(item, "rule_id", rules[i].rule_id);
+                cJSON_AddNumberToObject(item, "quota_per_grant",
+                                        (double)rules[i].quota_per_grant);
+                cJSON_AddStringToObject(item, "message",
+                                        "quota_per_grant must be > 0 for sms_event");
+                check_add_error(&cr, item);
+            }
+        }
+
+        total_errors += cr.errors;
+        total_warnings += cr.warnings;
+
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddStringToObject(entry, "name", "sms_event_fields");
         cJSON_AddStringToObject(entry, "status",
                                 cr.errors > 0 ? "error" : "ok");
         cJSON_AddNumberToObject(entry, "errors", (double)cr.errors);

@@ -43,7 +43,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         struct session *sess, void *opaque,
         enum disp_action *act,
         uint32_t cc_request_type, uint32_t cc_request_number,
-        os0_t sid, const char *imsi);
+        os0_t sid, char *imsi);
 
 #ifdef __cplusplus
 }
