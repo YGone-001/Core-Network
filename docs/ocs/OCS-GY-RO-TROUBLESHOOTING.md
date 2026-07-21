@@ -1,6 +1,6 @@
 # OCS Gy/Ro 排障手册
 
-Open5GS OCS 常见故障排查指南。
+Open5GS OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费。
 
 ---
 
@@ -523,6 +523,140 @@ grep "CCA-I.*result_code" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
 
 ---
 
+## 20. MESSAGE 没有触发 Ro_CCR_Event
+
+**现象**：手机发送短信成功但 OCS 没有收到 CCR-E
+
+**常见原因**：
+- `WITH_RO` 未定义
+- `Ro_CCR_Event()` 调用在 `isc_match_filter()` 之后（MESSAGE 被 SMSC 拦截）
+- ims_charging 模块未加载
+
+**检查命令**：
+
+```bash
+# 检查 WITH_RO 定义
+grep "WITH_RO" /etc/kamailio_scscf/kamailio_scscf.cfg
+
+# 检查 Ro_CCR_Event 位置（必须在 isc_match_filter 之前）
+grep -n "Ro_CCR_Event\|isc_match_filter" /etc/kamailio_scscf/kamailio_scscf.cfg
+
+# 检查 Kamailio 日志
+grep -i "SMS Ro EVENT\|Ro_CCR_Event" /var/log/kamailio/kamailio.log | tail -10
+```
+
+**修复方向**：
+- 确保 `scscf.cfg` 中有 `#!define WITH_RO`
+- 确保 `Ro_CCR_Event()` 调用在 `isc_match_filter()` 之前
+- 确保 ims_charging 模块已加载
+
+---
+
+## 21. OCS 没收到 CCR-E
+
+**现象**：Kamailio 日志显示 `Ro_CCR_Event` 调用但 OCS 日志无 CCR-E
+
+**常见原因**：
+- S-CSCF 与 OCS Diameter peer 未连接
+- CDP session 创建失败
+- Rating-Group/Service-Identifier 不匹配
+
+**检查命令**：
+
+```bash
+# 检查 OCS Diameter 连接
+grep "CONNECTED TO 'scscf" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+
+# 检查 Kamailio CDP 日志
+grep -i "cdp\|session\|diameter" /var/log/kamailio/kamailio.log | tail -10
+
+# 检查 OCS 日志
+grep -i "CCR-E\|EVENT_REQUEST\|sms" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+```
+
+**修复方向**：
+- 确认 Diameter peer 已连接
+- 抓包确认 CCR-E 是否到达 OCS
+- 检查 OCS 日志是否有 tariff rule 匹配失败
+
+---
+
+## 22. sms_rg4001_si1 匹配失败
+
+**现象**：OCS 收到 CCR-E 但返回 5012 UNABLE_TO_COMPLY
+
+**常见原因**：
+- tariff plan 中没有 `sms_rg4001_si1` 规则
+- Rating-Group 或 Service-Identifier 不匹配
+- charging_type 不是 `sms_event`
+
+**检查命令**：
+
+```bash
+# 检查 tariff 规则
+curl -s "http://127.0.0.17:9090/tariff-info?rule_id=sms_rg4001_si1" | jq .
+
+# 检查 tariff 一致性
+curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq .
+```
+
+**修复方向**：
+- 使用 `ocs-manage-tariff.js` 添加 `sms_rg4001_si1` 规则
+- 确保 `charging_type=sms_event`, `rating_group=4001`, `service_identifier=1`
+
+---
+
+## 23. 0 余额短信没有被拒绝
+
+**现象**：`sms_available=0` 但短信仍发送成功
+
+**常见原因**：
+- OCS 没有检查 sms_available
+- OCS 返回了 CCA 但 Result-Code 不是 4012
+- S-CSCF 没有检查 CCA 结果码
+
+**检查命令**：
+
+```bash
+# 检查 OCS 日志
+grep "sms_available=0\|CREDIT_LIMIT\|4012" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+
+# 检查余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].sms_available'
+```
+
+**修复方向**：
+- 确认 OCS 日志中有 `no sms balance` 警告
+- 确认 OCS 返回了 `DIAMETER_CREDIT_LIMIT_REACHED` (4012)
+- 确认 S-CSCF 返回了 402 Payment Required
+
+---
+
+## 24. SMS usage-info 查不到
+
+**现象**：`/usage-info?charging_type=sms_event` 返回空
+
+**常见原因**：
+- 没有 SMS 事件发生
+- charging_type 字段未写入
+- 查询参数拼写错误
+
+**检查命令**：
+
+```bash
+# 直接查 MongoDB
+mongosh open5gs --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).count()'
+
+# 不带过滤条件查
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq '.usage_info[] | select(.charging_type=="sms_event")'
+```
+
+**修复方向**：
+- 确认有 SMS 事件发生
+- 检查查询参数拼写：`charging_type=sms_event`
+
+---
+
 ## 通用排障流程
 
 ```text
@@ -531,9 +665,10 @@ grep "CCA-I.*result_code" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
 3. curl /balance-info?imsi=...                 — 查看余额与 invariant_ok
 4. curl /session-info?interface_type=ro        — 查看 Ro session
 5. curl /usage-info?interface_type=ro          — 查看 Ro usage
-6. curl /billing-check?imsi=...               — 账务一致性检查
-7. curl /tariff-check?plan_id=...             — tariff 规则检查
-8. grep "Ro CCR\|Ro CCA" ocs.log              — 查看 Ro CCR 处理
-9. tcpdump port 3892                           — 抓包分析
-10. mongosh 直接查 DB                          — 底层数据验证
+6. curl /usage-info?charging_type=sms_event    — 查看 SMS usage
+7. curl /billing-check?imsi=...               — 账务一致性检查
+8. curl /tariff-check?plan_id=...             — tariff 规则检查
+9. grep "Ro CCR\|Ro CCA\|CCR-E" ocs.log       — 查看 Ro/SMS CCR 处理
+10. tcpdump port 3892                          — 抓包分析
+11. mongosh 直接查 DB                          — 底层数据验证
 ```

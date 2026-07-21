@@ -1,6 +1,6 @@
 # OCS Gy/Ro 部署手册
 
-Open5GS OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费与 Ro IMS 语音在线计费。
+Open5GS OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费、Ro IMS 语音在线计费、Ro SMS 事件计费。
 
 ---
 
@@ -16,21 +16,30 @@ Open5GS OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计�
 │ S-CSCF   │◄────────────────────────┘
 │(Kamailio)│   App-Id=4
 └──────────┘   Port 3870
-                                     │
-                               ┌─────▼─────┐
-                               │  MongoDB   │
-                               │ open5gs DB │
-                               └───────────┘
 ```
 
-### Gy vs Ro
+### 计费链路
 
-| 接口 | 场景 | 计费单元 | 对端 |
-|------|------|----------|------|
-| Gy | 数据业务（internet/ims APN） | data_volume (octets) | SMF/PGW-C |
-| Ro | IMS 语音通话 | voice_time (seconds) | S-CSCF (Kamailio) |
+```text
+Gy data charging:
+  SMF → OCS Gy CCR-I/U/T → data_volume 扣费
 
-两者共用同一个 Diameter Application-Id=4（Credit-Control），OCS 通过 `Service-Context-Id` AVP 区分业务类型。
+Ro voice charging:
+  S-CSCF INVITE → ims_charging Ro_CCR → OCS Ro CCR-I/U/T → voice_time 扣费
+
+Ro SMS event charging:
+  S-CSCF MESSAGE → ims_charging Ro_CCR_Event → OCS Ro CCR-E → sms_event 扣费
+```
+
+### Gy vs Ro vs SMS
+
+| 接口 | 场景 | 计费单元 | 对端 | CC-Request-Type |
+|------|------|----------|------|-----------------|
+| Gy | 数据业务（internet/ims APN） | data_volume (octets) | SMF/PGW-C | INITIAL/UPDATE/TERMINATION |
+| Ro | IMS 语音通话 | voice_time (seconds) | S-CSCF (Kamailio) | INITIAL/UPDATE/TERMINATION |
+| Ro | SMS over IMS | sms_event (events) | S-CSCF (Kamailio) | EVENT_REQUEST |
+
+三者共用同一个 Diameter Application-Id=4（Credit-Control），OCS 通过 `Service-Context-Id` 和 `CC-Request-Type` AVP 区分业务类型。
 
 ---
 
@@ -173,10 +182,29 @@ SMF 会在 UE attach 时自动向 OCS 发送 Gy CCR-I。
 
 | 定义 | 说明 |
 |------|------|
-| `WITH_RO` | 启用 Ro 接口（CCR-I/U） |
+| `WITH_RO` | 启用 Ro 接口（CCR-I/U/E） |
 | `WITH_RO_TERM` | 启用 Ro 终止（CCR-T） |
 | `RO_FORCED_PEER` | 强制指定 Ro Diameter peer |
 | `RO_DESTINATION` | Ro 消息目标地址 |
+
+### SMS Event Charging（MESSAGE 路由）
+
+S-CSCF 在 `route[orig]` 中对 SIP MESSAGE 调用 `Ro_CCR_Event()`，在转发 SMSC 前完成计费：
+
+```text
+# kamailio_scscf.cfg route[orig]
+#!ifdef WITH_RO
+    if (is_method("MESSAGE")) {
+        $var(cc_ret) = Ro_CCR_Event();
+        if ($var(cc_ret) < 0) {
+            sl_send_reply("402","Payment Required");
+            exit;
+        }
+    }
+#!endif
+```
+
+`Ro_CCR_Event()` 是 Kamailio `ims_charging` 模块新增的同步函数，发送 CCR-E（EVENT_REQUEST）到 OCS，匹配 `sms_rg4001_si1` 规则扣费。
 
 ---
 
@@ -185,10 +213,10 @@ SMF 会在 UE attach 时自动向 OCS 发送 Gy CCR-I。
 | Collection | 用途 | 关键字段 |
 |------------|------|----------|
 | `ocs_subscribers` | 用户信息 | imsi, msisdn, status, plan_id |
-| `ocs_balances` | 余额 | data_total/used/reserved/available, voice_total/used/reserved/available |
+| `ocs_balances` | 余额 | data_total/used/reserved/available, voice_total/used/reserved/available, sms_total/used/available |
 | `ocs_tariff_plans` | 套餐计划 | plan_id, rules[] |
 | `ocs_sessions` | Diameter 会话 | session_id, imsi, state, interface_type |
-| `ocs_usage_records` | 使用记录 | session_id, cc_request_type, used_seconds, total_octets |
+| `ocs_usage_records` | 使用记录 | session_id, cc_request_type, used_seconds, total_octets, used_events |
 | `ocs_reservations` | quota 预留 | session_id, reserved_octets, state |
 | `ocs_events` | 审计事件 | event_type, operator, reason |
 
@@ -197,23 +225,26 @@ SMF 会在 UE attach 时自动向 OCS 发送 Gy CCR-I。
 ```text
 data_total = data_used + data_reserved + data_available
 voice_total = voice_used + voice_reserved + voice_available
+sms_total = sms_used + sms_available
 ```
 
 ---
 
 ## 8. Tariff Plan 结构
 
-默认套餐 `plan_default_10gb` 包含三条规则：
+默认套餐 `plan_default_10gb` 包含四条规则：
 
-| rule_id | APN | charging_type | quota_per_grant | validity_time |
-|---------|-----|---------------|-----------------|---------------|
-| `internet_rg1001_si1` | internet | data_volume | 10485760 (10MB) | 300s |
-| `ims_rg2001_si2` | ims | free | 10485760 | 300s |
-| `voice_rg3001_si1` | ims | voice_time | 60 (seconds) | 300s |
+| rule_id | APN | charging_type | Rating-Group | Service-Identifier | quota_per_grant | unit |
+|---------|-----|---------------|-------------|-------------------|-----------------|------|
+| `internet_rg1001_si1` | internet | data_volume | 1001 | 1 | 10485760 (10MB) | octets |
+| `ims_rg2001_si2` | ims | free | 2001 | 2 | 10485760 | octets |
+| `voice_rg3001_si1` | ims | voice_time | 3001 | 1 | 60 | seconds |
+| `sms_rg4001_si1` | ims | sms_event | 4001 | 1 | 1 | events |
 
 - `data_volume`：按流量扣费，创建 reservation
 - `free`：免费，不创建 reservation
 - `voice_time`：按通话时长扣费，创建 voice reservation
+- `sms_event`：按短信条数扣费，EVENT_REQUEST 一次性扣费，无 reservation
 
 ---
 

@@ -3,7 +3,7 @@
 > 本文档描述 Open5GS OCS（Online Charging System）使用的全部 7 个 MongoDB Collection，
 > 包括每个字段的 BSON 类型、含义、读写时机、生命周期和 Collection 间关系。
 >
-> **当前版本**：覆盖 Gy 数据计费 + Ro IMS 语音计费（阶段 27.6 完成）。
+> **当前版本**：覆盖 Gy 数据计费 + Ro IMS 语音计费 + Ro SMS 事件计费（阶段 30.2 完成）。
 
 ---
 
@@ -109,6 +109,19 @@ db.ocs_tariff_plans.insertOne({
             volume_threshold: NumberLong("0"),
             priority: 90,
             status: "active"
+        },
+        {
+            rule_id: "sms_rg4001_si1",
+            apn: "ims",
+            rating_group: NumberLong("4001"),
+            service_identifier: NumberLong("1"),
+            charging_type: "sms_event",
+            unit: "events",
+            quota_per_grant: NumberLong("1"),
+            validity_time: 0,
+            volume_threshold: NumberLong("0"),
+            priority: 100,
+            status: "active"
         }
     ],
     created_at: new Date(),
@@ -136,6 +149,9 @@ db.ocs_balances.insertOne({
     voice_used: NumberLong("0"),
     voice_reserved: NumberLong("0"),
     voice_available: NumberLong("3600"),       // 初始可用 = 总量
+    sms_total: NumberLong("100"),              // 100条短信
+    sms_used: NumberLong("0"),
+    sms_available: NumberLong("100"),          // 初始可用 = 总量
     version: NumberLong("1"),
     updated_at: new Date()
 });
@@ -156,7 +172,9 @@ print("user plan:", sub.plan_id, "→ rules:", plan.rules.length);
 
 // 验证余额不变量
 var bal = db.ocs_balances.findOne({ imsi: "001010000000001" });
-print("invariant_ok:", bal.data_total == bal.data_used + bal.data_reserved + bal.data_available);
+print("data_invariant:", bal.data_total == bal.data_used + bal.data_reserved + bal.data_available);
+print("voice_invariant:", bal.voice_total == bal.voice_used + bal.voice_reserved + bal.voice_available);
+print("sms_invariant:", bal.sms_total == bal.sms_used + bal.sms_available);
 ```
 
 ### 不需要运维预置的 Collection
@@ -238,6 +256,9 @@ db.ocs_subscribers.find({ status: "active" })
 | `voice_used` | int64 | | 语音已使用（秒） | `120` |
 | `voice_reserved` | int64 | | 语音已预留（秒） | `60` |
 | `voice_available` | int64 | | 语音可用额度（秒） | `3420` |
+| `sms_total` | int64 | | SMS 总条数 | `100` |
+| `sms_used` | int64 | | SMS 已使用条数 | `5` |
+| `sms_available` | int64 | | SMS 可用条数 | `95` |
 | `version` | int64 | | 乐观锁版本号，每次更新 +1 | `5` |
 | `updated_at` | string | | 最后更新时间 | `"2026-07-12T10:30:00Z"` |
 
@@ -246,9 +267,10 @@ db.ocs_subscribers.find({ status: "active" })
 ```
 data_total = data_used + data_reserved + data_available
 voice_total = voice_used + voice_reserved + voice_available
+sms_total = sms_used + sms_available
 ```
 
-这两个等式在任何时刻都必须成立。可通过 `/balance-info` 端点验证（`invariant_ok` 字段）。
+这三个等式在任何时刻都必须成立。可通过 `/balance-info` 端点验证（`invariant_ok` 字段）。
 
 ### 流量流转过程
 
@@ -327,7 +349,7 @@ print("invariant_ok:", sum == b.data_total);
 | `service_context_id` | string | | Ro: Service-Context-Id | `"ext.001.417.8.32260@3gpp.org"` |
 | `granted_seconds` | int64 | | Ro: 累计授权秒数 | `180` |
 | `used_seconds` | int64 | | Ro: 累计使用秒数 | `123` |
-| `charging_type` | string | | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` |
+| `charging_type` | string | | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` / `"sms_event"` |
 | `started_at` | string | ✓ | 会话开始时间（ISO 8601） | `"2026-07-12T10:00:00Z"` |
 | `last_update_at` | string | ✓ | 最后更新时间 | `"2026-07-12T10:05:00Z"` |
 | `closed_at` | string | | 会话关闭时间（仅 state=closed） | `"2026-07-12T10:30:00Z"` |
@@ -452,13 +474,15 @@ db.ocs_reservations.find({ overuse_octets: { $gt: 0 } })
 | `input_octets` | int64 | ✓ | 下行流量（字节） | `123456` |
 | `output_octets` | int64 | ✓ | 上行流量（字节） | `654321` |
 | `total_octets` | int64 | ✓ | 总流量 = input + output | `777777` |
-| `charging_type` | string | | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` |
+| `charging_type` | string | | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` / `"sms_event"` |
 | `interface_type` | string | | 接口类型 | `"gy"` / `"ro"` |
 | `charged` | bool | ✓ | 是否实际扣费（free 类型为 false） | `true` |
 | `result_code` | int32 | | Diameter Result-Code | `2001` |
 | `granted_octets` | int64 | | Gy: 本次授权字节数 | `10485760` |
 | `granted_seconds` | int64 | | Ro: 本次授权秒数 | `60` |
 | `used_seconds` | int64 | | Ro: 本次使用秒数 | `45` |
+| `used_events` | int64 | | SMS: 本次使用事件数 | `1` |
+| `granted_events` | int64 | | SMS: 本次授权事件数 | `1` |
 | `service_context_id` | string | | Ro: Service-Context-Id | `"ext.001.417.8.32260@3gpp.org"` |
 | `validity_time` | int32 | | 授权有效期（秒） | `300` |
 | `final_unit` | bool | | 是否为最后授权 | `false` |
@@ -533,8 +557,8 @@ db.ocs_usage_records.find({ session_id: "xxx", cc_request_type: "TERMINATION" })
 | `apn` | string | ✓ | 匹配的 APN | `"internet"` |
 | `rating_group` | int64 | | Rating-Group ID（0=通配） | `1001` |
 | `service_identifier` | int64 | | Service-Identifier（0=通配） | `1` |
-| `charging_type` | string | ✓ | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` |
-| `unit` | string | | 计量单位 | `"bytes"` / `"seconds"` |
+| `charging_type` | string | ✓ | 计费类型 | `"data_volume"` / `"free"` / `"voice_time"` / `"sms_event"` |
+| `unit` | string | | 计量单位 | `"bytes"` / `"seconds"` / `"events"` |
 | `quota_per_grant` | int64 | | 每次授权字节数（覆盖 plan 级别） | `10485760` |
 | `validity_time` | int32/int64 | | 授权有效期秒数 | `300` |
 | `volume_threshold` | int64 | | 触发 CCR-U 的阈值 | `8388608` |

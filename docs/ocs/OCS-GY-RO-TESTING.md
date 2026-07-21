@@ -1,6 +1,6 @@
 # OCS Gy/Ro 测试手册
 
-Open5GS OCS Gy 数据计费与 Ro IMS 语音计费测试流程。
+Open5GS OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流程。
 
 ---
 
@@ -71,6 +71,9 @@ db.ocs_balances.updateOne(
     voice_used:NumberLong("0"),
     voice_reserved:NumberLong("0"),
     voice_available:NumberLong("3600"),
+    sms_total:NumberLong("100"),
+    sms_used:NumberLong("0"),
+    sms_available:NumberLong("100"),
     updated_at:new Date()
   }}
 )'
@@ -86,7 +89,7 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq .
 curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 ```
 
-预期：`data_available=10737418240`, `voice_available=3600`, `invariant_ok=true`, `billing ok=true`
+预期：`data_available=10737418240`, `voice_available=3600`, `sms_available=100`, `invariant_ok=true`, `billing ok=true`
 
 ---
 
@@ -262,7 +265,109 @@ Ro CCR-I no voice balance: imsi=417010000000003 voice_available=0
 
 ---
 
-## 6. Metrics 验证
+## 6. Ro SMS Event Charging 测试
+
+### 6.1 正常 SMS 扣费测试
+
+```bash
+# 确认 SMS 余额充足
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {sms_total, sms_used, sms_available}'
+
+# 从手机发送 1 条短信
+
+# 观察 OCS 日志
+grep -i "CCR-E\|EVENT_REQUEST\|sms_event\|sms_rg4001" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# 查看 SMS 余额变化
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {sms_used, sms_available, invariant_ok}'
+```
+
+预期：
+
+```text
+sms_used: 0 → 1
+sms_available: 100 → 99
+invariant_ok: true
+```
+
+验证 SMS usage record：
+
+```bash
+# 查询 SMS usage
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&charging_type=sms_event" | jq '.usage_info[-1]'
+
+# MongoDB 直接查询
+mongosh open5gs --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).sort({created_at:-1}).limit(1).pretty()'
+```
+
+预期字段：
+
+```text
+cc_request_type: "EVENT"
+charging_type: "sms_event"
+tariff_rule_id: "sms_rg4001_si1"
+used_events: 1
+granted_events: 1
+result_code: 2001
+charged: true
+```
+
+### 6.2 SMS 0 余额拒绝测试
+
+```bash
+# 设置 SMS 余额为 0
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    sms_total:NumberLong("100"),
+    sms_used:NumberLong("100"),
+    sms_available:NumberLong("0"),
+    updated_at:new Date()
+  }}
+)'
+
+# 验证 billing-check
+mongosh open5gs misc/tools/ocs-check-billing.js
+
+# 从手机发送 1 条短信（预期发送失败）
+
+# 检查 OCS 日志
+grep -i "4012\|CREDIT_LIMIT\|sms_available=0" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：
+
+```text
+OCS 返回 DIAMETER_CREDIT_LIMIT_REACHED (4012)
+S-CSCF 返回 402 Payment Required
+手机短信发送失败
+sms_used 不增加（仍为 100）
+sms_available 不为负（仍为 0）
+```
+
+### 6.3 恢复 SMS 余额
+
+```bash
+# 恢复 SMS 余额
+mongosh open5gs --eval '
+db.ocs_balances.updateOne(
+  {imsi:"417010000000003"},
+  {$set:{
+    sms_total:NumberLong("100"),
+    sms_used:NumberLong("0"),
+    sms_available:NumberLong("100"),
+    updated_at:new Date()
+  }}
+)'
+
+# 验证
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+---
+
+## 7. Metrics 验证
 
 ```bash
 # 全部 Ro metrics
@@ -288,6 +393,11 @@ Ro metrics 列表：
 | `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
 | `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
 
+**SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint，但 SMS 专用 Prometheus metrics 暂未实现。SMS 扣费数据可通过以下方式查询：
+- `/balance-info` → `sms_total/sms_used/sms_available`
+- `/usage-info?charging_type=sms_event` → SMS usage records
+- `/billing-check` → sms invariant 检查
+
 Gy metrics 列表：
 
 | 指标 | 类型 | 说明 |
@@ -303,7 +413,7 @@ Gy metrics 列表：
 
 ---
 
-## 7. Endpoint 验证
+## 8. Endpoint 验证
 
 ### 健康检查
 
@@ -364,7 +474,7 @@ curl -s "http://127.0.0.17:9090/usage-info?charged=true" | jq .
 
 ---
 
-## 8. MongoDB 常用查询
+## 9. MongoDB 常用查询
 
 ```bash
 # 查看余额
@@ -391,7 +501,7 @@ mongosh open5gs --eval 'db.ocs_events.find({imsi:"417010000000003"}).sort({creat
 
 ---
 
-## 9. 余额恢复命令
+## 10. 余额恢复命令
 
 测试后恢复余额到初始状态：
 
@@ -408,6 +518,9 @@ db.ocs_balances.updateOne(
     voice_used:NumberLong("0"),
     voice_reserved:NumberLong("0"),
     voice_available:NumberLong("3600"),
+    sms_total:NumberLong("100"),
+    sms_used:NumberLong("0"),
+    sms_available:NumberLong("100"),
     updated_at:new Date()
   }}
 )'
@@ -424,7 +537,7 @@ mongosh open5gs misc/tools/ocs-check-billing.js
 
 ---
 
-## 10. 抓包命令
+## 11. 抓包命令
 
 ```bash
 # 抓 Diameter 流量

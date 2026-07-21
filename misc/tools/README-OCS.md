@@ -43,6 +43,7 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 | `internet_rg1001_si1` | internet | 1001 | 1 | data_volume | octets |
 | `ims_rg2001_si2` | ims | 2001 | 2 | free | octets |
 | `voice_rg3001_si1` | ims | 3001 | 1 | voice_time | seconds |
+| `sms_rg4001_si1` | ims | 4001 | 1 | sms_event | events |
 
 ### 注意
 
@@ -73,6 +74,7 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 |---|--------|------|
 | 1 | balance invariant | `data_total = data_used + data_reserved + data_available` |
 | 1b | voice invariant | `voice_total = voice_used + voice_reserved + voice_available`（仅 voice_total>0 时检查） |
+| 1c | sms invariant | `sms_total = sms_used + sms_available`（仅 sms_total>0 时检查） |
 | 2 | subscriber/balance | 每个 subscriber 有对应 balance 文档 |
 | 3 | active reservation → active session | active reservation 必须有对应 active session |
 | 4 | closed session → no active reservation | closed session 不应有 active reservation |
@@ -138,12 +140,13 @@ OCS_IMSI=417010000000003 OCS_RESET_BALANCE=1 mongosh open5gs misc/tools/ocs-seed
 | `OCS_PLAN_ID` | `plan_default_10gb` | 套餐 ID |
 | `OCS_DATA_TOTAL` | `10737418240` | 总额度（bytes，默认 10GB） |
 | `OCS_VOICE_TOTAL` | `3600` | 语音总额度（秒，默认 3600） |
+| `OCS_SMS_TOTAL` | `100` | SMS 总条数（默认 100） |
 | `OCS_RESET_BALANCE` | (无) | 设为 `1` 重置余额到初始状态 |
 
 ### 初始数据
 
-- 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB；语音 3600 秒，每 grant 60 秒
-- 规则：internet=data_volume（收费），ims=free（免费），voice=voice_time（语音计费）
+- 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB；语音 3600 秒，每 grant 60 秒；SMS 100 条
+- 规则：internet=data_volume（收费），ims=free（免费），voice=voice_time（语音计费），sms=sms_event（短信计费）
 - 索引：7 个 collection 全部创建唯一索引
 
 ---
@@ -373,9 +376,10 @@ mongosh open5gs misc/tools/ocs-manage-tariff.js
 |---|--------|------|
 | 1 | rule_id_unique | rule_id 是否唯一 |
 | 2 | apn_exists | apn 是否非空 |
-| 3 | charging_type_valid | charging_type 是否为 data_volume / free |
+| 3 | charging_type_valid | charging_type 是否为 data_volume / free / voice_time / sms_event |
 | 4 | data_volume_quota_fields | data_volume 规则是否有 quota_per_grant / validity_time / volume_threshold |
 | 4b | voice_time_quota_fields | voice_time 规则是否有 quota_per_grant / validity_time / unit=seconds |
+| 4c | sms_event_fields | sms_event 规则是否有 unit=events |
 | 5 | free_rule_note | 提示 free 规则不创建 reservation |
 | 6 | no_duplicate_match | 是否存在重复匹配规则 |
 | 7 | default_internet_rule | internet APN 是否有 active data_volume 规则 |
@@ -499,7 +503,7 @@ OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/
 1. **不要在 active reservation 存在时随意 reset 或 adjust** — 可能导致账务不一致
 2. **真实执行前先 dry-run** — 所有工具默认 dry-run，确认无误再加 `OCS_CONFIRM_*=1`
 3. **真实执行后必须运行 `ocs-check-billing.js`** — 验证 invariant 未被破坏
-4. **不要手动改 `data_used`/`data_reserved`/`data_available` 或 `voice_used`/`voice_reserved`/`voice_available`** — 除非理解 invariant：`total = used + reserved + available`
+4. **不要手动改 `data_used`/`data_reserved`/`data_available` 或 `voice_used`/`voice_reserved`/`voice_available` 或 `sms_used`/`sms_available`** — 除非理解 invariant：`total = used + reserved + available`（SMS 无 reserved）
 5. **生产环境建议先备份 MongoDB** — `mongodump --db open5gs --out /backup/`
 6. **审计记录** — 所有真实调整都写入 `ocs_events`，可用于追溯
 
@@ -547,6 +551,11 @@ curl -s http://127.0.0.17:9090/metrics | head -50
 | `ocs_ro_reservations_active` | gauge | 活跃 Ro reservation 数 |
 | `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
 | `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
+
+**SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint，但 SMS 专用 Prometheus metrics 暂未实现。SMS 扣费数据可通过以下方式查询：
+- `/balance-info` → `sms_total/sms_used/sms_available`
+- `/usage-info?charging_type=sms_event` → SMS usage records
+- `/billing-check` → sms invariant 检查
 
 可用于 Prometheus/Grafana 接入。
 
@@ -605,7 +614,10 @@ curl -s "http://127.0.0.17:9090/balance-info?page=0&page_size=20" | jq .
 | `voice_used` | 语音已使用（秒） |
 | `voice_reserved` | 语音已预留（秒） |
 | `voice_available` | 语音可用额度（秒） |
-| `invariant_ok` | data + voice invariant 均通过 |
+| `sms_total` | SMS 总条数 |
+| `sms_used` | SMS 已使用条数 |
+| `sms_available` | SMS 可用条数 |
+| `invariant_ok` | data + voice + sms invariant 均通过 |
 
 ### Session 查询
 
@@ -654,7 +666,7 @@ curl -s "http://127.0.0.17:9090/reservation-info?apn=internet&page=0&page_size=2
 
 ### Usage 查询
 
-查看 CCR-I/U/T usage record、扣费记录、IMS free usage。
+查看 CCR-I/U/T/E usage record、扣费记录、IMS free usage、SMS event usage。
 
 ```bash
 # 按 IMSI 查询
@@ -674,6 +686,12 @@ curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq .
 
 # Ro CCR-U usage 过滤
 curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&cc_request_type=UPDATE" | jq .
+
+# SMS event usage 过滤
+curl -s "http://127.0.0.17:9090/usage-info?charging_type=sms_event" | jq .
+
+# SMS event usage 按 interface_type 过滤
+curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&charging_type=sms_event" | jq .
 ```
 
 可过滤字段：`imsi`、`apn`、`session_id`、`cc_request_type`、`charged`、`interface_type`、`page`、`page_size`
@@ -714,7 +732,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 
 | 检查项 | 说明 |
 |--------|------|
-| `balance_invariant` | `data_total == data_used + data_reserved + data_available` + voice invariant |
+| `balance_invariant` | `data_total == data_used + data_reserved + data_available` + voice invariant + sms invariant |
 | `subscriber_balance` | subscriber/balance 对应关系 |
 | `active_reservation_session` | active reservation 必须有 active session |
 | `closed_session_no_active_reservation` | closed session 不应有 active reservation |
@@ -805,7 +823,7 @@ curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq .
 | `plan_exists` | plan_id 存在 |
 | `rule_id_unique` | rule_id 无重复 |
 | `apn_exists` | apn 不为空 |
-| `charging_type_valid` | charging_type 为 data_volume 或 free |
+| `charging_type_valid` | charging_type 为 data_volume 或 free 或 voice_time 或 sms_event |
 | `data_volume_fields` | data_volume 规则 quota_per_grant>0, validity_time>0, volume_threshold>=0 |
 | `rating_group` | rating_group >= 0 |
 | `service_identifier` | service_identifier >= 0 |
