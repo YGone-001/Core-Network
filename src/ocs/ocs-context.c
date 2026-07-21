@@ -260,8 +260,6 @@ int ocs_context_parse_config(void)
                                 ogs_warn("unknown key `%s`", fd_key);
                         }
                     }
-                } else if (!strcmp(ocs_key, "gy")) {
-                    /* gy config handled elsewhere; skip here */
                 } else if (!strcmp(ocs_key, "metrics")) {
                     /* handle config in metrics library */
                 } else
