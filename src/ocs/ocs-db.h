@@ -411,6 +411,7 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
  */
 int ocs_db_list_reservations(const char *imsi, const char *state,
         const char *apn, const char *session_id,
+        const char *interface_type,
         ocs_db_reservation_t *out, size_t max_out, size_t *total_count);
 
 /*

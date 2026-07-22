@@ -25,11 +25,13 @@
  *        ?state=active           (optional)
  *        ?apn=internet           (optional)
  *        ?session_id=...         (optional)
+ *        ?interface_type=gy|ro   (optional)
  *        ?page=0&page_size=20   (optional, paginated list)
  *
  * curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003" | jq .
  * curl -s "http://127.0.0.17:9090/reservation-info?state=active" | jq .
  * curl -s "http://127.0.0.17:9090/reservation-info?session_id=xxx" | jq .
+ * curl -s "http://127.0.0.17:9090/reservation-info?interface_type=gy" | jq .
  */
 
 #include <string.h>
@@ -118,23 +120,26 @@ size_t ocs_dump_reservation_info(struct MHD_Connection *connection,
     const char *state = NULL;
     const char *apn = NULL;
     const char *sid = NULL;
+    const char *interface_type = NULL;
 
     if (connection) {
         imsi = get_query_param(connection, "imsi");
         state = get_query_param(connection, "state");
         apn = get_query_param(connection, "apn");
         sid = get_query_param(connection, "session_id");
+        interface_type = get_query_param(connection, "interface_type");
     }
     if (imsi && !*imsi) imsi = NULL;
     if (state && !*state) state = NULL;
     if (apn && !*apn) apn = NULL;
     if (sid && !*sid) sid = NULL;
+    if (interface_type && !*interface_type) interface_type = NULL;
 
     /*
      * When a single-field IMSI filter is given (and no other filters),
      * we bypass pagination. Otherwise use pager.
      */
-    const bool single_imsi = (imsi != NULL && !state && !apn && !sid);
+    const bool single_imsi = (imsi != NULL && !state && !apn && !sid && !interface_type);
     const bool use_pager = !single_imsi;
 
     size_t start_index = 0;
@@ -157,7 +162,7 @@ size_t ocs_dump_reservation_info(struct MHD_Connection *connection,
 
     size_t total_count = 0;
     int rv = ocs_db_list_reservations(
-            single_imsi ? imsi : NULL, state, apn, sid,
+            single_imsi ? imsi : NULL, state, apn, sid, interface_type,
             resv, fetch_limit > RESERVATION_INFO_MAX_BUF ? RESERVATION_INFO_MAX_BUF : fetch_limit,
             &total_count);
     if (rv != OGS_OK) {

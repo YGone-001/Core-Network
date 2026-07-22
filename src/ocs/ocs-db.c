@@ -2887,7 +2887,51 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
         has_filter = true;
     }
     if (interface_type && *interface_type) {
-        BSON_APPEND_UTF8(query, "interface_type", interface_type);
+        if (strcmp(interface_type, "gy") == 0) {
+            /*
+             * Historical Gy sessions lack interface_type field.
+             * Match: interface_type="gy" OR
+             *        (no interface_type AND no charging_type AND apn exists)
+             * Ro has interface_type="ro" + charging_type="voice_time".
+             * SMS events never create sessions.
+             */
+            bson_t or_arr;
+            bson_t or_doc0, or_doc1, and_arr, and_d0, and_d1, and_d2,
+                    exists_f, ne_obj, apn_exists;
+
+            bson_init(&or_arr);
+
+            /* {interface_type: "gy"} */
+            bson_append_document_begin(&or_arr, "0", -1, &or_doc0);
+            BSON_APPEND_UTF8(&or_doc0, "interface_type", "gy");
+            bson_append_document_end(&or_arr, &or_doc0);
+
+            /* {interface_type: {$exists:false}, charging_type: {$exists:false}, apn: {$ne:""}} */
+            bson_append_document_begin(&or_arr, "1", -1, &or_doc1);
+            BSON_APPEND_ARRAY_BEGIN(&or_doc1, "$and", &and_arr);
+            bson_append_document_begin(&and_arr, "0", -1, &and_d0);
+            bson_append_document_begin(&and_d0, "interface_type", -1, &exists_f);
+            BSON_APPEND_BOOL(&exists_f, "$exists", false);
+            bson_append_document_end(&and_d0, &exists_f);
+            bson_append_document_end(&and_arr, &and_d0);
+            bson_append_document_begin(&and_arr, "1", -1, &and_d1);
+            bson_append_document_begin(&and_d1, "charging_type", -1, &ne_obj);
+            BSON_APPEND_BOOL(&ne_obj, "$exists", false);
+            bson_append_document_end(&and_d1, &ne_obj);
+            bson_append_document_end(&and_arr, &and_d1);
+            bson_append_document_begin(&and_arr, "2", -1, &and_d2);
+            bson_append_document_begin(&and_d2, "apn", -1, &apn_exists);
+            BSON_APPEND_UTF8(&apn_exists, "$ne", "");
+            bson_append_document_end(&and_d2, &apn_exists);
+            bson_append_document_end(&and_arr, &and_d2);
+            bson_append_array_end(&or_doc1, &and_arr);
+            bson_append_document_end(&or_arr, &or_doc1);
+
+            BSON_APPEND_ARRAY(query, "$or", &or_arr);
+            bson_destroy(&or_arr);
+        } else {
+            BSON_APPEND_UTF8(query, "interface_type", interface_type);
+        }
         has_filter = true;
     }
     (void)has_filter;
@@ -2947,6 +2991,7 @@ int ocs_db_list_sessions(const char *imsi, const char *state, const char *apn,
 
 int ocs_db_list_reservations(const char *imsi, const char *state,
         const char *apn, const char *session_id,
+        const char *interface_type,
         ocs_db_reservation_t *out, size_t max_out, size_t *total_count)
 {
     ocs_context_t *ctx = ocs_self();
@@ -2971,6 +3016,35 @@ int ocs_db_list_reservations(const char *imsi, const char *state,
         BSON_APPEND_UTF8(query, "apn", apn);
     if (session_id && *session_id)
         BSON_APPEND_UTF8(query, "session_id", session_id);
+    if (interface_type && *interface_type) {
+        if (strcmp(interface_type, "gy") == 0) {
+            /*
+             * Historical Gy reservations lack interface_type field.
+             * All have charging_type="data_volume".
+             * Ro has interface_type="ro". SMS never creates reservations.
+             */
+            bson_t or_arr;
+            bson_t or_doc0, or_doc1, exists_f;
+
+            bson_init(&or_arr);
+
+            bson_append_document_begin(&or_arr, "0", -1, &or_doc0);
+            BSON_APPEND_UTF8(&or_doc0, "interface_type", "gy");
+            bson_append_document_end(&or_arr, &or_doc0);
+
+            bson_append_document_begin(&or_arr, "1", -1, &or_doc1);
+            bson_append_document_begin(&or_doc1, "interface_type", -1, &exists_f);
+            BSON_APPEND_BOOL(&exists_f, "$exists", false);
+            bson_append_document_end(&or_doc1, &exists_f);
+            BSON_APPEND_UTF8(&or_doc1, "charging_type", "data_volume");
+            bson_append_document_end(&or_arr, &or_doc1);
+
+            BSON_APPEND_ARRAY(query, "$or", &or_arr);
+            bson_destroy(&or_arr);
+        } else {
+            BSON_APPEND_UTF8(query, "interface_type", interface_type);
+        }
+    }
 
     ogs_thread_mutex_lock(&ctx->db_lock);
 
