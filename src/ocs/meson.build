@@ -34,6 +34,7 @@ libocs_sources = files('''
     billing-check.h
     tariff-info.h
     tariff-check.h
+    session-lifecycle.h
 
     ocs-init.c
     ocs-context.c
@@ -53,6 +54,7 @@ libocs_sources = files('''
     billing-check.c
     tariff-info.c
     tariff-check.c
+    session-lifecycle.c
     ../../lib/metrics/prometheus/json_pager.c
 '''.split())
 

@@ -57,6 +57,12 @@ typedef enum ocs_metric_type_global_s {
     /* Ro SMS-specific gauges */
     OCS_METR_GLOB_GAUGE_RO_SMS_AVAILABLE,
     OCS_METR_GLOB_GAUGE_RO_SMS_USED,
+    /* Session lifecycle counters */
+    OCS_METR_GLOB_CTR_LIFECYCLE_SAFE,
+    OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY,
+    OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED,
+    /* Session lifecycle gauges */
+    OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES,
     _OCS_METR_GLOB_MAX,
 } ocs_metric_type_global_t;
 extern ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];

@@ -689,18 +689,60 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balanc
 
 ---
 
+## 26. Session lifecycle scan blocked all sessions
+
+**现象**：OCS 日志中出现 `session lifecycle scan: blocked_total=N`，大量 session 被标记为 BLOCKED。
+
+**常见原因**：
+- `BALANCE_INVARIANT_MISMATCH`：balance 不等式不成立（data_total != data_used + data_reserved + data_available）
+- `ACTIVE_RESERVATION_NOT_IN_BALANCE`：active reservation 关联的 session 在 balance 中无对应数据
+- `BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION`：balance.data_reserved > 0 但找不到任何 active reservation
+- `DUPLICATE_ACTIVE_RESERVATION`：同一 session 存在多个 active reservation
+- `MISSING_ACTIVITY_TIMESTAMP`：session 缺少 last_update_at 或 started_at 字段
+
+**检查命令**：
+
+```bash
+# 查看 lifecycle 扫描结果
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+
+# 查看 balance invariant
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="balance_invariant")'
+
+# 查看 active reservation 与 session 对应关系
+curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="active_reservation_session")'
+
+# 直接检查 MongoDB balance
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+
+# 检查 active reservations
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=active" | jq .
+```
+
+**修复方向**：
+- `BALANCE_INVARIANT_MISMATCH`：使用 `ocs-adjust-balance.js` 修正余额，使 invariant 成立
+- `ACTIVE_RESERVATION_NOT_IN_BALANCE`：关闭残留 session 或清理 orphan reservation
+- `BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION`：修正 balance.data_reserved 或恢复缺失的 reservation
+- `DUPLICATE_ACTIVE_RESERVATION`：关闭重复的 active reservation，只保留一个
+- `MISSING_ACTIVITY_TIMESTAMP`：旧数据可能缺少时间戳字段，手动补充或忽略
+
+**注意**：当 dry_run=true 时，BLOCKED 标记仅用于日志和 metrics，不会修改数据库。确认问题后可手动修复或关闭 dry_run 启用自动清理。
+
+---
+
 ## 通用排障流程
 
 ```text
 1. curl /ocs-info                              — 确认 ocsd 健康
-2. curl /metrics | grep '^ocs_'               — 确认所有 metrics（Gy 8 + Ro 17 = 25）
+2. curl /metrics | grep '^ocs_'               — 确认所有 metrics（Gy 12 + Ro 17 = 29）
 3. curl /balance-info?imsi=...                 — 查看余额与 invariant_ok
 4. curl /session-info?interface_type=ro        — 查看 Ro session
 5. curl /usage-info?interface_type=ro          — 查看 Ro usage
 6. curl /usage-info?charging_type=sms_event    — 查看 SMS usage
 7. curl /billing-check?imsi=...               — 账务一致性检查
 8. curl /tariff-check?plan_id=...             — tariff 规则检查
-9. grep "Ro CCR\|Ro CCA\|CCR-E" ocs.log       — 查看 Ro/SMS CCR 处理
-10. tcpdump port 3892                          — 抓包分析
-11. mongosh 直接查 DB                          — 底层数据验证
+9. curl /session-lifecycle-info                — 查看 lifecycle 扫描结果
+10. grep "Ro CCR\|Ro CCA\|CCR-E" ocs.log       — 查看 Ro/SMS CCR 处理
+11. tcpdump port 3892                          — 抓包分析
+12. mongosh 直接查 DB                          — 底层数据验证
 ```

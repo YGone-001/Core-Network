@@ -332,3 +332,79 @@ ocs-info: status=ok, diameter=gy, mongodb=connected
 日志: CONNECTED TO 'smf.epc.mnc001.mcc417.3gppnetwork.org'
 日志: CONNECTED TO 'scscf.ims.mnc001.mcc417.3gppnetwork.org'
 ```
+
+---
+
+## 12. Session Lifecycle Manager 配置
+
+OCS 内置一个 session lifecycle scanner，可在启动时扫描 active sessions 和 reservations 的一致性状态。当前版本默认以 dry-run 模式运行，不修改数据库。
+
+### ocs.yaml 配置
+
+在 `ocs.gy` 下添加 `session_lifecycle` 段：
+
+```yaml
+ocs:
+  gy:
+    enabled: true
+    quota_per_grant: 10485760
+    validity_time: 300
+    volume_threshold: 8388608
+
+    session_lifecycle:
+      enabled: true
+      dry_run: true
+      startup_scan: true
+      periodic_scan: false
+      inactivity_timeout: 3600
+      very_stale_timeout: 86400
+      max_lifetime: 86400
+      fui_grace_timeout: 300
+      scan_interval: 600
+```
+
+### 参数说明
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `enabled` | false | 是否启用 session lifecycle scanner |
+| `dry_run` | true | dry-run 模式下不写入数据库，仅记录扫描结果 |
+| `startup_scan` | true | OCS 启动时执行一次扫描 |
+| `periodic_scan` | false | 是否启用周期扫描（当前建议保持 false） |
+| `inactivity_timeout` | 3600 | 超过此秒数无活动的 session 标记为 suspect |
+| `very_stale_timeout` | 86400 | 超过此秒数无活动的 session 标记为 very_stale |
+| `max_lifetime` | 86400 | session 最大生存时间（秒） |
+| `fui_grace_timeout` | 300 | FUI (Final-Unit-Indication) 后的宽限期（秒） |
+| `scan_interval` | 600 | 周期扫描间隔（秒），仅 periodic_scan=true 时生效 |
+
+### Session 新鲜度分类
+
+scanner 根据 session 最后活动时间将 active session 分为四类：
+
+| 分类 | 条件 | 含义 |
+|------|------|------|
+| fresh | last_activity <= 600s | 正常活跃 session |
+| suspect | 600s < last_activity <= 3600s | 可能异常，需关注 |
+| stale | 3600s < last_activity <= 86400s | 疑似残留 session |
+| very_stale | last_activity > 86400s | 几乎确定是残留 session |
+
+### BLOCKED 原因分类
+
+当 scanner 检测到 session 或 reservation 存在一致性问题时，会标记为 BLOCKED 并记录具体原因：
+
+| BLOCKED 原因 | 说明 |
+|--------------|------|
+| `BALANCE_INVARIANT_MISMATCH` | balance 不等式不成立 |
+| `ACTIVE_RESERVATION_NOT_IN_BALANCE` | active reservation 的 session 在 balance 中找不到对应数据 |
+| `BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVANCE` | balance.data_reserved > 0 但没有对应的 active reservation |
+| `DUPLICATE_ACTIVE_RESERVATION` | 同一 session 存在多个 active reservation |
+| `MISSING_ACTIVITY_TIMESTAMP` | session 缺少 last_update_at 或 started_at 字段 |
+
+### 干预期望
+
+```text
+1. startup_scan=true + dry_run=true 时：OCS 启动扫描一次，结果写入日志，不修改 DB
+2. 通过 /session-lifecycle-info endpoint 查看扫描结果
+3. 确认无误后，可将 dry_run 设为 false 启用自动清理（谨慎操作）
+4. periodic_scan=true 时按 scan_interval 周期扫描（当前建议保持 false）
+```

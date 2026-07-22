@@ -563,6 +563,15 @@ Ro SMS metrics 列表：
 | `ocs_ro_sms_available` | gauge | 所有用户 sms_available 总和 |
 | `ocs_ro_sms_used` | gauge | 所有用户 sms_used 总和 |
 
+Session Lifecycle metrics 列表：
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `ocs_gy_lifecycle_safe_total` | counter | lifecycle 扫描 safe session 总数 |
+| `ocs_gy_lifecycle_session_only_total` | counter | lifecycle 扫描仅 session 无 reservation 总数 |
+| `ocs_gy_lifecycle_blocked_total` | counter | lifecycle 扫描 BLOCKED session 总数 |
+| `ocs_gy_lifecycle_candidates` | gauge | lifecycle 可清理候选 session 数 |
+
 **SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint 和 Prometheus metrics。Counter 为进程生命周期累计值（重启归零），Gauge 由 MongoDB 周期同步（每 10 秒）。Gauge 为所有 subscriber 聚合值，不带 IMSI label。SMS 扣费数据可通过以下方式查询：
 - `/metrics` → `ocs_ro_sms_*` 指标
 - `/balance-info` → `sms_total/sms_used/sms_available`
@@ -570,6 +579,18 @@ Ro SMS metrics 列表：
 - `/billing-check` → sms invariant 检查
 
 可用于 Prometheus/Grafana 接入。
+
+### Session Lifecycle 查询
+
+查看 session lifecycle scanner 的扫描结果（只读，不修改数据库）。
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+```
+
+返回字段：`enabled`、`dry_run`、`startup_scan`、`periodic_scan`、`last_scan_at`、`sessions_scanned`、`reservations_scanned`、`safe_total`、`session_only_total`、`blocked_total`、`candidates`
+
+**注意**：当 dry_run=true 时，scanner 仅记录扫描结果，不修改数据库。
 
 ### 健康检查
 

@@ -422,6 +422,10 @@ Gy metrics 列表：
 | `ocs_ccr_terminate_total` | counter | Gy CCR-T 总数 |
 | `ocs_fui_returned_total` | counter | Gy FUI 返回总数 |
 | `ocs_idempotent_replay_total` | counter | Gy 幂等重放总数 |
+| `ocs_gy_lifecycle_safe_total` | counter | lifecycle 扫描 safe session 总数 |
+| `ocs_gy_lifecycle_session_only_total` | counter | lifecycle 扫描仅 session 无 reservation 总数 |
+| `ocs_gy_lifecycle_blocked_total` | counter | lifecycle 扫描 BLOCKED session 总数 |
+| `ocs_gy_lifecycle_candidates` | gauge | lifecycle 可清理候选 session 数 |
 
 ---
 
@@ -549,7 +553,78 @@ mongosh open5gs misc/tools/ocs-check-billing.js
 
 ---
 
-## 11. 抓包命令
+## 11. Session Lifecycle Scanner 验证
+
+### 11.1 检查扫描结果
+
+```bash
+# 查看 session lifecycle 扫描结果
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+```
+
+预期输出：
+
+```json
+{
+  "session_lifecycle": {
+    "enabled": true,
+    "dry_run": true,
+    "startup_scan": true,
+    "periodic_scan": false,
+    "last_scan_at": "...",
+    "sessions_scanned": 0,
+    "reservations_scanned": 0,
+    "safe_total": 0,
+    "session_only_total": 0,
+    "blocked_total": 0,
+    "candidates": 0
+  }
+}
+```
+
+### 11.2 验证 Lifecycle Metrics
+
+```bash
+# 查看 4 个 lifecycle metrics
+curl -s http://127.0.0.17:9090/metrics | grep 'ocs_gy_lifecycle_'
+```
+
+预期指标：
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `ocs_gy_lifecycle_safe_total` | counter | 扫描结果为 safe 的 session 总数 |
+| `ocs_gy_lifecycle_session_only_total` | counter | 仅有 session 无 reservation 的计数 |
+| `ocs_gy_lifecycle_blocked_total` | counter | 被 BLOCKED 的 session 总数 |
+| `ocs_gy_lifecycle_candidates` | gauge | 当前可清理的候选 session 数 |
+
+### 11.3 验证 Dry-Run 不修改 MongoDB
+
+```bash
+# 记录扫描前的 session 数量
+mongosh open5gs --eval 'db.ocs_sessions.countDocuments({state:"active"})'
+
+# 重启 OCS（触发 startup_scan）
+# ...
+
+# 再次检查 session 数量（应不变）
+mongosh open5gs --eval 'db.ocs_sessions.countDocuments({state:"active"})'
+```
+
+预期：dry_run=true 时，active session 数量不变，scanner 不写入任何数据。
+
+### 11.4 对比 JS 审计工具
+
+```bash
+# 使用 JS 审计工具扫描 stale sessions（只读）
+OCS_STALE_AFTER_SECONDS=3600 mongosh open5gs misc/tools/ocs-audit-stale-sessions.js
+```
+
+比较 JS 工具输出与 `/session-lifecycle-info` 的结果，确认一致性。
+
+---
+
+## 12. 抓包命令
 
 ```bash
 # 抓 Diameter 流量

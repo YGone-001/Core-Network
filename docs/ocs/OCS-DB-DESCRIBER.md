@@ -190,6 +190,11 @@ print("sms_invariant:", bal.sms_total == bal.sms_used + bal.sms_available);
 
 > **警告**：手动修改 `ocs_sessions` / `ocs_reservations` / `ocs_usage_records` 可能导致余额不变量破坏、
 > 幂等机制失效、或会话状态不一致。这些数据只应由 OCS 进程管理。
+>
+> **Session Lifecycle Scanner 读取说明**：OCS 内置的 session lifecycle scanner 在启动扫描（startup_scan）
+> 期间会以只读模式读取 `ocs_sessions`、`ocs_reservations` 和 `ocs_balances` 三个 collection，
+> 用于检测 stale session、orphan reservation 和 balance invariant 问题。当 dry_run=true 时，
+> scanner 不写入任何数据；仅在 dry_run=false 时才会对检测到的问题 session/reservation 执行清理操作。
 
 ---
 

@@ -196,6 +196,28 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_ro_sms_used",
         .description = "Current aggregate used SMS events across all subscribers",
     },
+    /* Session lifecycle counters */
+    [OCS_METR_GLOB_CTR_LIFECYCLE_SAFE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_safe_total",
+        .description = "Total sessions classified as safe to close",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_session_only_total",
+        .description = "Total sessions with no reservation, session-only close",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_blocked_total",
+        .description = "Total sessions blocked from auto-close due to account anomaly",
+    },
+    /* Session lifecycle gauges */
+    [OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_gy_lifecycle_candidates",
+        .description = "Number of stale/very_stale sessions found in last scan",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)

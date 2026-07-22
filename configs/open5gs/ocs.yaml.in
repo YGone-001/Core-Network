@@ -12,6 +12,17 @@ global:
 ocs:
   freeDiameter: @sysconfdir@/freeDiameter/ocs.conf
 
+  session_lifecycle:
+    enabled: true
+    dry_run: true
+    startup_scan: true
+    periodic_scan: false
+    inactivity_timeout: 3600
+    very_stale_timeout: 86400
+    max_lifetime: 86400
+    fui_grace_timeout: 300
+    scan_interval: 600
+
   metrics:
     server:
       - address: 127.0.0.17
