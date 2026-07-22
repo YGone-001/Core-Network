@@ -519,6 +519,7 @@ int ocs_db_count_active_subscribers(int64_t *count);
 int ocs_db_count_active_ro_sessions(int64_t *count);
 int ocs_db_count_active_ro_reservations(int64_t *count);
 int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_reserved);
+int ocs_db_get_sms_balance_summary(int64_t *sms_available, int64_t *sms_used);
 
 /* SMS event charging (Phase 30.1) */
 int ocs_db_debit_sms(const char *imsi, int64_t count);

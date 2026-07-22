@@ -1096,6 +1096,9 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     cc_request_type, cc_request_number);
         }
 
+        /* Count valid SMS CCR-E received */
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_SMS_CCR_EVENT);
+
         /* Idempotency check */
         if (ocs_db_find_sms_usage_exists(
                 sid ? (char *)sid : "", "EVENT", cc_request_number)) {
@@ -1103,6 +1106,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                      "session=%s cc_request_number=%d",
                     sid ? (char *)sid : "unknown",
                     cc_request_number);
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY);
             /* Return success (already debited) */
             return ocs_ro_send_error_cca(msg,
                     "DIAMETER_SUCCESS",
@@ -1122,6 +1127,10 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
             ogs_warn("[ocs] Ro CCR-E no sms balance: imsi=%s "
                      "sms_available=%ld",
                     imsi, (long)balance.sms_available);
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_CTR_RO_SMS_CREDIT_LIMIT_REACHED);
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_CTR_RO_CREDIT_LIMIT_REACHED);
             return ocs_ro_send_error_cca(msg,
                     "DIAMETER_CREDIT_LIMIT_REACHED",
                     cc_request_type, cc_request_number);
@@ -1129,6 +1138,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         /* Debit 1 SMS */
         ocs_db_debit_sms(imsi, 1);
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_SMS_EVENTS_CHARGED);
 
         /* Write usage record */
         ocs_db_insert_sms_usage(

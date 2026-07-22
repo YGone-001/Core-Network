@@ -3516,6 +3516,44 @@ int ocs_db_get_voice_balance_summary(int64_t *voice_available, int64_t *voice_re
 }
 
 /*
+ * Sum sms_available and sms_used across all subscribers.
+ * Missing fields treated as 0. Supports int32 and int64.
+ */
+int ocs_db_get_sms_balance_summary(int64_t *sms_available, int64_t *sms_used)
+{
+    ocs_context_t *ctx = ocs_self();
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_t *query;
+    int64_t total_avail = 0, total_used = 0;
+
+    if (!db_state.initialized || !sms_available || !sms_used)
+        return OGS_ERROR;
+
+    query = bson_new();
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.balance,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        total_avail += bson_get_int64(doc, "sms_available");
+        total_used += bson_get_int64(doc, "sms_used");
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    *sms_available = total_avail;
+    *sms_used = total_used;
+    return OGS_OK;
+}
+
+/*
  * SMS event charging: debit sms_used and decrease sms_available atomically.
  * count is typically 1 (one SMS = one event).
  */

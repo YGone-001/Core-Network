@@ -164,6 +164,38 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_ro_voice_reserved",
         .description = "Total voice seconds reserved across all subscribers",
     },
+    /* Ro SMS-specific counters */
+    [OCS_METR_GLOB_CTR_RO_SMS_CCR_EVENT] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_sms_ccr_event_total",
+        .description = "Total SMS Ro CCR-E requests received",
+    },
+    [OCS_METR_GLOB_CTR_RO_SMS_EVENTS_CHARGED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_sms_events_charged_total",
+        .description = "Total SMS events successfully charged",
+    },
+    [OCS_METR_GLOB_CTR_RO_SMS_CREDIT_LIMIT_REACHED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_sms_credit_limit_reached_total",
+        .description = "Total SMS events rejected due to insufficient balance",
+    },
+    [OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_ro_sms_idempotent_replay_total",
+        .description = "Total replayed SMS event requests handled idempotently",
+    },
+    /* Ro SMS-specific gauges */
+    [OCS_METR_GLOB_GAUGE_RO_SMS_AVAILABLE] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_sms_available",
+        .description = "Current aggregate available SMS events across all subscribers",
+    },
+    [OCS_METR_GLOB_GAUGE_RO_SMS_USED] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_ro_sms_used",
+        .description = "Current aggregate used SMS events across all subscribers",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)
@@ -230,6 +262,16 @@ void ocs_metrics_update_gauges_from_db(void)
                     OCS_METR_GLOB_GAUGE_RO_VOICE_AVAILABLE, (int)voice_avail);
             ocs_metrics_inst_global_set(
                     OCS_METR_GLOB_GAUGE_RO_VOICE_RESERVED, (int)voice_res);
+        }
+    }
+
+    {
+        int64_t sms_avail = 0, sms_used = 0;
+        if (ocs_db_get_sms_balance_summary(&sms_avail, &sms_used) == OGS_OK) {
+            ocs_metrics_inst_global_set(
+                    OCS_METR_GLOB_GAUGE_RO_SMS_AVAILABLE, (int)sms_avail);
+            ocs_metrics_inst_global_set(
+                    OCS_METR_GLOB_GAUGE_RO_SMS_USED, (int)sms_used);
         }
     }
 }

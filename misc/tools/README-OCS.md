@@ -552,7 +552,19 @@ curl -s http://127.0.0.17:9090/metrics | head -50
 | `ocs_ro_voice_available` | gauge | 所有用户 voice_available 总和 |
 | `ocs_ro_voice_reserved` | gauge | 所有用户 voice_reserved 总和 |
 
-**SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint，但 SMS 专用 Prometheus metrics 暂未实现。SMS 扣费数据可通过以下方式查询：
+Ro SMS metrics 列表：
+
+| 指标 | 类型 | 说明 |
+|------|------|------|
+| `ocs_ro_sms_ccr_event_total` | counter | 收到 SMS CCR-E 请求总数 |
+| `ocs_ro_sms_events_charged_total` | counter | 成功扣费 SMS 事件总数 |
+| `ocs_ro_sms_credit_limit_reached_total` | counter | SMS 余额不足拒绝总数 |
+| `ocs_ro_sms_idempotent_replay_total` | counter | SMS 幂等重放总数 |
+| `ocs_ro_sms_available` | gauge | 所有用户 sms_available 总和 |
+| `ocs_ro_sms_used` | gauge | 所有用户 sms_used 总和 |
+
+**SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint 和 Prometheus metrics。Counter 为进程生命周期累计值（重启归零），Gauge 由 MongoDB 周期同步（每 10 秒）。Gauge 为所有 subscriber 聚合值，不带 IMSI label。SMS 扣费数据可通过以下方式查询：
+- `/metrics` → `ocs_ro_sms_*` 指标
 - `/balance-info` → `sms_total/sms_used/sms_available`
 - `/usage-info?charging_type=sms_event` → SMS usage records
 - `/billing-check` → sms invariant 检查

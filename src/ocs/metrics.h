@@ -49,6 +49,14 @@ typedef enum ocs_metric_type_global_s {
     OCS_METR_GLOB_GAUGE_RO_RESERVATIONS_ACTIVE,
     OCS_METR_GLOB_GAUGE_RO_VOICE_AVAILABLE,
     OCS_METR_GLOB_GAUGE_RO_VOICE_RESERVED,
+    /* Ro SMS-specific counters */
+    OCS_METR_GLOB_CTR_RO_SMS_CCR_EVENT,
+    OCS_METR_GLOB_CTR_RO_SMS_EVENTS_CHARGED,
+    OCS_METR_GLOB_CTR_RO_SMS_CREDIT_LIMIT_REACHED,
+    OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY,
+    /* Ro SMS-specific gauges */
+    OCS_METR_GLOB_GAUGE_RO_SMS_AVAILABLE,
+    OCS_METR_GLOB_GAUGE_RO_SMS_USED,
     _OCS_METR_GLOB_MAX,
 } ocs_metric_type_global_t;
 extern ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];

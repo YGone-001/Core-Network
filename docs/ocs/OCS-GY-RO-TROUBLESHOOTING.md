@@ -657,11 +657,43 @@ curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq '.usage_info[
 
 ---
 
+## 25. SMS metrics 不变化
+
+**现象**：`ocs_ro_sms_ccr_event_total` 或 `ocs_ro_sms_events_charged_total` 始终为 0。
+
+**可能原因**：
+- 没有 SMS 事件发生
+- CCR-E 被 tariff 匹配拒绝（charging_type 不是 sms_event）
+- OCS 重启后 counter 归零
+
+**排查步骤**：
+
+```bash
+# 检查 SMS metrics
+curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ro_sms_'
+
+# 检查 OCS 日志中 CCR-E 处理
+grep "CCR-E\|sms debited\|no sms balance\|duplicate" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# 检查 SMS usage records
+curl -s "http://127.0.0.17:9090/usage-info?charging_type=sms_event" | jq .
+
+# 检查 SMS 余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].sms_available'
+```
+
+**注意**：
+- Counter 为进程生命周期累计值，OCS 重启后从 0 开始
+- Gauge 由 MongoDB 周期同步（每 10 秒），重启后自动恢复
+- `ocs_ro_sms_available` 和 `ocs_ro_sms_used` 不带 IMSI label，为所有 subscriber 聚合值
+
+---
+
 ## 通用排障流程
 
 ```text
 1. curl /ocs-info                              — 确认 ocsd 健康
-2. curl /metrics | grep '^ocs_ro_'             — 确认 Ro metrics
+2. curl /metrics | grep '^ocs_'               — 确认所有 metrics（Gy 8 + Ro 17 = 25）
 3. curl /balance-info?imsi=...                 — 查看余额与 invariant_ok
 4. curl /session-info?interface_type=ro        — 查看 Ro session
 5. curl /usage-info?interface_type=ro          — 查看 Ro usage
