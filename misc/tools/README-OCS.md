@@ -8,7 +8,7 @@ OCS（Online Charging System）运维工具集，用于账务检查、用户初�
 |------|------|------|
 | 部署手册 | `docs/ocs/OCS-GY-RO-DEPLOYMENT.md` | OCS 架构、配置、Diameter peer、build/install |
 | 测试手册 | `docs/ocs/OCS-GY-RO-TESTING.md` | Gy/Ro 完整测试流程、余额恢复、抓包 |
-| 排障手册 | `docs/ocs/OCS-GY-RO-TROUBLESHOOTING.md` | 19 个常见故障场景与修复方法 |
+| 排障手册 | `docs/ocs/OCS-GY-RO-TROUBLESHOOTING.md` | 27 个常见故障场景与修复方法 |
 | DB 字段说明 | `docs/ocs/OCS-DB-DESCRIBER.md` | 7 个 MongoDB Collection 完整字段定义 |
 | Ro 设计评估 | `docs/ocs/OCS-RO-DESIGN-EVALUATION.md` | Ro 接口设计评估报告（阶段 27.0） |
 | Ro 测试指南 | `docs/ocs/OCS-RO-MOCK-TEST.md` | Ro 测试方法与验证流程 |
@@ -22,6 +22,7 @@ OCS（Online Charging System）运维工具集，用于账务检查、用户初�
 | `ocs-reset-cycle.js` | 套餐周期重置 / 月度流量重置 | 高（重置余额） |
 | `ocs-adjust-balance.js` | 余额调整/充值/扣减 | 中（修改余额） |
 | `ocs-manage-tariff.js` | Tariff plan 管理/规则校验 | 低（默认 dry-run） |
+| `ocs-session-cleanup.js` | 单 session 手动安全清理 | 中（plan/apply 两阶段） |
 
 ## Tariff Rule 匹配规则
 
@@ -147,7 +148,8 @@ OCS_IMSI=417010000000003 OCS_RESET_BALANCE=1 mongosh open5gs misc/tools/ocs-seed
 
 - 套餐 `plan_default_10gb`：10GB 总量，每 grant 10MB；语音 3600 秒，每 grant 60 秒；SMS 100 条
 - 规则：internet=data_volume（收费），ims=free（免费），voice=voice_time（语音计费），sms=sms_event（短信计费）
-- 索引：7 个 collection 全部创建唯一索引
+- 索引：8 个 collection 全部创建唯一索引
+- `ocs_config`：保存 OCS 运行配置标记（如 `allow_manual_cleanup`），不保存密码或密钥
 
 ---
 
@@ -423,6 +425,119 @@ check_rules 输出 JSON：
 
 ---
 
+## 6. ocs-session-cleanup.js
+
+单 session 手动安全清理工具。采用 plan/apply 两阶段流程，确保操作前充分预览、操作后余额一致。
+
+### 用途
+
+- 手动清理单个卡住的 active session
+- 在 CCR-T 未到达时安全释放 session 和 reservation
+- 修复 lifecycle scanner 发现的 stale session
+
+### 前提条件
+
+- `ocs.yaml` 中 `session_lifecycle.allow_manual_cleanup` 设为 `true`（默认 `false`）
+- 执行时必须带 `OCS_ALLOW_MANUAL_OVERRIDE=1`
+
+### 命令
+
+```bash
+# Plan 模式（只读，预览清理计划）
+OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# Apply 模式（执行清理）
+OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="pgw.localdomain;123456;789" \
+  OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `OCS_SESSION_ID` | (无) | 目标 session_id（必填） |
+| `OCS_PLAN` | (无) | 设为 `1` 进入 plan 模式（只读） |
+| `OCS_APPLY` | (无) | 设为 `1` 进入 apply 模式（执行） |
+| `OCS_CONFIRM_SESSION_ID` | (无) | apply 模式时必须与 `OCS_SESSION_ID` 一致 |
+| `OCS_ALLOW_MANUAL_OVERRIDE` | (无) | 设为 `1` 允许执行（需配合 `allow_manual_cleanup: true`） |
+
+### 状态机
+
+```text
+session state:  active → closing → closed
+cleanup_stage:  CLAIMED → RESERVATION_CLOSED → BALANCE_UPDATED → SESSION_CLOSED → EVENT_WRITTEN
+```
+
+- `closing` 是中间状态，CCR-T handler 检测到此状态时跳过重复释放
+- `cleanup_token`（UUID）保证原子所有权，防止并发清理
+- Plan 有效期 60 秒，超时后 apply 拒绝执行
+
+### 清理行为
+
+| 步骤 | 操作 | 说明 |
+|------|------|------|
+| CLAIMED | 写入 cleanup_token | 原子抢占清理权 |
+| RESERVATION_CLOSED | 关闭 active reservation | 释放 data_reserved/voice_reserved |
+| BALANCE_UPDATED | 更新 balance | 确保 invariant 成立 |
+| SESSION_CLOSED | session state=closed | 关闭会话 |
+| EVENT_WRITTEN | 写入 ocs_events | 审计记录 `session_lifecycle_close` |
+
+### 幂等性
+
+- 已 closed 的 session 重复 apply 返回 `ALREADY_CLOSED`，不修改数据库
+- cleanup_stage 卡在中间状态时，重新 apply 会从断点继续
+
+### 安全规则
+
+- **BLOCKED session 不可清理**：有 balance/reservation 一致性问题的 session 被拒绝，无 `--force` 覆盖
+- **单 session 限制**：每次仅处理一个 session
+- **allow_manual_override 必须启用**：`allow_manual_cleanup` 默认 false，需显式开启
+- **session_id 双重确认**：apply 模式要求 `OCS_SESSION_ID` 和 `OCS_CONFIRM_SESSION_ID` 完全一致
+- **余额 invariant 强制**：每步操作后检查 invariant，失败则中止
+- **审计记录**：成功清理后写入 `ocs_events`（event_type=session_lifecycle_close）
+
+### 输出格式
+
+Plan 模式输出：
+
+```text
+=== PLAN ===
+session_id:  pgw.localdomain;123456;789
+state:       active
+imis:        417010000000003
+apn:         internet
+reservations: 1 active
+cleanup_steps:
+  1. close reservation (reserved=10485760)
+  2. update balance (release reserved -> available)
+  3. close session
+  4. write lifecycle event
+plan expires in 60 seconds
+```
+
+Apply 模式输出：
+
+```text
+=== APPLY ===
+[1/4] CLAIMED -> RESERVATION_CLOSED: reservation closed
+[2/4] RESERVATION_CLOSED -> BALANCE_UPDATED: balance invariant ok
+[3/4] BALANCE_UPDATED -> SESSION_CLOSED: session closed
+[4/4] SESSION_CLOSED -> EVENT_WRITTEN: event written
+DONE: session cleaned up successfully
+```
+
+### 注意
+
+- 该工具绕过 Diameter CCR-T 流程，仅用于运维紧急场景
+- 正常情况下 session 应由 SMF/PGW-C 发送 CCR-T 关闭
+- 清理后如果 UE 仍在使用，SMF 可能会重新发送 CCR-I 建立新 session
+- 建议在 plan 模式确认无误后再执行 apply
+
+---
+
 ## 推荐运维流程
 
 ### 新环境初始化
@@ -472,6 +587,24 @@ OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=10737418240 OCS_REASON="fix account" 
 
 # 3. 确认后执行
 OCS_IMSI=417010000000003 OCS_SET_AVAILABLE=10737418240 OCS_REASON="fix account" OCS_OPERATOR="admin" OCS_ALLOW_ACTIVE_RESERVATION=1 OCS_CONFIRM_ADJUST=1 mongosh open5gs misc/tools/ocs-adjust-balance.js
+
+# 4. 验证
+mongosh open5gs misc/tools/ocs-check-billing.js
+```
+
+### 手动 Session 清理
+
+```bash
+# 1. 查看 active sessions
+curl -s "http://127.0.0.17:9090/session-info?state=active" | jq .
+
+# 2. Plan（只读预览）
+OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# 3. 确认后 apply
+OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
 
 # 4. 验证
 mongosh open5gs misc/tools/ocs-check-billing.js
@@ -893,6 +1026,7 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | 余额调整 | `mongosh ... ocs-adjust-balance.js` | 充值/扣减，需 `OCS_CONFIRM_ADJUST=1` |
 | 账务检查/修复 | `mongosh ... ocs-check-billing.js` | 默认只读，`OCS_FIX=1` 修复 |
 | Tariff 管理 | `mongosh ... ocs-manage-tariff.js` | 查看/校验/新增/禁用规则，需 `OCS_CONFIRM_TARIFF=1` |
+| Session 清理 | `mongosh ... ocs-session-cleanup.js` | 单 session plan/apply 清理，需 `allow_manual_cleanup=true` |
 
 **不要通过 metrics endpoint 直接修改数据库。**
 
@@ -932,4 +1066,4 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | `ocs_sessions` | Diameter Gy 会话 |
 | `ocs_usage_records` | 流量使用记录 |
 | `ocs_reservations` | quota 预留记录 |
-| `ocs_events` | 审计事件（cycle_reset, balance_adjust） |
+| `ocs_events` | 审计事件（cycle_reset, balance_adjust, session_lifecycle_close） |

@@ -17,6 +17,7 @@ ocs:
     dry_run: true
     startup_scan: true
     periodic_scan: false
+    allow_manual_cleanup: false
     inactivity_timeout: 3600
     very_stale_timeout: 86400
     max_lifetime: 86400

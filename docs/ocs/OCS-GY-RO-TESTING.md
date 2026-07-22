@@ -624,7 +624,92 @@ OCS_STALE_AFTER_SECONDS=3600 mongosh open5gs misc/tools/ocs-audit-stale-sessions
 
 ---
 
-## 12. 抓包命令
+## 12. 手动单 Session 清理测试（ocs-session-cleanup.js）
+
+### 12.1 Plan 模式测试
+
+```bash
+# 获取一个 active session_id
+mongosh open5gs --eval 'db.ocs_sessions.findOne({state:"active"}, {session_id:1})'
+
+# Plan 模式（只读，不修改数据库）
+OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期输出：session 状态、balance 快照、reservation 列表、清理步骤预览。Plan 有效期 60 秒。
+
+### 12.2 Apply 模式测试
+
+```bash
+# 使用 plan 输出的 session_id 执行清理
+OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：
+- session state: active -> closing -> closed
+- reservation state: active -> closed
+- balance invariant 保持成立
+- ocs_events 写入 `session_lifecycle_close` 事件
+
+### 12.3 幂等测试
+
+```bash
+# 对已 closed 的 session 重复执行 apply
+OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：输出 `ALREADY_CLOSED`，不修改数据库。
+
+### 12.4 BLOCKED session 拒绝测试
+
+```bash
+# 查找 BLOCKED session（如果存在）
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle'
+
+# 尝试清理 BLOCKED session（预期被拒绝）
+OCS_SESSION_ID="<blocked_session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：工具拒绝清理 BLOCKED session，输出 BLOCKED 原因。
+
+### 12.5 allow_manual_cleanup 未启用时测试
+
+```yaml
+# 确保 ocs.yaml 中 allow_manual_cleanup: false（默认值）
+```
+
+```bash
+# 不带 OCS_ALLOW_MANUAL_OVERRIDE=1 执行
+OCS_SESSION_ID="<session_id>" OCS_PLAN=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：工具拒绝执行，提示 `allow_manual_cleanup` 未启用。
+
+### 12.6 验证 cleanup stage 记录
+
+清理成功后检查 MongoDB：
+
+```bash
+# 查看 session 的 cleanup 字段
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_token:1, cleanup_stage:1, state:1})'
+
+# 查看审计事件
+mongosh open5gs --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"}).sort({created_at:-1}).limit(1).pretty()'
+```
+
+预期：
+- `cleanup_stage`: EVENT_WRITTEN
+- `state`: closed
+- ocs_events 有 `session_lifecycle_close` 记录
+
+---
+
+## 13. 抓包命令
 
 ```bash
 # 抓 Diameter 流量

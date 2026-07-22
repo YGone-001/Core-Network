@@ -59,6 +59,7 @@ static ocs_lifecycle_config_t lc_config = {
     .dry_run = true,
     .startup_scan = true,
     .periodic_scan = false,
+    .allow_manual_cleanup = false,
     .inactivity_timeout = DEFAULT_INACTIVITY_TIMEOUT,
     .very_stale_timeout = DEFAULT_VERY_STALE_TIMEOUT,
     .max_lifetime = DEFAULT_MAX_LIFETIME,
@@ -562,6 +563,11 @@ void ocs_session_lifecycle_init(void)
     lc_summary.enabled = lc_config.enabled;
     lc_summary.dry_run = lc_config.dry_run;
     lc_summary.periodic_scan = lc_config.periodic_scan;
+
+    /* Write config marker to MongoDB so CLI tools can read it */
+    ocs_db_write_lifecycle_config(lc_config.enabled,
+            lc_config.dry_run, lc_config.periodic_scan,
+            lc_config.allow_manual_cleanup);
 }
 
 void ocs_session_lifecycle_startup_scan(void)
@@ -601,6 +607,8 @@ void ocs_session_lifecycle_parse_config(void *iter)
             lc_config.startup_scan = ogs_yaml_iter_bool(lc_iter);
         } else if (!strcmp(key, "periodic_scan")) {
             lc_config.periodic_scan = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "allow_manual_cleanup")) {
+            lc_config.allow_manual_cleanup = ogs_yaml_iter_bool(lc_iter);
         } else if (!strcmp(key, "inactivity_timeout")) {
             if (value) lc_config.inactivity_timeout = atoi(value);
         } else if (!strcmp(key, "very_stale_timeout")) {
@@ -653,6 +661,8 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     cJSON_AddBoolToObject(root, "enabled", s->enabled);
     cJSON_AddBoolToObject(root, "dry_run", s->dry_run);
     cJSON_AddBoolToObject(root, "periodic_scan", s->periodic_scan);
+    cJSON_AddBoolToObject(root, "allow_manual_cleanup",
+            lc_config.allow_manual_cleanup);
 
     if (s->last_scan_at[0])
         cJSON_AddStringToObject(root, "last_scan_at", s->last_scan_at);

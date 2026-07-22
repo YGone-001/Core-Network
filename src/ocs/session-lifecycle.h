@@ -129,6 +129,7 @@ typedef struct ocs_lifecycle_config_s {
     bool dry_run;
     bool startup_scan;
     bool periodic_scan;
+    bool allow_manual_cleanup;  /* default false; enables single-session cleanup CLI */
     int inactivity_timeout;     /* seconds, default 3600 */
     int very_stale_timeout;     /* seconds, default 86400 */
     int max_lifetime;           /* seconds, default 86400 */

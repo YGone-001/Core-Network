@@ -31,6 +31,7 @@ static struct {
         void *tariff_plan;  /* mongoc_collection_t* for ocs_tariff_plans */
         void *reservation;  /* mongoc_collection_t* for ocs_reservations */
         void *event;        /* mongoc_collection_t* for ocs_events */
+        void *config;       /* mongoc_collection_t* for ocs_config */
     } collection;
 } db_state;
 
@@ -111,12 +112,20 @@ int ocs_db_init(void)
         return OGS_ERROR;
     }
 
+    db_state.collection.config =
+        mongoc_client_get_collection(client, ogs_mongoc()->name,
+                "ocs_config");
+    if (!db_state.collection.config) {
+        ogs_error("Failed to open ocs_config collection");
+        return OGS_ERROR;
+    }
+
     db_state.initialized = true;
 
     ogs_info("[ocs] MongoDB collections initialized: "
              "ocs_sessions, ocs_usage_records, "
              "ocs_subscribers, ocs_balances, ocs_tariff_plans, "
-             "ocs_reservations, ocs_events");
+             "ocs_reservations, ocs_events, ocs_config");
 
     return OGS_OK;
 }
@@ -144,6 +153,9 @@ void ocs_db_final(void)
     if (db_state.collection.event)
         mongoc_collection_destroy(
                 (mongoc_collection_t *)db_state.collection.event);
+    if (db_state.collection.config)
+        mongoc_collection_destroy(
+                (mongoc_collection_t *)db_state.collection.config);
 
     db_state.initialized = false;
 }
@@ -1162,6 +1174,52 @@ int ocs_db_update_session(const char *session_id, int cc_request_number,
     return OGS_OK;
 }
 
+/*
+ * Get current state of a session by session_id.
+ * Fills state_buf with "active", "closing", "closed", etc.
+ * Returns OGS_OK if found, OGS_ERROR if not found or error.
+ */
+int ocs_db_get_session_state(const char *session_id,
+        char *state_buf, size_t state_buf_len)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !state_buf || state_buf_len == 0) return OGS_ERROR;
+
+    state_buf[0] = '\0';
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    opts = BCON_NEW(
+            "limit", BCON_INT64(1),
+            "projection", "{", "state", BCON_INT32(1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.session,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "state") &&
+            BSON_ITER_HOLDS_UTF8(&iter)) {
+            const char *s = bson_iter_utf8(&iter, NULL);
+            if (s) ogs_cpystrn(state_buf, s, state_buf_len);
+        }
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return state_buf[0] ? OGS_OK : OGS_ERROR;
+}
+
 int ocs_db_close_session(const char *session_id, uint64_t final_octets)
 {
     ocs_context_t *ctx = ocs_self();
@@ -1197,6 +1255,59 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
 
     bson_destroy(query);
     bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Write lifecycle config marker to MongoDB (ocs_config collection).
+ * Upserts a single document with key="session_lifecycle".
+ * CLI tools read this to verify allow_manual_cleanup state.
+ */
+int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("key", BCON_UTF8("session_lifecycle"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "enabled", BCON_BOOL(enabled),
+                "dry_run", BCON_BOOL(dry_run),
+                "periodic_scan", BCON_BOOL(periodic_scan),
+                "allow_manual_cleanup", BCON_BOOL(allow_manual_cleanup),
+                "updated_at", BCON_UTF8(timestamp),
+            "}",
+            "$setOnInsert",
+            "{",
+                "key", BCON_UTF8("session_lifecycle"),
+                "created_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.config,
+            MONGOC_UPDATE_UPSERT, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB write lifecycle config failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    ogs_info("[ocs] lifecycle config written to MongoDB: "
+             "enabled=%d dry_run=%d periodic_scan=%d allow_manual_cleanup=%d",
+            enabled, dry_run, periodic_scan, allow_manual_cleanup);
+
     return OGS_OK;
 }
 

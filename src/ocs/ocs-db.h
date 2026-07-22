@@ -265,6 +265,14 @@ int ocs_db_update_session(const char *session_id, int cc_request_number,
 
 int ocs_db_close_session(const char *session_id, uint64_t final_octets);
 
+/*
+ * Get current state of a session by session_id.
+ * Fills state_buf with "active", "closing", "closed", etc.
+ * Returns OGS_OK if found, OGS_ERROR if not found or error.
+ */
+int ocs_db_get_session_state(const char *session_id,
+        char *state_buf, size_t state_buf_len);
+
 int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,
@@ -458,6 +466,14 @@ void *ocs_db_get_tariff_plan_coll(void);
  * Returns OGS_ERROR on failure (count unchanged).
  */
 int ocs_db_count_active_sessions(int64_t *count);
+
+/*
+ * Write lifecycle config marker to MongoDB.
+ * Called on OCS startup so CLI tools can read the running config.
+ * Upserts a single document in ocs_config with key "session_lifecycle".
+ */
+int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

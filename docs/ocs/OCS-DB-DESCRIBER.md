@@ -358,6 +358,8 @@ print("invariant_ok:", sum == b.data_total);
 | `started_at` | string | ✓ | 会话开始时间（ISO 8601） | `"2026-07-12T10:00:00Z"` |
 | `last_update_at` | string | ✓ | 最后更新时间 | `"2026-07-12T10:05:00Z"` |
 | `closed_at` | string | | 会话关闭时间（仅 state=closed） | `"2026-07-12T10:30:00Z"` |
+| `cleanup_token` | string | | 手动清理的原子所有权令牌（`ocs-session-cleanup.js` 写入） | `"uuid-..."` |
+| `cleanup_stage` | string | | 手动清理进度 | `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` |
 
 ### 生命周期
 
@@ -365,7 +367,10 @@ print("invariant_ok:", sum == b.data_total);
 CCR-I → insert (state=active)
 CCR-U → update (cc_request_number++, used_total+=)
 CCR-T → update (state=closed, closed_at)
+手动清理 → active → closing → closed（通过 ocs-session-cleanup.js）
 ```
+
+**手动清理字段说明**：当使用 `ocs-session-cleanup.js` 执行手动清理时，工具会写入 `cleanup_token`（UUID，保证原子所有权）和 `cleanup_stage`（跟踪清理进度）。状态机：`active → closing → closed`。`cleanup_stage` 依次经过：`CLAIMED → RESERVATION_CLOSED → BALANCE_UPDATED → SESSION_CLOSED → EVENT_WRITTEN`。CCR-T handler 检测到 `closing` 状态时会跳过重复释放，避免 double-release。
 
 ### Mongosh 查询示例
 
@@ -658,7 +663,7 @@ db.ocs_tariff_plans.aggregate([
 |---|---|---|---|---|
 | `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
 | `imsi` | string | | 操作目标用户（资费变更时可为空） | `"001010000000001"` |
-| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` |
+| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` / `"session_lifecycle_close"` |
 | `type` | string | | 事件类型（`ocs-adjust-balance.js` 使用此字段名） | `"balance_adjust"` |
 | `action` | string | | 具体动作 | `"set"` / `"add"` / `"subtract"` |
 | `delta` | int64 | | 变更量（字节） | `1073741824` |
@@ -699,6 +704,16 @@ db.ocs_tariff_plans.aggregate([
 | `before` | document | 变更前的规则内容（disable 时为原规则） |
 | `after` | document | 变更后的规则内容 |
 
+### Session Lifecycle Close 字段（session_lifecycle_close 事件）
+
+| 字段 | BSON 类型 | 含义 |
+|---|---|---|
+| `cleanup_token` | string | 清理操作的 UUID 标识 |
+| `cleanup_stage` | string | 最终 stage（`EVENT_WRITTEN`） |
+| `session_state` | string | session 最终状态（`closed`） |
+| `reservations_closed` | int32 | 本次关闭的 reservation 数量 |
+| `balance_released` | int64 | 释放回 available 的字节数 |
+
 ### Mongosh 查询示例
 
 ```javascript
@@ -710,6 +725,9 @@ db.ocs_events.find({ event_type: "cycle_reset" })
 
 // 查找所有资费变更
 db.ocs_events.find({ event_type: { $in: ["tariff_rule_upsert", "tariff_rule_disable"] } })
+
+// 查找手动 session 清理事件
+db.ocs_events.find({ event_type: "session_lifecycle_close" })
 ```
 
 ---
@@ -831,6 +849,7 @@ usage record 中缓存的 CCA 字段：
 | `ocs-adjust-balance.js` | `type` | `"balance_adjust"` |
 | `ocs-reset-cycle.js` | `event_type` | `"cycle_reset"` |
 | `ocs-manage-tariff.js` | `event_type` | `"tariff_rule_upsert"` / `"tariff_rule_disable"` |
+| `ocs-session-cleanup.js` | `event_type` | `"session_lifecycle_close"` |
 
 **影响**：`/event-info` 端点和 `ocs_db_list_events()` 函数读取 `event_type` 字段进行过滤。因此：
 - `ocs-adjust-balance.js` 写入的 `balance_adjust` 事件**无法通过 `?type=balance_adjust` 过滤**（因为字段名是 `type` 不是 `event_type`）

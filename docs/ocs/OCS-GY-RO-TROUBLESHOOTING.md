@@ -730,6 +730,55 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 
 ---
 
+## 27. 手动 session 清理失败
+
+**现象**：`ocs-session-cleanup.js` 执行报错或拒绝清理。
+
+**常见原因**：
+- `allow_manual_cleanup` 未在 ocs.yaml 中启用
+- 未设置 `OCS_ALLOW_MANUAL_OVERRIDE=1`
+- session 处于 BLOCKED 状态（有 balance/reservation 一致性问题）
+- session 已经是 closed 状态（幂等返回 ALREADY_CLOSED）
+- `OCS_SESSION_ID` 与 `OCS_CONFIRM_SESSION_ID` 不一致
+- Plan 超过 60 秒有效期后才执行 apply
+
+**检查命令**：
+
+```bash
+# 检查 session 状态
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {state:1, cleanup_token:1, cleanup_stage:1})'
+
+# 检查配置
+grep "allow_manual_cleanup" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+
+# 检查 lifecycle 扫描结果（看是否有 BLOCKED）
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+```
+
+**修复方向**：
+- 在 `ocs.yaml` 的 `session_lifecycle` 下添加 `allow_manual_cleanup: true`，重启 OCS
+- 执行时必须带 `OCS_ALLOW_MANUAL_OVERRIDE=1`
+- BLOCKED session 需先用 `ocs-check-billing.js` 或 `ocs-adjust-balance.js` 修复一致性问题，解除 BLOCKED 后再清理
+- Plan 和 Apply 之间的间隔不要超过 60 秒
+- 确保 `OCS_SESSION_ID` 和 `OCS_CONFIRM_SESSION_ID` 完全一致
+
+**清理 stage 卡住**：
+
+如果 cleanup_stage 停在中间状态（如 RESERVATION_CLOSED），说明清理中途失败：
+
+```bash
+# 查看 stage
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_stage:1, cleanup_token:1})'
+
+# 重新执行 apply（工具会根据 stage 跳过已完成步骤）
+OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+工具是幂等的，重复 apply 会根据当前 stage 继续执行剩余步骤。
+
+---
+
 ## 通用排障流程
 
 ```text
@@ -745,4 +794,5 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 10. grep "Ro CCR\|Ro CCA\|CCR-E" ocs.log       — 查看 Ro/SMS CCR 处理
 11. tcpdump port 3892                          — 抓包分析
 12. mongosh 直接查 DB                          — 底层数据验证
+13. ocs-session-cleanup.js --plan              — 手动清理卡住的 session（需 allow_manual_cleanup=true）
 ```

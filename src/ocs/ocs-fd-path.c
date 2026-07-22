@@ -1182,6 +1182,30 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
+         * Concurrency guard: if the session is already in "closing"
+         * state (lifecycle cleanup in progress), skip settlement
+         * to avoid double-release. The lifecycle tool owns it now.
+         */
+        {
+            char sess_state[16] = "";
+            if (sid && ocs_db_get_session_state(
+                    (char *)sid, sess_state, sizeof(sess_state)) == OGS_OK &&
+                strcmp(sess_state, "closing") == 0) {
+                ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                         "state=closing (lifecycle cleanup in progress) "
+                         "skipping settlement",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
+                ocs_db_close_session(
+                        sid ? (char *)sid : "", total_octets);
+                ocs_metrics_inst_global_dec(
+                        OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+                return ocs_gy_send_cca_terminate(
+                        msg, sid, imsi, apn, cc_request_number);
+            }
+        }
+
+        /*
          * Settle final usage from active reservation for data_volume.
          * SMF CCR-T sends incremental delta since last CCR-U,
          * so this is safe (no double-counting).

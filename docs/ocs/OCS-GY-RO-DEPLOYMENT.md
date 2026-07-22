@@ -376,6 +376,35 @@ ocs:
 | `max_lifetime` | 86400 | session 最大生存时间（秒） |
 | `fui_grace_timeout` | 300 | FUI (Final-Unit-Indication) 后的宽限期（秒） |
 | `scan_interval` | 600 | 周期扫描间隔（秒），仅 periodic_scan=true 时生效 |
+| `allow_manual_cleanup` | false | 是否允许 CLI 手动清理单个 session（需配合 `ocs-session-cleanup.js`） |
+
+### 手动单 Session 清理（allow_manual_cleanup）
+
+当 `allow_manual_cleanup: true` 时，可使用 `misc/tools/ocs-session-cleanup.js` 对单个 session 执行手动安全清理。该工具采用 plan/apply 两阶段流程：
+
+1. **Plan 阶段**：分析 session 状态，输出清理计划（不修改数据库），计划有效期 60 秒。
+2. **Apply 阶段**：执行清理操作（关闭 reservation、更新余额、关闭 session、写审计事件）。
+
+工具限制：
+- 默认 `allow_manual_cleanup: false`，需显式启用。
+- 执行时必须设置 `OCS_ALLOW_MANUAL_OVERRIDE=1`。
+- BLOCKED 状态的 session 不可清理（无 `--force` 覆盖）。
+- 每次仅处理一个 session。
+- 使用 `cleanup_token` 保证原子所有权，`cleanup_stage` 跟踪进度。
+
+配置示例：
+
+```yaml
+ocs:
+  gy:
+    session_lifecycle:
+      enabled: true
+      dry_run: true
+      startup_scan: true
+      allow_manual_cleanup: true   # 启用手动清理 CLI 工具
+```
+
+详细用法参见 `misc/tools/README-OCS.md` 中的 `ocs-session-cleanup.js` 章节。
 
 ### Session 新鲜度分类
 
