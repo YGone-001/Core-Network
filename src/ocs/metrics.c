@@ -243,6 +243,16 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_gy_lifecycle_candidates",
         .description = "Number of stale/very_stale sessions found in last scan",
     },
+    [OCS_METR_GLOB_GAUGE_LIFECYCLE_PENDING_CONFIRMATION] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_gy_lifecycle_pending_confirmation",
+        .description = "Sessions stale but not yet reaching consecutive confirmation threshold",
+    },
+    [OCS_METR_GLOB_GAUGE_LIFECYCLE_CONFIRMED_CANDIDATES] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_gy_lifecycle_confirmed_candidates",
+        .description = "Sessions reaching consecutive confirmation and eligible for cleanup",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)

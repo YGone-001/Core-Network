@@ -580,6 +580,22 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
 
 返回字段中的 `periodic_scan`、`last_scan_at`、`candidates` 等反映周期扫描状态。Prometheus 指标 `ocs_gy_lifecycle_candidates` 也可用于监控。
 
+### 连续 Stale 确认机制
+
+为防止网络抖动导致正常 session 被误清理，lifecycle scanner 要求 session 必须连续多轮被判定为 stale 后才允许清理：
+
+```yaml
+session_lifecycle:
+  consecutive_stale_scans_required: 2   # 默认 2，建议范围 1-10
+```
+
+- `consecutive_count >= required` → 允许清理（SAFE/SESSION_ONLY）
+- `consecutive_count < required` → PENDING_CONFIRMATION（不清理）
+- FRESH/SUSPECT 或收到新 CCR-U 会清零计数
+- 计数为进程内状态，OCS 重启后清零
+- BLOCKED 不受连续确认影响
+- 最大跟踪容量 256 个 session，满时新 session 保持 PENDING_CONFIRMATION（fail-safe）
+
 ### 注意
 
 - 默认全部禁用，不会自动清理任何 session

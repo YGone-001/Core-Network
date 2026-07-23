@@ -68,6 +68,8 @@ typedef enum ocs_metric_type_global_s {
     OCS_METR_GLOB_CTR_LIFECYCLE_RELEASED_BYTES,
     /* Session lifecycle gauges */
     OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES,
+    OCS_METR_GLOB_GAUGE_LIFECYCLE_PENDING_CONFIRMATION,
+    OCS_METR_GLOB_GAUGE_LIFECYCLE_CONFIRMED_CANDIDATES,
     _OCS_METR_GLOB_MAX,
 } ocs_metric_type_global_t;
 extern ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];

@@ -486,6 +486,48 @@ ocs:
 | `cleanup_cooldown` | 30 | 两次清理操作之间的最小间隔（秒） |
 | `blocked_backoff` | 3600 | BLOCKED session 日志的重复打印间隔（秒），避免日志洪泛 |
 | `closing_recovery_timeout` | 300 | 上次清理中断后（OCS 重启），等待此秒数后才恢复清理该 session |
+| `consecutive_stale_scans_required` | 2 | session 必须连续被判定为 stale 的扫描次数，才允许成为自动清理候选 |
+
+#### 连续 Stale 确认机制（Phase 33.5）
+
+为防止因网络抖动或临时延迟导致正常 session 被误清理，lifecycle scanner 要求 session 必须连续多轮被判定为 STALE/VERY_STALE 后，才允许成为自动清理候选。
+
+**工作原理：**
+
+```text
+每轮扫描：
+  STALE/VERY_STALE → consecutive_count += 1
+  FRESH/SUSPECT    → consecutive_count = 0（session 恢复活跃）
+
+判定：
+  consecutive_count >= required → 允许清理（SAFE/SESSION_ONLY）
+  consecutive_count < required  → PENDING_CONFIRMATION（不清理）
+```
+
+**关键特性：**
+
+- 计数为进程内状态，保存在内存中，不写入 MongoDB
+- OCS 重启后计数全部清零，重新开始
+- FRESH/SUSPECT 分类或收到新 CCR-U 会清零计数
+- BLOCKED 状态不受连续确认影响，始终 BLOCKED
+- MAX_LIFETIME 也需要连续确认达标后才能清理
+- 进程退出时自动释放内存
+- 最大跟踪容量为 256 个 session（`MAX_CONSECUTIVE_STALE_TRACKED`）
+- 容量满时，新 session 无法跟踪，保持 PENDING_CONFIRMATION 状态（fail-safe）
+- 容量满时会打印 WARNING 日志
+
+**配置：**
+
+```yaml
+session_lifecycle:
+  consecutive_stale_scans_required: 2   # 默认值，建议范围 1-10
+```
+
+**默认值说明：**
+
+- 默认 2 表示 session 至少连续 2 轮（约 20 分钟，scan_interval=600）被判定为 stale 才允许清理
+- 设置为 1 等同于旧行为（单轮判定即可清理）
+- 建议生产环境保持 2 或更高
 
 #### 自动清理执行的四道门控
 

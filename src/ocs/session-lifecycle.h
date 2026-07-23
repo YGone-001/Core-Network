@@ -48,6 +48,7 @@ typedef enum ocs_cleanup_decision_e {
     OCS_CLEANUP_SESSION_ONLY,      /* No active reservation, close session only */
     OCS_CLEANUP_BLOCKED,           /* Account anomaly prevents auto-close */
     OCS_CLEANUP_ALREADY_CLOSED,    /* Session already closed */
+    OCS_CLEANUP_PENDING_CONFIRMATION, /* Stale but consecutive count not reached */
 } ocs_cleanup_decision_t;
 
 /*
@@ -113,6 +114,7 @@ typedef struct ocs_cleanup_plan_s {
     bool reservation_sum_matches_balance;
 
     int64_t planned_released_bytes;
+    int consecutive_stale_count;    /* in-memory consecutive stale scan count */
 } ocs_cleanup_plan_t;
 
 /*
@@ -133,6 +135,8 @@ typedef struct ocs_lifecycle_summary_s {
     int session_only;
     int blocked;
     int already_closed;
+    int pending_confirmation;
+    int confirmed_candidates;
     int64_t planned_release_bytes;
 } ocs_lifecycle_summary_t;
 
@@ -159,6 +163,7 @@ typedef struct ocs_lifecycle_config_s {
     int cleanup_cooldown;       /* seconds, default 30 */
     int blocked_backoff;        /* seconds, default 3600 */
     int closing_recovery_timeout; /* seconds, default 300 */
+    int consecutive_stale_scans_required; /* default 2; consecutive stale scans before auto-cleanup */
     char auto_cleanup_test_prefix[64]; /* test prefix for isolation */
 } ocs_lifecycle_config_t;
 

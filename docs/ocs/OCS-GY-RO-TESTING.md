@@ -426,6 +426,8 @@ Gy metrics 列表：
 | `ocs_gy_lifecycle_session_only_total` | counter | lifecycle 扫描仅 session 无 reservation 总数 |
 | `ocs_gy_lifecycle_blocked_total` | counter | lifecycle 扫描 BLOCKED session 总数 |
 | `ocs_gy_lifecycle_candidates` | gauge | lifecycle 可清理候选 session 数 |
+| `ocs_gy_lifecycle_pending_confirmation` | gauge | stale 但未达连续确认阈值的 session 数 |
+| `ocs_gy_lifecycle_confirmed_candidates` | gauge | 已达连续确认阈值的候选 session 数 |
 
 ---
 
@@ -597,6 +599,8 @@ curl -s http://127.0.0.17:9090/metrics | grep 'ocs_gy_lifecycle_'
 | `ocs_gy_lifecycle_session_only_total` | counter | 仅有 session 无 reservation 的计数 |
 | `ocs_gy_lifecycle_blocked_total` | counter | 被 BLOCKED 的 session 总数 |
 | `ocs_gy_lifecycle_candidates` | gauge | 当前可清理的候选 session 数 |
+| `ocs_gy_lifecycle_pending_confirmation` | gauge | stale 但未达连续确认阈值的 session 数 |
+| `ocs_gy_lifecycle_confirmed_candidates` | gauge | 已达连续确认阈值的候选 session 数 |
 
 ### 11.3 验证 Dry-Run 不修改 MongoDB
 

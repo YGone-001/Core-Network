@@ -55,6 +55,8 @@
 #define DEFAULT_CLEANUP_COOLDOWN    30
 #define DEFAULT_BLOCKED_BACKOFF     3600
 #define DEFAULT_CLOSING_RECOVERY_TIMEOUT 300
+#define DEFAULT_CONSECUTIVE_STALE_SCANS_REQUIRED 2
+#define MAX_CONSECUTIVE_STALE_TRACKED 256
 
 /* Max sessions to scan in one pass */
 #define MAX_SCAN_SESSIONS 1024
@@ -79,6 +81,7 @@ static ocs_lifecycle_config_t lc_config = {
     .cleanup_cooldown = DEFAULT_CLEANUP_COOLDOWN,
     .blocked_backoff = DEFAULT_BLOCKED_BACKOFF,
     .closing_recovery_timeout = DEFAULT_CLOSING_RECOVERY_TIMEOUT,
+    .consecutive_stale_scans_required = DEFAULT_CONSECUTIVE_STALE_SCANS_REQUIRED,
 };
 
 static ocs_lifecycle_summary_t lc_summary = {
@@ -104,6 +107,15 @@ typedef struct {
 #define MAX_BLOCKED_LOG_ENTRIES 256
 static blocked_log_entry_t blocked_log_cache[MAX_BLOCKED_LOG_ENTRIES];
 static int blocked_log_count = 0;
+
+/* In-memory consecutive stale scan tracking (process-lifetime only) */
+typedef struct {
+    char session_id[256];
+    int consecutive_stale_count;
+    time_t last_stale_at;
+} consecutive_stale_entry_t;
+static consecutive_stale_entry_t consecutive_stale_map[MAX_CONSECUTIVE_STALE_TRACKED];
+static int consecutive_stale_count = 0;
 
 /*
  * Parse ISO-8601 timestamp to time_t.
@@ -160,11 +172,12 @@ static const char *classification_str(ocs_lifecycle_class_t cls)
 static const char *decision_str(ocs_cleanup_decision_t d)
 {
     switch (d) {
-    case OCS_CLEANUP_SAFE:            return "SAFE";
-    case OCS_CLEANUP_SESSION_ONLY:    return "SESSION_ONLY";
-    case OCS_CLEANUP_BLOCKED:         return "BLOCKED";
-    case OCS_CLEANUP_ALREADY_CLOSED:  return "ALREADY_CLOSED";
-    default:                          return "UNKNOWN";
+    case OCS_CLEANUP_SAFE:                  return "SAFE";
+    case OCS_CLEANUP_SESSION_ONLY:          return "SESSION_ONLY";
+    case OCS_CLEANUP_BLOCKED:               return "BLOCKED";
+    case OCS_CLEANUP_ALREADY_CLOSED:        return "ALREADY_CLOSED";
+    case OCS_CLEANUP_PENDING_CONFIRMATION:  return "PENDING_CONFIRMATION";
+    default:                                return "UNKNOWN";
     }
 }
 
@@ -319,6 +332,72 @@ static bool should_log_blocked(const char *session_id)
         blocked_log_count++;
     }
     return true;
+}
+
+/*
+ * Get consecutive stale count for a session. Returns 0 if not tracked.
+ */
+static int get_consecutive_stale_count(const char *session_id)
+{
+    int i;
+    for (i = 0; i < consecutive_stale_count; i++) {
+        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0)
+            return consecutive_stale_map[i].consecutive_stale_count;
+    }
+    return 0;
+}
+
+/*
+ * Increment consecutive stale count for a session.
+ * Inserts new entry if not found.
+ */
+static void increment_consecutive_stale(const char *session_id)
+{
+    int i;
+    time_t now;
+    time(&now);
+
+    for (i = 0; i < consecutive_stale_count; i++) {
+        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
+            consecutive_stale_map[i].consecutive_stale_count++;
+            consecutive_stale_map[i].last_stale_at = now;
+            return;
+        }
+    }
+
+    /* New entry */
+    if (consecutive_stale_count < MAX_CONSECUTIVE_STALE_TRACKED) {
+        ogs_cpystrn(consecutive_stale_map[consecutive_stale_count].session_id,
+                session_id, sizeof(consecutive_stale_map[0].session_id));
+        consecutive_stale_map[consecutive_stale_count].consecutive_stale_count = 1;
+        consecutive_stale_map[consecutive_stale_count].last_stale_at = now;
+        consecutive_stale_count++;
+    } else {
+        ogs_warn("[ocs] lifecycle: consecutive stale tracking capacity "
+                 "exhausted (%d), cannot track session=%s — "
+                 "will remain PENDING_CONFIRMATION",
+                MAX_CONSECUTIVE_STALE_TRACKED, session_id);
+    }
+}
+
+/*
+ * Reset (remove) consecutive stale entry for a session.
+ */
+static void reset_consecutive_stale(const char *session_id)
+{
+    int i;
+    for (i = 0; i < consecutive_stale_count; i++) {
+        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
+            /* Compact by replacing with last entry */
+            if (i < consecutive_stale_count - 1) {
+                memcpy(&consecutive_stale_map[i],
+                       &consecutive_stale_map[consecutive_stale_count - 1],
+                       sizeof(consecutive_stale_entry_t));
+            }
+            consecutive_stale_count--;
+            return;
+        }
+    }
 }
 
 /*
@@ -592,6 +671,11 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
 /*
  * Main scan function: iterate all active Gy sessions, build plans,
  * log results, and optionally execute.
+ *
+ * Tracks consecutive stale scans per session (in-memory only).
+ * A session must be stale for consecutive_stale_scans_required scans
+ * before it becomes eligible for SAFE/SESSION_ONLY auto-cleanup.
+ * FRESH/SUSPECT resets the counter. OCS restart resets all counters.
  */
 bool ocs_session_lifecycle_scan(bool dry_run)
 {
@@ -602,12 +686,16 @@ bool ocs_session_lifecycle_scan(bool dry_run)
     int blocked_count = 0, already_closed_count = 0;
     int fresh_count = 0, suspect_count = 0;
     int stale_count = 0, very_stale_count = 0;
+    int pending_count = 0, confirmed_count = 0;
     int64_t planned_release = 0;
+    int required = lc_config.consecutive_stale_scans_required;
 
     get_iso8601(lc_summary.last_scan_at, sizeof(lc_summary.last_scan_at));
 
-    ogs_info("[ocs] lifecycle scan started: dry_run=%s",
-            dry_run ? "true" : "false");
+    ogs_info("[ocs] lifecycle scan started: dry_run=%s "
+             "consecutive_required=%d tracked_sessions=%d",
+            dry_run ? "true" : "false",
+            required, consecutive_stale_count);
 
     /* List all active sessions (Gy: no interface_type or "gy") */
     if (ocs_db_list_sessions(NULL, "active", NULL, NULL,
@@ -629,12 +717,29 @@ bool ocs_session_lifecycle_scan(bool dry_run)
         case OCS_LIFECYCLE_VERY_STALE:  very_stale_count++; break;
         }
 
+        /*
+         * Track consecutive stale scans.
+         * FRESH/SUSPECT: reset counter (session recovered).
+         * STALE/VERY_STALE: increment counter.
+         */
+        if (plan.classification == OCS_LIFECYCLE_FRESH ||
+            plan.classification == OCS_LIFECYCLE_SUSPECT) {
+            reset_consecutive_stale(plan.session_id);
+            plan.consecutive_stale_count = 0;
+        } else if (plan.classification == OCS_LIFECYCLE_STALE ||
+                   plan.classification == OCS_LIFECYCLE_VERY_STALE) {
+            increment_consecutive_stale(plan.session_id);
+            plan.consecutive_stale_count =
+                    get_consecutive_stale_count(plan.session_id);
+        }
+
         /* Log each candidate */
         ogs_info("[ocs] lifecycle candidate: session=%s imsi=%s apn=%s "
-                 "class=%s age=%lds lifetime=%lds",
+                 "class=%s age=%lds lifetime=%lds consecutive=%d",
                 plan.session_id, plan.imsi, plan.apn,
                 classification_str(plan.classification),
-                (long)plan.age_seconds, (long)plan.lifetime_seconds);
+                (long)plan.age_seconds, (long)plan.lifetime_seconds,
+                plan.consecutive_stale_count);
 
         /* Log the plan decision */
         if (plan.decision == OCS_CLEANUP_BLOCKED) {
@@ -651,25 +756,71 @@ bool ocs_session_lifecycle_scan(bool dry_run)
             already_closed_count++;
         } else if (plan.classification == OCS_LIFECYCLE_STALE ||
                    plan.classification == OCS_LIFECYCLE_VERY_STALE) {
-            ogs_info("[ocs] lifecycle plan: session=%s decision=%s "
-                     "released_bytes=%ld reservation_count=%d",
-                    plan.session_id, decision_str(plan.decision),
-                    (long)plan.planned_released_bytes,
-                    plan.active_reservation_count);
 
-            if (plan.decision == OCS_CLEANUP_SAFE) {
-                safe_count++;
-                planned_release += plan.planned_released_bytes;
-                ocs_metrics_inst_global_inc(
-                        OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
-            } else if (plan.decision == OCS_CLEANUP_SESSION_ONLY) {
-                session_only_count++;
-                ocs_metrics_inst_global_inc(
-                        OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
+            /*
+             * Apply consecutive stale threshold.
+             * If consecutive count < required, downgrade to PENDING_CONFIRMATION.
+             * MAX_LIFETIME also requires consecutive confirmation.
+             */
+            if (plan.decision == OCS_CLEANUP_SAFE ||
+                plan.decision == OCS_CLEANUP_SESSION_ONLY) {
+                if (plan.consecutive_stale_count < required) {
+                    plan.decision = OCS_CLEANUP_PENDING_CONFIRMATION;
+                    pending_count++;
+                    ogs_info("[ocs] lifecycle plan: session=%s "
+                             "decision=PENDING_CONFIRMATION "
+                             "consecutive=%d required=%d",
+                            plan.session_id,
+                            plan.consecutive_stale_count, required);
+                } else {
+                    confirmed_count++;
+                    if (plan.decision == OCS_CLEANUP_SAFE) {
+                        safe_count++;
+                        planned_release += plan.planned_released_bytes;
+                        ocs_metrics_inst_global_inc(
+                                OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
+                    } else {
+                        session_only_count++;
+                        ocs_metrics_inst_global_inc(
+                                OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
+                    }
+                }
             }
 
-            /* Execute the plan (dry_run or real) */
-            execute_cleanup_plan(&plan, dry_run, "scan");
+            ogs_info("[ocs] lifecycle plan: session=%s decision=%s "
+                     "released_bytes=%ld reservation_count=%d "
+                     "consecutive=%d",
+                    plan.session_id, decision_str(plan.decision),
+                    (long)plan.planned_released_bytes,
+                    plan.active_reservation_count,
+                    plan.consecutive_stale_count);
+
+            /* Only execute if confirmed (not PENDING_CONFIRMATION) */
+            if (plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
+                execute_cleanup_plan(&plan, dry_run, "scan");
+            }
+        }
+    }
+
+    /*
+     * Cleanup consecutive stale map: remove entries for sessions
+     * that no longer exist in the active session list.
+     */
+    {
+        int j;
+        for (j = consecutive_stale_count - 1; j >= 0; j--) {
+            bool found = false;
+            size_t k;
+            for (k = 0; k < total_count; k++) {
+                if (strcmp(consecutive_stale_map[j].session_id,
+                           sessions[k].session_id) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                reset_consecutive_stale(consecutive_stale_map[j].session_id);
+            }
         }
     }
 
@@ -683,20 +834,30 @@ bool ocs_session_lifecycle_scan(bool dry_run)
     lc_summary.session_only = session_only_count;
     lc_summary.blocked = blocked_count;
     lc_summary.already_closed = already_closed_count;
+    lc_summary.pending_confirmation = pending_count;
+    lc_summary.confirmed_candidates = confirmed_count;
     lc_summary.planned_release_bytes = planned_release;
     lc_summary.dry_run = dry_run;
 
     /* Update gauges */
     ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES,
             stale_count + very_stale_count);
+    ocs_metrics_inst_global_set(
+            OCS_METR_GLOB_GAUGE_LIFECYCLE_PENDING_CONFIRMATION,
+            pending_count);
+    ocs_metrics_inst_global_set(
+            OCS_METR_GLOB_GAUGE_LIFECYCLE_CONFIRMED_CANDIDATES,
+            confirmed_count);
 
     ogs_info("[ocs] lifecycle scan complete: scanned=%d "
              "fresh=%d suspect=%d stale=%d very_stale=%d "
              "safe=%d session_only=%d blocked=%d already_closed=%d "
+             "pending=%d confirmed=%d tracked=%d "
              "planned_release_bytes=%ld",
             (int)total_count,
             fresh_count, suspect_count, stale_count, very_stale_count,
             safe_count, session_only_count, blocked_count, already_closed_count,
+            pending_count, confirmed_count, consecutive_stale_count,
             (long)planned_release);
 
     return true;
@@ -1111,6 +1272,10 @@ void ocs_session_lifecycle_final(void)
         ogs_timer_delete(t_periodic_scan);
         t_periodic_scan = NULL;
     }
+
+    /* Free in-memory consecutive stale tracking */
+    consecutive_stale_count = 0;
+    memset(consecutive_stale_map, 0, sizeof(consecutive_stale_map));
 }
 
 void ocs_session_lifecycle_set_startup_time(void)
@@ -1187,6 +1352,8 @@ void ocs_session_lifecycle_parse_config(void *iter)
             if (value) lc_config.blocked_backoff = atoi(value);
         } else if (!strcmp(key, "closing_recovery_timeout")) {
             if (value) lc_config.closing_recovery_timeout = atoi(value);
+        } else if (!strcmp(key, "consecutive_stale_scans_required")) {
+            if (value) lc_config.consecutive_stale_scans_required = atoi(value);
         } else if (!strcmp(key, "auto_cleanup_test_prefix")) {
             if (value)
                 ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
@@ -1216,6 +1383,10 @@ void ocs_session_lifecycle_parse_config(void *iter)
         lc_config.cleanup_cooldown = 10;
     if (lc_config.startup_grace_period < 0)
         lc_config.startup_grace_period = 0;
+    if (lc_config.consecutive_stale_scans_required < 1)
+        lc_config.consecutive_stale_scans_required = 1;
+    if (lc_config.consecutive_stale_scans_required > 10)
+        lc_config.consecutive_stale_scans_required = 10;
 
     lc_summary.enabled = lc_config.enabled;
     lc_summary.dry_run = lc_config.dry_run;
@@ -1266,6 +1437,12 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     cJSON_AddNumberToObject(root, "already_closed", s->already_closed);
     cJSON_AddNumberToObject(root, "planned_release_bytes",
             (double)s->planned_release_bytes);
+    cJSON_AddNumberToObject(root, "pending_confirmation",
+            s->pending_confirmation);
+    cJSON_AddNumberToObject(root, "confirmed_candidates",
+            s->confirmed_candidates);
+    cJSON_AddNumberToObject(root, "tracked_sessions",
+            consecutive_stale_count);
 
     /* Config details */
     {
@@ -1291,6 +1468,8 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                     lc_config.blocked_backoff);
             cJSON_AddNumberToObject(conf, "closing_recovery_timeout",
                     lc_config.closing_recovery_timeout);
+            cJSON_AddNumberToObject(conf, "consecutive_stale_scans_required",
+                    lc_config.consecutive_stale_scans_required);
             cJSON_AddBoolToObject(conf, "auto_cleanup_safe",
                     lc_config.auto_cleanup_safe);
             cJSON_AddBoolToObject(conf, "auto_cleanup_session_only",

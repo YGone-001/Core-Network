@@ -728,6 +728,8 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 
 **注意**：当 dry_run=true 时，BLOCKED 标记仅用于日志和 metrics，不会修改数据库。确认问题后可手动修复或关闭 dry_run 启用自动清理。
 
+**PENDING_CONFIRMATION**：session 被判定为 STALE/VERY_STALE 但连续 stale 扫描次数未达到 `consecutive_stale_scans_required` 阈值。这是正常的安全机制，等待下一轮扫描确认。可通过 `/session-lifecycle-info` endpoint 查看 `pending_confirmation` 和 `confirmed_candidates` 计数。
+
 ---
 
 ## 27. 手动 session 清理失败
