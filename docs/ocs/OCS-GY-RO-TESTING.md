@@ -1100,7 +1100,138 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle |
 
 ---
 
-## 14. 抓包命令
+## 14. Orphan Reservation Reconciliation 测试（Phase 33.8）
+
+### 14.1 测试配置
+
+使用测试前缀 `lifecycle-test-orphan-` 作为 session ID，避免污染正常测试数据。
+
+临时修改 `ocs.yaml` 启用 orphan reconciliation：
+
+```yaml
+session_lifecycle:
+  allow_orphan_reconciliation: true
+  allow_manual_cleanup: true
+```
+
+重启 OCS 使配置生效。
+
+### 14.2 Plan 测试
+
+创建一个 orphan reservation 场景（active reservation, balance.data_reserved=0），验证 Plan 输出 ORPHAN_RESERVATION_RECONCILE 决策。
+
+```bash
+# 插入测试数据：subscriber + balance (data_reserved=0) + session + active reservation
+# 执行 Plan
+OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：`decision=ORPHAN_RESERVATION_RECONCILE`, `planned_released_bytes=0`
+
+### 14.3 Apply 测试
+
+```bash
+OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-orphan-1" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：
+- session closed
+- reservation state=orphaned
+- balance 完全不变（data_total/data_used/data_reserved/data_available）
+- event 写入一条 `session_lifecycle_orphan_reconcile`
+- usage 不新增
+
+### 14.4 重复 Apply 幂等测试
+
+```bash
+# 对已处理的 session 重复 apply
+OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-orphan-1" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：`ALREADY_CLOSED`，balance_delta=0，reservation_delta=0，usage_delta=0
+
+### 14.5 FRESH Session 阻断测试
+
+同 IMSI 存在 FRESH session 时，ORPHAN 应被 BLOCKED。
+
+```bash
+# 创建 FRESH session（last_update_at=当前时间）
+# 对 orphan session 执行 plan
+OCS_SESSION_ID="lifecycle-test-orphan-fresh" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：`BLOCKED`，原因包含 FRESH session
+
+### 14.6 多 Reservation 阻断测试
+
+同一 session 有多个 active reservation 时，ORPHAN 应被 BLOCKED。
+
+```bash
+# 创建两个 active reservation 的 session
+OCS_SESSION_ID="lifecycle-test-orphan-multi" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：`BLOCKED`，`reason=DUPLICATE_ACTIVE_RESERVATION`
+
+### 14.7 非零 data_reserved 测试
+
+balance.data_reserved > 0 时，不进入 ORPHAN 路径（走 SAFE 或 BLOCKED）。
+
+### 14.8 故障恢复测试
+
+#### Test A: CLAIMED 后中断
+
+手动设置 session 为 `state=closing, cleanup_stage=CLAIMED`，reservation 仍为 active。重新 Apply 后必须复用原 cleanup_token，reservation active→orphaned 一次，balance 不变，event=1。
+
+#### Test B: ORPHAN_RESERVATION_INVALIDATED 后中断
+
+手动设置 `cleanup_stage=ORPHAN_RESERVATION_INVALIDATED`，reservation 已为 orphaned。重新 Apply 不得再次修改 reservation，只关闭 session 并写 event。
+
+#### Test C: SESSION_CLOSED 后中断
+
+手动设置 `cleanup_stage=SESSION_CLOSED`，session 已 closed。重新 Apply 只补写 event。
+
+### 14.9 并发 Apply 测试
+
+对同一隔离 session 同时运行两个 Apply。必须只有一个 active→closing 成功，另一个返回 ALREADY_CLOSING 或 ABORTED_PRECONDITION_CHANGED。reservation 只更新一次，event 只有一条。
+
+### 14.10 billing-check 验证
+
+Apply 前：billing-check 报告 RESERVATION_MISMATCH（active reservation 与 balance.data_reserved 不匹配）。
+Apply 后：billing-check 恢复 true（reservation state=orphaned，不计入 active sum）。
+
+### 14.11 清理测试数据
+
+```bash
+# 清理所有 orphan 测试数据
+mongosh open5gs --eval '
+db.ocs_sessions.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
+db.ocs_reservations.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
+db.ocs_balances.deleteMany({imsi:{$regex:"lifecycle-test-orphan-"}});
+db.ocs_subscribers.deleteMany({imsi:{$regex:"lifecycle-test-orphan-"}});
+db.ocs_events.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
+db.ocs_usage_records.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
+'
+```
+
+### 14.12 恢复安全配置
+
+```yaml
+session_lifecycle:
+  allow_orphan_reconciliation: false
+  allow_manual_cleanup: false
+```
+
+---
+
+## 15. 抓包命令
 
 ```bash
 # 抓 Diameter 流量

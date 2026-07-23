@@ -177,6 +177,7 @@ static const char *decision_str(ocs_cleanup_decision_t d)
     case OCS_CLEANUP_BLOCKED:               return "BLOCKED";
     case OCS_CLEANUP_ALREADY_CLOSED:        return "ALREADY_CLOSED";
     case OCS_CLEANUP_PENDING_CONFIRMATION:  return "PENDING_CONFIRMATION";
+    case OCS_CLEANUP_ORPHAN_RECONCILE:      return "ORPHAN_RESERVATION_RECONCILE";
     default:                                return "UNKNOWN";
     }
 }
@@ -202,9 +203,10 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
 static const char *close_reason_str(ocs_close_reason_t r)
 {
     switch (r) {
-    case OCS_CLOSE_INACTIVITY_TIMEOUT:  return "INACTIVITY_TIMEOUT";
-    case OCS_CLOSE_MAX_LIFETIME:        return "MAX_LIFETIME";
-    default:                            return "UNKNOWN";
+    case OCS_CLOSE_INACTIVITY_TIMEOUT:          return "INACTIVITY_TIMEOUT";
+    case OCS_CLOSE_MAX_LIFETIME:                return "MAX_LIFETIME";
+    case OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE: return "ORPHAN_RESERVATION_RECONCILE";
+    default:                                    return "UNKNOWN";
     }
 }
 
@@ -401,6 +403,49 @@ static void reset_consecutive_stale(const char *session_id)
 }
 
 /*
+ * Check if an IMSI has any FRESH or SUSPECT active Gy sessions
+ * (excluding a specific session_id).
+ * Used by ORPHAN_RESERVATION_RECONCILE to ensure no active sessions
+ * could legitimately hold the orphaned reservation.
+ */
+static bool has_fresh_or_suspect_sessions(const char *imsi,
+        const char *exclude_session_id)
+{
+    ocs_db_session_t sessions[MAX_SCAN_SESSIONS];
+    size_t total_count = 0;
+    size_t i;
+    time_t now;
+
+    if (!imsi) return false;
+
+    if (ocs_db_list_sessions(NULL, "active", NULL, NULL,
+            sessions, MAX_SCAN_SESSIONS, &total_count) != OGS_OK)
+        return true;  /* fail-safe: assume active sessions exist */
+
+    time(&now);
+    for (i = 0; i < total_count; i++) {
+        if (strcmp(sessions[i].imsi, imsi) != 0)
+            continue;
+        if (exclude_session_id &&
+            strcmp(sessions[i].session_id, exclude_session_id) == 0)
+            continue;
+
+        /* Check classification */
+        const char *last_act = sessions[i].last_update_at[0]
+                ? sessions[i].last_update_at : sessions[i].started_at;
+        if (!last_act[0]) continue;
+
+        time_t last_activity = parse_iso8601(last_act);
+        if (last_activity == 0) continue;
+
+        int64_t age_s = (int64_t)difftime(now, last_activity);
+        if (age_s <= lc_config.inactivity_timeout)
+            return true;  /* FRESH or SUSPECT */
+    }
+    return false;
+}
+
+/*
  * Build a cleanup plan for a single active session.
  * Does NOT write to the database.
  */
@@ -514,6 +559,20 @@ static void build_cleanup_plan(
     }
 
     if (res_count == 1 && !plan->reservation_sum_matches_balance) {
+        /*
+         * ORPHAN_RESERVATION_RECONCILE: exactly 1 active reservation,
+         * not reflected in balance.data_reserved (which is 0),
+         * balance invariant ok, no fresh/suspect sessions for this IMSI.
+         * The reservation is orphaned — close it as metadata-only.
+         */
+        if (plan->balance_invariant_ok && bal.data_reserved == 0 &&
+            lc_config.allow_orphan_reconciliation &&
+            !has_fresh_or_suspect_sessions(session->imsi, session->session_id)) {
+            plan->decision = OCS_CLEANUP_ORPHAN_RECONCILE;
+            plan->close_reason = OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE;
+            plan->planned_released_bytes = 0;  /* NO balance credit */
+            return;
+        }
         plan->decision = OCS_CLEANUP_BLOCKED;
         plan->blocked_reason = OCS_BLOCKED_ACTIVE_RESERVATION_NOT_IN_BALANCE;
         return;
@@ -631,6 +690,56 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
         }
     }
 
+    if (plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+        if (res_count != 1) {
+            /* Precondition changed: reservation disappeared or multiplied */
+            ogs_warn("[ocs] lifecycle ORPHAN: precondition changed res_count=%d "
+                     "for session=%s — aborting", res_count, plan->session_id);
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE_FAILED);
+            /* Still close the session since we already claimed it */
+        } else {
+            /* Get the reservation_id for the orphan reservation */
+            ocs_db_reservation_t res_list[4];
+            size_t res_total = 0;
+            char orphan_reservation_id[128] = "";
+
+            if (ocs_db_list_reservations(NULL, "active", NULL,
+                    plan->session_id, NULL,
+                    res_list, 1, &res_total) == OGS_OK && res_total > 0) {
+                ogs_cpystrn(orphan_reservation_id,
+                        res_list[0].apn, sizeof(orphan_reservation_id));
+                /* Actually we need reservation_id, not apn.
+                 * Use the session_id as reservation_id key since
+                 * ocs_db_invalidate_orphan_reservation matches on
+                 * session_id + imsi + state + reserved_octets */
+            }
+
+            /* Invalidate orphan reservation (metadata only, no balance change) */
+            if (ocs_db_invalidate_orphan_reservation(
+                    plan->session_id, plan->imsi,
+                    res_bytes, token) != OGS_OK) {
+                ogs_warn("[ocs] lifecycle ORPHAN: failed to invalidate "
+                         "reservation for session=%s", plan->session_id);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE_FAILED);
+            } else {
+                ogs_info("[ocs] lifecycle ORPHAN: reservation invalidated "
+                         "session=%s imsi=%s bytes=%ld",
+                        plan->session_id, plan->imsi, (long)res_bytes);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE);
+                ocs_metrics_inst_global_add(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RESERVED_BYTES,
+                        (int)res_bytes);
+            }
+            ocs_db_update_cleanup_stage(plan->session_id, token,
+                    "ORPHAN_RESERVATION_INVALIDATED");
+            /* NO balance update — balance was never wrong */
+            /* NO released_bytes metric — nothing was released to balance */
+        }
+    }
+
     /* Step 3: Close session (both SAFE and SESSION_ONLY) */
     ocs_db_close_session(plan->session_id, 0);
     ocs_db_update_cleanup_stage(plan->session_id, token, "SESSION_CLOSED");
@@ -687,6 +796,7 @@ bool ocs_session_lifecycle_scan(bool dry_run)
     int fresh_count = 0, suspect_count = 0;
     int stale_count = 0, very_stale_count = 0;
     int pending_count = 0, confirmed_count = 0;
+    int orphan_reconcile_count = 0;
     int64_t planned_release = 0;
     int required = lc_config.consecutive_stale_scans_required;
 
@@ -763,7 +873,8 @@ bool ocs_session_lifecycle_scan(bool dry_run)
              * MAX_LIFETIME also requires consecutive confirmation.
              */
             if (plan.decision == OCS_CLEANUP_SAFE ||
-                plan.decision == OCS_CLEANUP_SESSION_ONLY) {
+                plan.decision == OCS_CLEANUP_SESSION_ONLY ||
+                plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
                 if (plan.consecutive_stale_count < required) {
                     plan.decision = OCS_CLEANUP_PENDING_CONFIRMATION;
                     pending_count++;
@@ -779,10 +890,14 @@ bool ocs_session_lifecycle_scan(bool dry_run)
                         planned_release += plan.planned_released_bytes;
                         ocs_metrics_inst_global_inc(
                                 OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
-                    } else {
+                    } else if (plan.decision == OCS_CLEANUP_SESSION_ONLY) {
                         session_only_count++;
                         ocs_metrics_inst_global_inc(
                                 OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
+                    } else if (plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+                        orphan_reconcile_count++;
+                        ocs_metrics_inst_global_inc(
+                                OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE);
                     }
                 }
             }
@@ -836,6 +951,7 @@ bool ocs_session_lifecycle_scan(bool dry_run)
     lc_summary.already_closed = already_closed_count;
     lc_summary.pending_confirmation = pending_count;
     lc_summary.confirmed_candidates = confirmed_count;
+    lc_summary.orphan_reconcile = orphan_reconcile_count;
     lc_summary.planned_release_bytes = planned_release;
     lc_summary.dry_run = dry_run;
 
@@ -851,12 +967,13 @@ bool ocs_session_lifecycle_scan(bool dry_run)
 
     ogs_info("[ocs] lifecycle scan complete: scanned=%d "
              "fresh=%d suspect=%d stale=%d very_stale=%d "
-             "safe=%d session_only=%d blocked=%d already_closed=%d "
+             "safe=%d session_only=%d orphan=%d blocked=%d already_closed=%d "
              "pending=%d confirmed=%d tracked=%d "
              "planned_release_bytes=%ld",
             (int)total_count,
             fresh_count, suspect_count, stale_count, very_stale_count,
-            safe_count, session_only_count, blocked_count, already_closed_count,
+            safe_count, session_only_count, orphan_reconcile_count,
+            blocked_count, already_closed_count,
             pending_count, confirmed_count, consecutive_stale_count,
             (long)planned_release);
 
@@ -1252,7 +1369,8 @@ void ocs_session_lifecycle_init(void)
     /* Write config marker to MongoDB so CLI tools can read it */
     ocs_db_write_lifecycle_config(lc_config.enabled,
             lc_config.dry_run, lc_config.periodic_scan,
-            lc_config.allow_manual_cleanup);
+            lc_config.allow_manual_cleanup,
+            lc_config.allow_orphan_reconciliation);
 
     /* Start periodic scan timer if configured */
     if (lc_config.periodic_scan) {
@@ -1354,6 +1472,8 @@ void ocs_session_lifecycle_parse_config(void *iter)
             if (value) lc_config.closing_recovery_timeout = atoi(value);
         } else if (!strcmp(key, "consecutive_stale_scans_required")) {
             if (value) lc_config.consecutive_stale_scans_required = atoi(value);
+        } else if (!strcmp(key, "allow_orphan_reconciliation")) {
+            lc_config.allow_orphan_reconciliation = ogs_yaml_iter_bool(lc_iter);
         } else if (!strcmp(key, "auto_cleanup_test_prefix")) {
             if (value)
                 ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
@@ -1441,6 +1561,8 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
             s->pending_confirmation);
     cJSON_AddNumberToObject(root, "confirmed_candidates",
             s->confirmed_candidates);
+    cJSON_AddNumberToObject(root, "orphan_reconcile",
+            s->orphan_reconcile);
     cJSON_AddNumberToObject(root, "tracked_sessions",
             consecutive_stale_count);
 
@@ -1474,6 +1596,8 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                     lc_config.auto_cleanup_safe);
             cJSON_AddBoolToObject(conf, "auto_cleanup_session_only",
                     lc_config.auto_cleanup_session_only);
+            cJSON_AddBoolToObject(conf, "allow_orphan_reconciliation",
+                    lc_config.allow_orphan_reconciliation);
             if (lc_config.auto_cleanup_test_prefix[0])
                 cJSON_AddStringToObject(conf, "auto_cleanup_test_prefix",
                         lc_config.auto_cleanup_test_prefix);

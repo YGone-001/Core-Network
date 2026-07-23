@@ -629,3 +629,91 @@ session_lifecycle:
 ```
 
 即使 `auto_cleanup_safe` 和 `auto_cleanup_session_only` 默认为 true，由于 `auto_cleanup_enabled` 和 `periodic_scan` 默认为 false，自动清理不会执行。启用前必须显式打开四道门控。
+
+### Phase 33.8：Orphan Reservation Reconciliation
+
+当 SMF/PGW-C 异常断开（进程崩溃、网络中断）时，OCS 可能残留一个 active reservation，但 balance.data_reserved 已被 CCR-T 流程清零（reservation 未反映在 balance 中）。这种 reservation 称为 **orphan reservation**。
+
+Orphan reservation 的特征：
+- `state=active`
+- balance.data_reserved=0（balance 认为没有预留）
+- balance invariant 成立（data_total = data_used + data_reserved + data_available）
+- 仅有一个 active reservation，且其 reserved_octets 与 balance.data_reserved 不匹配
+
+#### 为什么不能使用普通 release
+
+普通 reservation release 会从 data_reserved 减去 reserved_octets 并加回 data_available。但 orphan reservation 的 balance.data_reserved=0，普通 release 会导致 data_reserved 变为负数，破坏 balance invariant。
+
+#### 为什么不能手工增加 data_available
+
+手工增加 data_available 会破坏 balance invariant（data_total != data_used + data_reserved + data_available），导致 billing-check 永久报错。
+
+#### Orphan Reconciliation 行为
+
+Orphan reconciliation 是一个**元数据修复**操作，不修改 balance：
+
+| 操作 | 说明 |
+|------|------|
+| reservation state | active → orphaned |
+| balance | 完全不变 |
+| session | 关闭（state=closed） |
+| event | 写入一条 `session_lifecycle_orphan_reconcile` |
+| usage | 不新增 |
+| released_bytes_total | 不增加（非余额释放） |
+
+#### 新增配置字段
+
+```yaml
+ocs:
+  gy:
+    session_lifecycle:
+      allow_orphan_reconciliation: false   # 默认关闭
+```
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `allow_orphan_reconciliation` | false | 是否允许 orphan reservation reconciliation |
+
+#### 安全约束
+
+1. **默认关闭**：`allow_orphan_reconciliation: false`
+2. **不自动执行**：periodic worker 永远不自动执行 ORPHAN 决策，仅手动 CLI 可触发
+3. **单 session 限制**：每次仅处理一个 session
+4. **前提检查**：
+   - balance invariant 成立
+   - 仅有一个 active reservation
+   - balance.data_reserved=0（reservation 未反映在 balance 中）
+   - 无 FRESH/SUSPECT session（同 IMSI）
+   - `allow_orphan_reconciliation=true`
+5. **幂等**：重复 apply 返回 ALREADY_CLOSED，不修改数据库
+6. **并发安全**：cleanup_token 原子抢占，仅一个 apply 成功
+
+#### 启用步骤
+
+```bash
+# 1. 临时启用（单次操作后恢复 false）
+# 修改 ocs.yaml: allow_orphan_reconciliation: true
+# 重启 OCS
+
+# 2. 执行 Plan（只读预览）
+OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# 3. 确认后执行 Apply
+OCS_SESSION_ID="<session_id>" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# 4. 恢复安全配置
+# 修改 ocs.yaml: allow_orphan_reconciliation: false
+# 重启 OCS
+```
+
+#### 真实执行前的检查
+
+执行 orphan reconciliation 前，必须确认：
+
+1. UE 已离线（无活跃数据业务）
+2. 同 IMSI 无 FRESH/SUSPECT session
+3. billing-check 确认唯一错误为 RESERVATION_MISMATCH
+4. balance invariant 成立

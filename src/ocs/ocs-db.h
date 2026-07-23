@@ -523,7 +523,8 @@ int ocs_db_find_auto_cleanup_candidates(
  * Upserts a single document in ocs_config with key "session_lifecycle".
  */
 int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
-        bool periodic_scan, bool allow_manual_cleanup);
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation);
 
 /*
  * Ro-specific DB functions (Phase 27.1).
@@ -609,6 +610,16 @@ int ocs_db_count_active_reservations_for_session(
  * Used by session-lifecycle for balance invariant checking.
  */
 int64_t ocs_db_sum_active_reservations_for_imsi(const char *imsi);
+
+/*
+ * Invalidate an orphan reservation (metadata only, no balance change).
+ * Changes reservation state from "active" to "orphaned".
+ * Does NOT modify balance — the reservation was never reflected in balance.
+ * Preserves original reserved_octets for audit.
+ */
+int ocs_db_invalidate_orphan_reservation(
+        const char *session_id, const char *imsi,
+        int64_t expected_reserved_octets, const char *cleanup_token);
 
 #ifdef __cplusplus
 }

@@ -237,6 +237,22 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_gy_lifecycle_released_bytes_total",
         .description = "Total bytes released by lifecycle cleanup",
     },
+    /* Session lifecycle orphan reconciliation */
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_orphan_reconcile_total",
+        .description = "Total orphan reservation reconciliations completed",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE_FAILED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_orphan_reconcile_failed_total",
+        .description = "Total orphan reservation reconciliation failures",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RESERVED_BYTES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_orphan_reserved_bytes_total",
+        .description = "Total bytes of orphaned reservations (audit, not balance credit)",
+    },
     /* Session lifecycle gauges */
     [OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES] = {
         .type = OGS_METRICS_METRIC_TYPE_GAUGE,

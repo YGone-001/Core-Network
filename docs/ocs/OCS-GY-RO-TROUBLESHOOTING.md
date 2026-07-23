@@ -974,6 +974,128 @@ curl -s http://127.0.0.17:9090/metrics | grep '^ocs_gy_lifecycle_'
 
 ---
 
+## 34. Orphan reservation (ACTIVE_RESERVATION_NOT_IN_BALANCE)
+
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `ACTIVE_RESERVATION_NOT_IN_BALANCE`。billing-check 报告 `reservation_sum` 错误：active reservation 的 reserved_octets 与 balance.data_reserved 不匹配。
+
+**常见原因**：
+- SMF/PGW-C 异常断开（进程崩溃、网络中断），CCR-T 未到达 OCS
+- CCR-T 处理中途失败，reservation 未被正确关闭
+- balance.data_reserved 已被清零，但 reservation 仍为 active
+
+**检查命令**：
+
+```bash
+# 查看 lifecycle 扫描结果
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+
+# 查看 billing-check 错误
+curl -s "http://127.0.0.17:9090/billing-check?imsi=<IMSI>" | jq '.billing_check.checks[] | select(.status!="ok")'
+
+# 查看 active reservations
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=<IMSI>&state=active" | jq .
+
+# 查看 balance
+curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0] | {data_reserved, data_available, invariant_ok}'
+```
+
+**判断是否为 orphan**：
+
+```text
+条件 1: 仅有一个 active reservation
+条件 2: balance.data_reserved = 0
+条件 3: balance invariant 成立
+条件 4: 无 FRESH/SUSPECT session（同 IMSI）
+→ 满足全部条件 = orphan reservation
+```
+
+**修复方向**：
+- 使用 `ocs-session-cleanup.js` 的 ORPHAN_RESERVATION_RECONCILE 决策修复
+- 需要临时启用 `allow_orphan_reconciliation: true`
+- 修复后 reservation state 变为 `orphaned`，balance 不变
+- 恢复 `allow_orphan_reconciliation: false`
+
+**为什么不能使用普通 release**：
+普通 release 会从 data_reserved 减去 reserved_octets。但 orphan 的 data_reserved=0，减去后变负数，破坏 invariant。
+
+**为什么不能手工增加 data_available**：
+手工增加 data_available 会破坏 invariant（data_total != sum），导致 billing-check 永久报错。
+
+---
+
+## 35. SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION
+
+**现象**：lifecycle scanner 拒绝清理 session，原因包含 `SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION`。
+
+**常见原因**：
+- 同 IMSI 存在最近有活动的 session（last_activity <= 600s）
+- UE 仍在使用数据业务
+
+**检查命令**：
+
+```bash
+# 查看同 IMSI 的所有 active session
+curl -s "http://127.0.0.17:9090/session-info?imsi=<IMSI>&state=active" | jq .
+```
+
+**修复方向**：
+- 等待 FRESH session 自然关闭（UE detach）
+- 确认 UE 确实已离线后再重试清理
+
+---
+
+## 36. DUPLICATE_ACTIVE_RESERVATION
+
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `DUPLICATE_ACTIVE_RESERVATION`。
+
+**常见原因**：
+- 同一 session 存在多个 active reservation（数据不一致）
+- CCR-U 处理异常导致旧 reservation 未关闭
+
+**检查命令**：
+
+```bash
+# 查看 session 的所有 reservations
+curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
+```
+
+**修复方向**：
+- 手动关闭多余的 active reservation（保留最新的一个）
+- 使用 `mongosh` 直接更新：`db.ocs_reservations.updateOne({_id:...}, {$set:{state:"closed", closed_at:new Date()}})`
+- 修复后重跑 billing-check 确认
+
+---
+
+## 37. ABORTED_PRECONDITION_CHANGED
+
+**现象**：`ocs-session-cleanup.js` apply 返回 `ABORTED_PRECONDITION_CHANGED`。
+
+**常见原因**：
+- 并发操作：另一个 apply 或 CCR-T 正在处理同一 session
+- Plan 和 Apply 之间 session 状态已变化
+
+**修复方向**：
+- 重新执行 plan 确认当前状态
+- 等待并发操作完成后重试
+- 检查是否有 CCR-T 正在处理
+
+---
+
+## 38. RECOVERY_BLOCKED
+
+**现象**：session 停留在 `cleanup_stage=RECOVERY_BLOCKED`。
+
+**常见原因**：
+- 清理恢复过程中发现 balance 不一致
+- 恢复操作无法安全继续
+
+**修复方向**：
+- 检查 balance invariant
+- 使用 `ocs-adjust-balance.js` 修正余额
+- 重新执行 apply 尝试恢复
+
+---
+
 ## 通用排障流程
 
 ```text

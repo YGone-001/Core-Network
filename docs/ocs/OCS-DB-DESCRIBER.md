@@ -362,9 +362,9 @@ print("invariant_ok:", sum == b.data_total);
 | `last_update_at` | string | ✓ | 最后更新时间 | `"2026-07-12T10:05:00Z"` |
 | `closed_at` | string | | 会话关闭时间（仅 state=closed） | `"2026-07-12T10:30:00Z"` |
 | `cleanup_token` | string | | 原子所有权令牌（手动 `ocs-session-cleanup.js` 或自动清理写入）。Set when session transitions from `"active"` to `"closing"`. Used as concurrency guard on all subsequent cleanup operations. | `"uuid-..."` |
-| `cleanup_stage` | string | | 清理进度，用于崩溃恢复。Values: `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` / `"RECOVERY_BLOCKED"` | `"CLAIMED"` |
+| `cleanup_stage` | string | | 清理进度，用于崩溃恢复。Values: `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` / `"RECOVERY_BLOCKED"` / `"ORPHAN_RESERVATION_INVALIDATED"` | `"CLAIMED"` |
 | `cleanup_updated_at` | string | | `cleanup_stage` 最后更新时间（ISO-8601）。Used to detect stale closing sessions for recovery. | `"2026-07-13T10:05:00Z"` |
-| `close_reason` | string | | 生命周期关闭原因。Values: `"INACTIVITY_TIMEOUT"` / `"MAX_LIFETIME"` / `"FUI_GRACE_TIMEOUT"` | `"INACTIVITY_TIMEOUT"` |
+| `close_reason` | string | | 生命周期关闭原因。Values: `"INACTIVITY_TIMEOUT"` / `"MAX_LIFETIME"` / `"FUI_GRACE_TIMEOUT"` / `"ORPHAN_RESERVATION_RECONCILE"` | `"INACTIVITY_TIMEOUT"` |
 
 ### 生命周期
 
@@ -449,11 +449,16 @@ db.ocs_sessions.find({ imsi: "001010000000001" }).sort({ started_at: -1 })
 | `rating_group` | int64 | | Rating-Group ID | `1001` |
 | `service_identifier` | int64 | | Service-Identifier | `1` |
 | `tariff_rule_id` | string | | 匹配到的资费规则 ID | `"internet_rg1001_si1"` |
-| `state` | string | ✓ | 预留状态 | `"active"` / `"settled"` / `"released"` / `"closed"` |
+| `state` | string | ✓ | 预留状态 | `"active"` / `"settled"` / `"released"` / `"closed"` / `"orphaned"` |
 | `created_at` | string | ✓ | 创建时间 | `"2026-07-12T10:00:00Z"` |
 | `updated_at` | string | ✓ | 最后更新时间 | `"2026-07-12T10:05:00Z"` |
 | `settled_at` | string | | 结算时间（state→settled 时写入） | `"2026-07-12T10:05:00Z"` |
 | `closed_at` | string | | 关闭时间 | `"2026-07-12T10:30:00Z"` |
+| `orphaned_at` | string | | 孤儿标记时间（state→orphaned 时写入） | `"2026-07-19T10:30:00Z"` |
+| `orphan_reason` | string | | 孤儿原因 | `"NOT_REFLECTED_IN_BALANCE"` |
+| `cleanup_token` | string | | orphan reconciliation 的 UUID 标识 | `"uuid-..."` |
+| `original_reserved_octets` | int64 | | 孤儿标记前的原始 reserved_octets（审计用） | `10485760` |
+| `balance_adjustment` | int64 | | orphan reconciliation 的 balance 调整量（始终为 0） | `0` |
 
 ### 状态机
 
@@ -461,7 +466,10 @@ db.ocs_sessions.find({ imsi: "001010000000001" }).sort({ started_at: -1 })
 active ──→ settled   （CCR-U/T 正常结算）
 active ──→ released  （余额释放，未结算直接归还）
 active ──→ closed    （CCR-T 关闭残留预留）
+active ──→ orphaned  （orphan reservation reconciliation，元数据修复，不改 balance）
 ```
+
+**orphaned 说明**：`orphaned` 表示该 reservation 是一个孤儿——balance.data_reserved=0（reservation 未反映在 balance 中）。orphan reconciliation 将 state 设为 orphaned，保留 `original_reserved_octets` 用于审计，`balance_adjustment=0`（不修改 balance）。orphaned reservation 不计入 active reservation sum（billing-check 和 lifecycle scanner 均按 `state="active"` 过滤）。
 
 ### Mongosh 查询示例
 
@@ -686,7 +694,7 @@ db.ocs_tariff_plans.aggregate([
 |---|---|---|---|---|
 | `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
 | `imsi` | string | | 操作目标用户（资费变更时可为空） | `"001010000000001"` |
-| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` / `"session_lifecycle_close"` |
+| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` / `"session_lifecycle_close"` / `"session_lifecycle_orphan_reconcile"` |
 | `type` | string | | 事件类型（`ocs-adjust-balance.js` 使用此字段名） | `"balance_adjust"` |
 | `action` | string | | 具体动作 | `"set"` / `"add"` / `"subtract"` |
 | `delta` | int64 | | 变更量（字节） | `1073741824` |
@@ -737,6 +745,18 @@ db.ocs_tariff_plans.aggregate([
 | `reservations_closed` | int32 | 本次关闭的 reservation 数量 |
 | `balance_released` | int64 | 释放回 available 的字节数 |
 
+### Session Lifecycle Orphan Reconcile 字段（session_lifecycle_orphan_reconcile 事件）
+
+| 字段 | BSON 类型 | 含义 |
+|---|---|---|
+| `cleanup_token` | string | 清理操作的 UUID 标识 |
+| `cleanup_stage` | string | 最终 stage（`EVENT_WRITTEN`） |
+| `session_state` | string | session 最终状态（`closed`） |
+| `orphan_reserved_octets` | int64 | 原 reservation 的 reserved_octets（审计用） |
+| `balance_adjustment` | int64 | balance 调整量（始终为 0） |
+| `released_bytes` | int64 | 释放回 available 的字节数（始终为 0） |
+| `usage_created` | bool | 是否创建 usage record（始终为 false） |
+
 ### Mongosh 查询示例
 
 ```javascript
@@ -777,6 +797,7 @@ db.ocs_events.find({ event_type: "session_lifecycle_close" })
 | `cleanup_cooldown` | int32 | ✓ | 两次清理扫描之间的冷却间隔（秒） | `60` |
 | `blocked_backoff` | int32 | ✓ | 遇到 RECOVERY_BLOCKED 状态时的退避间隔（秒） | `120` |
 | `closing_recovery_timeout` | int32 | ✓ | closing 状态超时阈值（秒），超过此时间的 stale closing session 将被强制回收 | `600` |
+| `allow_orphan_reconciliation` | bool | ✓ | 是否允许 orphan reservation reconciliation | `false` |
 | `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-13T10:00:00Z"` |
 
 ### Mongosh 查询示例
@@ -912,7 +933,7 @@ usage record 中缓存的 CCA 字段：
 | `ocs-adjust-balance.js` | `type` | `"balance_adjust"` |
 | `ocs-reset-cycle.js` | `event_type` | `"cycle_reset"` |
 | `ocs-manage-tariff.js` | `event_type` | `"tariff_rule_upsert"` / `"tariff_rule_disable"` |
-| `ocs-session-cleanup.js` | `event_type` | `"session_lifecycle_close"` |
+| `ocs-session-cleanup.js` | `event_type` | `"session_lifecycle_close"` / `"session_lifecycle_orphan_reconcile"` |
 
 **影响**：`/event-info` 端点和 `ocs_db_list_events()` 函数读取 `event_type` 字段进行过滤。因此：
 - `ocs-adjust-balance.js` 写入的 `balance_adjust` 事件**无法通过 `?type=balance_adjust` 过滤**（因为字段名是 `type` 不是 `event_type`）

@@ -539,6 +539,70 @@ DONE: session cleaned up successfully
 
 ---
 
+### Orphan Reservation Reconciliation（Phase 33.8）
+
+当 SMF/PGW-C 异常断开时，OCS 可能残留一个 active reservation，但 balance.data_reserved=0。这种 reservation 称为 orphan reservation。
+
+`ocs-session-cleanup.js` 在 plan 阶段会自动检测 orphan reservation 并输出 `ORPHAN_RESERVATION_RECONCILE` 决策。
+
+#### 前提条件
+
+- `ocs.yaml` 中 `session_lifecycle.allow_orphan_reconciliation` 设为 `true`（默认 `false`）
+- `session_lifecycle.allow_manual_cleanup` 设为 `true`
+- 执行时必须带 `OCS_ALLOW_MANUAL_OVERRIDE=1`
+
+#### 命令
+
+```bash
+# Plan 模式（只读，检测 orphan reservation）
+OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# Apply 模式（执行 orphan reconciliation）
+OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-orphan-1" \
+  OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+#### Orphan 清理行为
+
+| 步骤 | 操作 | 说明 |
+|------|------|------|
+| CLAIMED | 写入 cleanup_token | 原子抢占清理权 |
+| ORPHAN_RESERVATION_INVALIDATED | reservation state=orphaned | 元数据修复，不改 balance |
+| SESSION_CLOSED | session state=closed | 关闭会话 |
+| EVENT_WRITTEN | 写入 ocs_events | 审计记录 `session_lifecycle_orphan_reconcile` |
+
+**关键区别**：
+- **不修改 balance**：balance_adjustment=0，released_bytes=0
+- **不创建 usage record**：无新 usage 写入
+- **reservation state=orphaned**（非 settled/released/closed）
+- **保留 original_reserved_octets**：用于审计追溯
+
+#### 安全规则
+
+- **默认关闭**：`allow_orphan_reconciliation: false`，需显式开启
+- **不自动执行**：periodic worker 永远不自动执行 ORPHAN 决策
+- **单 session 限制**：每次仅处理一个 session
+- **balance invariant 强制**：balance invariant 不成立时拒绝执行
+- **FRESH session 阻断**：同 IMSI 有 FRESH/SUSPECT session 时拒绝执行
+- **多 reservation 阻断**：同 session 有多个 active reservation 时拒绝执行
+- **幂等**：重复 apply 返回 ALREADY_CLOSED
+- **并发安全**：cleanup_token 原子抢占
+
+#### 恢复安全配置
+
+执行完成后，**必须**恢复安全配置：
+
+```yaml
+session_lifecycle:
+  allow_orphan_reconciliation: false
+  allow_manual_cleanup: false
+```
+
+---
+
 ## 7. Periodic Lifecycle Auto-Cleanup（ocsd 内置周期清理）
 
 OCS 内置周期性 lifecycle scanner worker，可在 `ocsd` 进程运行期间自动批量清理 stale session。与 `ocs-session-cleanup.js`（手动单 session 清理）互补：JS CLI 工具用于运维手动处理个别卡住的 session，C 周期 worker 用于自动发现和批量清理。
@@ -771,6 +835,11 @@ Session Lifecycle metrics 列表：
 | `ocs_gy_lifecycle_session_only_total` | counter | lifecycle 扫描仅 session 无 reservation 总数 |
 | `ocs_gy_lifecycle_blocked_total` | counter | lifecycle 扫描 BLOCKED session 总数 |
 | `ocs_gy_lifecycle_candidates` | gauge | lifecycle 可清理候选 session 数 |
+| `ocs_gy_lifecycle_orphan_reconcile_total` | counter | orphan reservation reconciliation 成功总数（仅 C lifecycle worker，不含 mongosh CLI） |
+| `ocs_gy_lifecycle_orphan_reconcile_failed_total` | counter | orphan reservation reconciliation 失败总数（仅 C lifecycle worker，不含 mongosh CLI） |
+| `ocs_gy_lifecycle_orphan_reserved_bytes_total` | counter | orphaned reservation 的字节总量（审计用，非余额释放；仅 C lifecycle worker） |
+
+**Orphan Metrics 说明**：上述 3 个 orphan Counter 仅由 OCS 进程内的 C lifecycle worker 执行 orphan reconciliation 时递增。mongosh CLI (`ocs-session-cleanup.js`) 执行 orphan reconciliation 时不会递增这些 Counter。CLI 的审计依据是：`ocs_events` 中的 `session_lifecycle_orphan_reconcile` event、reservation `state=orphaned`、以及 CLI 输出。`orphan_reserved_bytes_total` 是审计指标，不代表返还余额的字节数。`released_bytes_total` 不因 orphan reconciliation 增加。
 
 **SMS Metrics 说明**：SMS event charging 已纳入 usage/billing/balance/tariff endpoint 和 Prometheus metrics。Counter 为进程生命周期累计值（重启归零），Gauge 由 MongoDB 周期同步（每 10 秒）。Gauge 为所有 subscriber 聚合值，不带 IMSI label。SMS 扣费数据可通过以下方式查询：
 - `/metrics` → `ocs_ro_sms_*` 指标

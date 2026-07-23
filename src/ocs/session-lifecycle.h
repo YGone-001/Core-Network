@@ -49,6 +49,7 @@ typedef enum ocs_cleanup_decision_e {
     OCS_CLEANUP_BLOCKED,           /* Account anomaly prevents auto-close */
     OCS_CLEANUP_ALREADY_CLOSED,    /* Session already closed */
     OCS_CLEANUP_PENDING_CONFIRMATION, /* Stale but consecutive count not reached */
+    OCS_CLEANUP_ORPHAN_RECONCILE,  /* Orphan reservation not in balance, metadata-only fix */
 } ocs_cleanup_decision_t;
 
 /*
@@ -70,6 +71,7 @@ typedef enum ocs_close_reason_e {
     OCS_CLOSE_INACTIVITY_TIMEOUT = 0,
     OCS_CLOSE_MAX_LIFETIME,
     OCS_CLOSE_FUI_GRACE_TIMEOUT,
+    OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE,
 } ocs_close_reason_t;
 
 /*
@@ -81,6 +83,7 @@ typedef enum ocs_cleanup_stage_e {
     OCS_CLEANUP_STAGE_NONE = 0,
     OCS_CLEANUP_STAGE_CLAIMED,
     OCS_CLEANUP_STAGE_RESERVATION_CLOSED,
+    OCS_CLEANUP_STAGE_ORPHAN_RESERVATION_INVALIDATED,
     OCS_CLEANUP_STAGE_BALANCE_UPDATED,
     OCS_CLEANUP_STAGE_SESSION_CLOSED,
     OCS_CLEANUP_STAGE_EVENT_WRITTEN,
@@ -137,6 +140,7 @@ typedef struct ocs_lifecycle_summary_s {
     int already_closed;
     int pending_confirmation;
     int confirmed_candidates;
+    int orphan_reconcile;
     int64_t planned_release_bytes;
 } ocs_lifecycle_summary_t;
 
@@ -164,6 +168,7 @@ typedef struct ocs_lifecycle_config_s {
     int blocked_backoff;        /* seconds, default 3600 */
     int closing_recovery_timeout; /* seconds, default 300 */
     int consecutive_stale_scans_required; /* default 2; consecutive stale scans before auto-cleanup */
+    bool allow_orphan_reconciliation; /* default false; allow orphan reservation reconcile */
     char auto_cleanup_test_prefix[64]; /* test prefix for isolation */
 } ocs_lifecycle_config_t;
 

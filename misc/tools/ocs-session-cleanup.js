@@ -183,26 +183,40 @@
 
     // ========== STEP 2: CHECK ALREADY CLOSED / RESUME ==========
 
+    var RESUME_MODE = false;
+    var RESUME_TOKEN = null;
+    var RESUME_STAGE = null;
+
     if (session.state === "closed") {
-        print("\n========================================");
-        print("  RESULT: ALREADY_CLOSED");
-        print("========================================\n");
-        print("Session state: closed");
-        if (session.cleanup_token)
-            print("Cleanup token: " + session.cleanup_token);
-        print("No action needed. Session is already closed.");
-        print("");
-        print("balance_delta: 0");
-        print("reservation_delta: 0");
-        print("usage_delta: 0");
-        quit(0);
+        // Check if cleanup is incomplete (event not written)
+        if (session.cleanup_token && session.cleanup_stage &&
+            session.cleanup_stage !== "EVENT_WRITTEN" && DO_APPLY) {
+            // Resume: only need to write the missing event
+            RESUME_MODE = true;
+            RESUME_TOKEN = session.cleanup_token;
+            RESUME_STAGE = session.cleanup_stage;
+            info("Session closed but cleanup incomplete — resuming to write event");
+            info("Cleanup token: " + RESUME_TOKEN);
+            info("Last stage: " + RESUME_STAGE);
+            // Fall through to resume logic below
+        } else {
+            print("\n========================================");
+            print("  RESULT: ALREADY_CLOSED");
+            print("========================================\n");
+            print("Session state: closed");
+            if (session.cleanup_token)
+                print("Cleanup token: " + session.cleanup_token);
+            print("No action needed. Session is already closed.");
+            print("");
+            print("balance_delta: 0");
+            print("reservation_delta: 0");
+            print("usage_delta: 0");
+            quit(0);
+        }
     }
 
     // If session is in "closing" state with a cleanup_token, this is an
     // interrupted cleanup. Resume from the last completed stage.
-    var RESUME_MODE = false;
-    var RESUME_TOKEN = null;
-    var RESUME_STAGE = null;
 
     if (session.state === "closing" && session.cleanup_token) {
         RESUME_MODE = true;
@@ -307,8 +321,35 @@
         decision = "BLOCKED";
         blockedReason = "DUPLICATE_ACTIVE_RESERVATION";
     } else if (resCount === 1 && !resSumMatchesBalance) {
-        decision = "BLOCKED";
-        blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
+        // Check for ORPHAN_RESERVATION_RECONCILE:
+        // exactly 1 active reservation, not in balance (data_reserved=0),
+        // no fresh/suspect sessions for this IMSI
+        if (Number(balance.data_reserved) === 0 && invariantOk) {
+            // Check for fresh/suspect sessions
+            var freshSessCount = db.ocs_sessions.countDocuments({
+                imsi: session.imsi,
+                state: "active",
+                session_id: {$ne: SESSION_ID}
+            });
+            // For simplicity, treat any other active session as potential fresh
+            // The C scanner does proper age classification; JS does conservative check
+            if (freshSessCount === 0) {
+                var orphanConfig = db.ocs_config.findOne({key: "session_lifecycle"});
+                if (orphanConfig && orphanConfig.allow_orphan_reconciliation) {
+                    decision = "ORPHAN_RESERVATION_RECONCILE";
+                    plannedReleasedBytes = 0;
+                } else {
+                    decision = "BLOCKED";
+                    blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
+                }
+            } else {
+                decision = "BLOCKED";
+                blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
+            }
+        } else {
+            decision = "BLOCKED";
+            blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
+        }
     } else if (resCount === 0 && Number(balance.data_reserved) > 0) {
         decision = "BLOCKED";
         blockedReason = "BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION";
@@ -489,6 +530,10 @@
          skipToStage === "BALANCE_UPDATED" ||
          skipToStage === "SESSION_CLOSED" ||
          skipToStage === "EVENT_WRITTEN");
+    var skipOrphanInvalidate = RESUME_MODE && skipToStage &&
+        (skipToStage === "ORPHAN_RESERVATION_INVALIDATED" ||
+         skipToStage === "SESSION_CLOSED" ||
+         skipToStage === "EVENT_WRITTEN");
     var skipBalance = RESUME_MODE && skipToStage &&
         (skipToStage === "BALANCE_UPDATED" ||
          skipToStage === "SESSION_CLOSED" ||
@@ -663,6 +708,70 @@
         balanceDelta = 0;
     }
 
+    if (decision === "ORPHAN_RESERVATION_RECONCILE" ||
+        (RESUME_MODE && decision === "ORPHAN_RESERVATION_RECONCILE")) {
+        // ========== STEP 12b: ORPHAN — INVALIDATE RESERVATION (metadata only) ==========
+
+        if (skipOrphanInvalidate) {
+            info("Resume: skipping orphan invalidation (already done)");
+        } else {
+            info("Decision ORPHAN_RESERVATION_RECONCILE: invalidating orphan reservation...");
+
+            // Re-verify reservation still exists
+            var orphanRes = db.ocs_reservations.findOne({
+                session_id: SESSION_ID,
+                state: "active"
+            });
+
+            if (!orphanRes) {
+                warn("Reservation disappeared after plan. Switching to SESSION_ONLY.");
+                decision = "SESSION_ONLY";
+                plannedReleasedBytes = 0;
+            } else {
+                // Invalidate orphan reservation (metadata only, NO balance change)
+                var orphanUpdate = db.ocs_reservations.updateOne(
+                    {
+                        session_id: SESSION_ID,
+                        state: "active",
+                        reserved_octets: orphanRes.reserved_octets
+                    },
+                    {
+                        $set: {
+                            state: "orphaned",
+                            orphaned_at: getIso8601(applyTime),
+                            orphan_reason: "NOT_REFLECTED_IN_BALANCE",
+                            cleanup_token: cleanupToken,
+                            original_reserved_octets: orphanRes.reserved_octets,
+                            balance_adjustment: NumberLong("0"),
+                            updated_at: getIso8601(applyTime)
+                        }
+                    }
+                );
+
+                if (orphanUpdate.modifiedCount !== 1) {
+                    warn("Orphan invalidation failed (modifiedCount=" +
+                         orphanUpdate.modifiedCount + ")");
+                } else {
+                    info("Orphan reservation invalidated: " +
+                         fmt(Number(orphanRes.reserved_octets)) + " (NO balance credit)");
+                }
+
+                // Update cleanup stage
+                db.ocs_sessions.updateOne(
+                    {session_id: SESSION_ID, cleanup_token: cleanupToken},
+                    {$set: {
+                        cleanup_stage: "ORPHAN_RESERVATION_INVALIDATED",
+                        cleanup_updated_at: getIso8601(applyTime)
+                    }}
+                );
+            }
+
+            // NO balance update — balance was never wrong
+            releasedBytes = 0;
+            balanceDelta = 0;
+        }
+    }
+
     // ========== STEP 13: CLOSE SESSION ==========
 
     if (skipSession) {
@@ -710,9 +819,13 @@
     if (skipEvent) {
         info("Resume: skipping lifecycle event write (already done)");
     } else {
+    var eventType = (decision === "ORPHAN_RESERVATION_RECONCILE")
+        ? "session_lifecycle_orphan_reconcile"
+        : "session_lifecycle_close";
+
     var eventDoc = {
         imsi: session.imsi,
-        event_type: "session_lifecycle_close",
+        event_type: eventType,
         action: "cleanup",
         delta: NumberLong(String(releasedBytes)),
         reason: closeReason,
@@ -775,6 +888,12 @@
     print("Resume Mode:    yes (from stage: " + RESUME_STAGE + ")");
     print("Released Bytes: " + fmt(releasedBytes));
     print("Balance Delta:  " + fmt(balanceDelta));
+    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
+    print("");
+    print("NO BALANCE CREDIT — reservation was never in balance");
+    print("NO BALANCE DEBIT  — no balance adjustment");
+    print("NO USAGE RECORD   — no usage generated");
+    }
     print("Invariant:      " + (invariantHeld ? "OK" : "MISMATCH"));
     print("");
     print("Final Balance:");

@@ -1264,7 +1264,8 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
  * CLI tools read this to verify allow_manual_cleanup state.
  */
 int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
-        bool periodic_scan, bool allow_manual_cleanup)
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query = NULL;
@@ -1284,6 +1285,7 @@ int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
                 "dry_run", BCON_BOOL(dry_run),
                 "periodic_scan", BCON_BOOL(periodic_scan),
                 "allow_manual_cleanup", BCON_BOOL(allow_manual_cleanup),
+                "allow_orphan_reconciliation", BCON_BOOL(allow_orphan_reconciliation),
                 "updated_at", BCON_UTF8(timestamp),
             "}",
             "$setOnInsert",
@@ -2914,6 +2916,71 @@ int ocs_db_close_reservations_by_session(const char *session_id)
     ogs_info("[ocs] close_reservations session=%s closed=%d",
             session_id, closed_count);
 
+    return OGS_OK;
+}
+
+/*
+ * Invalidate an orphan reservation (metadata only, no balance change).
+ * Changes reservation state from "active" to "orphaned".
+ * Does NOT modify balance — the reservation was never reflected in balance.
+ * Preserves original reserved_octets for audit.
+ *
+ * Matches on: session_id + imsi + state="active" + reserved_octets.
+ * Sets: state="orphaned", orphaned_at, orphan_reason, cleanup_token,
+ *       original_reserved_octets, balance_adjustment=0.
+ */
+int ocs_db_invalidate_orphan_reservation(
+        const char *session_id, const char *imsi,
+        int64_t expected_reserved_octets, const char *cleanup_token)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !imsi) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "imsi", BCON_UTF8(imsi),
+            "state", BCON_UTF8("active"),
+            "reserved_octets", BCON_INT64(expected_reserved_octets));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "state", BCON_UTF8("orphaned"),
+                "orphaned_at", BCON_UTF8(timestamp),
+                "orphan_reason", BCON_UTF8("NOT_REFLECTED_IN_BALANCE"),
+                "cleanup_token", BCON_UTF8(cleanup_token ? cleanup_token : ""),
+                "original_reserved_octets", BCON_INT64(expected_reserved_octets),
+                "balance_adjustment", BCON_INT64(0),
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] invalidate_orphan_reservation failed: %s",
+                error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    ogs_info("[ocs] invalidate_orphan_reservation session=%s imsi=%s "
+             "bytes=%ld token=%s",
+            session_id, imsi, (long)expected_reserved_octets,
+            cleanup_token ? cleanup_token : "");
     return OGS_OK;
 }
 

@@ -33,6 +33,7 @@ ocs:
     blocked_backoff: 3600
     closing_recovery_timeout: 300
     consecutive_stale_scans_required: 2
+    allow_orphan_reconciliation: false
 
   metrics:
     server:
