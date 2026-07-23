@@ -638,9 +638,12 @@ bool ocs_session_lifecycle_scan(bool dry_run)
 
         /* Log the plan decision */
         if (plan.decision == OCS_CLEANUP_BLOCKED) {
-            ogs_warn("[ocs] lifecycle plan: session=%s decision=BLOCKED "
-                     "reason=%s",
-                    plan.session_id, blocked_reason_str(plan.blocked_reason));
+            if (should_log_blocked(plan.session_id)) {
+                ogs_warn("[ocs] lifecycle plan: session=%s decision=BLOCKED "
+                         "reason=%s",
+                        plan.session_id,
+                        blocked_reason_str(plan.blocked_reason));
+            }
             blocked_count++;
             ocs_metrics_inst_global_inc(
                     OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED);
