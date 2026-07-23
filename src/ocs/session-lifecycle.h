@@ -68,7 +68,22 @@ typedef enum ocs_blocked_reason_e {
 typedef enum ocs_close_reason_e {
     OCS_CLOSE_INACTIVITY_TIMEOUT = 0,
     OCS_CLOSE_MAX_LIFETIME,
+    OCS_CLOSE_FUI_GRACE_TIMEOUT,
 } ocs_close_reason_t;
+
+/*
+ * Cleanup execution stage for crash recovery.
+ * Tracks progress through the cleanup pipeline so interrupted
+ * cleanups can be resumed from the last successful step.
+ */
+typedef enum ocs_cleanup_stage_e {
+    OCS_CLEANUP_STAGE_NONE = 0,
+    OCS_CLEANUP_STAGE_CLAIMED,
+    OCS_CLEANUP_STAGE_RESERVATION_CLOSED,
+    OCS_CLEANUP_STAGE_BALANCE_UPDATED,
+    OCS_CLEANUP_STAGE_SESSION_CLOSED,
+    OCS_CLEANUP_STAGE_EVENT_WRITTEN,
+} ocs_cleanup_stage_t;
 
 /*
  * Cleanup plan for a single session.
@@ -130,11 +145,21 @@ typedef struct ocs_lifecycle_config_s {
     bool startup_scan;
     bool periodic_scan;
     bool allow_manual_cleanup;  /* default false; enables single-session cleanup CLI */
+    bool auto_cleanup_enabled;  /* default false; enables periodic auto-cleanup */
+    bool auto_cleanup_safe;     /* default true; allow SAFE auto-cleanup */
+    bool auto_cleanup_session_only; /* default true; allow SESSION_ONLY auto-cleanup */
+    bool startup_cleanup;       /* default false; allow cleanup on startup */
+    int startup_grace_period;   /* seconds, default 300 */
     int inactivity_timeout;     /* seconds, default 3600 */
     int very_stale_timeout;     /* seconds, default 86400 */
     int max_lifetime;           /* seconds, default 86400 */
     int fui_grace_timeout;      /* seconds, default 300 */
     int scan_interval;          /* seconds, default 600 */
+    int max_cleanup_per_scan;   /* default 1 */
+    int cleanup_cooldown;       /* seconds, default 30 */
+    int blocked_backoff;        /* seconds, default 3600 */
+    int closing_recovery_timeout; /* seconds, default 300 */
+    char auto_cleanup_test_prefix[64]; /* test prefix for isolation */
 } ocs_lifecycle_config_t;
 
 /*
@@ -172,6 +197,26 @@ void ocs_session_lifecycle_startup_scan(void);
 struct MHD_Connection;
 size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
         char *buf, size_t buflen, size_t page, size_t page_size);
+
+/*
+ * Periodic lifecycle scan with auto-cleanup.
+ * Called from the lifecycle timer callback.
+ * Respects all safety gates: enabled, dry_run, periodic_scan,
+ * auto_cleanup_enabled, startup_grace_period, cleanup_cooldown.
+ */
+void ocs_session_lifecycle_periodic_scan(void);
+
+/*
+ * Record the startup time for grace period enforcement.
+ * Called once after OCS initialization completes.
+ */
+void ocs_session_lifecycle_set_startup_time(void);
+
+/*
+ * Finalize lifecycle module (stop timer, free resources).
+ * Called during OCS shutdown.
+ */
+void ocs_session_lifecycle_final(void);
 
 /*
  * Parse session_lifecycle config block from YAML.

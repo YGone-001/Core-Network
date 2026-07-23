@@ -468,6 +468,56 @@ void *ocs_db_get_tariff_plan_coll(void);
 int ocs_db_count_active_sessions(int64_t *count);
 
 /*
+ * Atomic claim: transition session from "active" to "closing" with cleanup_token.
+ * Only succeeds if session is currently in "active" state.
+ * Sets cleanup_token, cleanup_stage="CLAIMED", cleanup_updated_at.
+ * Returns OGS_OK on success, OGS_ERROR if session not in "active" state.
+ * Caller must provide pre_state buffer to receive the pre-update state.
+ */
+int ocs_db_claim_session_cleanup(const char *session_id,
+        const char *cleanup_token, char *pre_state, size_t pre_state_len);
+
+/*
+ * Update cleanup_stage on a session.
+ * Filters by session_id and cleanup_token for concurrency safety.
+ * Returns OGS_OK on success.
+ */
+int ocs_db_update_cleanup_stage(const char *session_id,
+        const char *cleanup_token, const char *stage);
+
+/*
+ * Find sessions in "closing" state (for recovery of interrupted cleanups).
+ * Returns sessions that have cleanup_token set and state="closing".
+ */
+int ocs_db_find_closing_sessions(ocs_db_session_t *out,
+        size_t max_out, size_t *total_count);
+
+/*
+ * Write a lifecycle event to ocs_events.
+ * event_type: "session_lifecycle_close" or "session_lifecycle_cleanup_failed"
+ * trigger: "periodic" or "manual"
+ * decision: "SAFE", "SESSION_ONLY", etc.
+ * close_reason: "INACTIVITY_TIMEOUT", "MAX_LIFETIME", etc.
+ * result: "success" or "failed"
+ * error: error description (NULL if success)
+ */
+int ocs_db_write_lifecycle_event(const char *imsi,
+        const char *session_id, const char *cleanup_token,
+        const char *event_type, const char *trigger,
+        const char *decision, const char *close_reason,
+        int64_t released_bytes, const char *result,
+        const char *error);
+
+/*
+ * Find auto-cleanup candidates: active Gy sessions with inactivity > threshold.
+ * Only returns sessions that are old enough to be candidates.
+ * Sorted by last_update_at ascending (oldest first).
+ */
+int ocs_db_find_auto_cleanup_candidates(
+        int64_t inactivity_seconds,
+        ocs_db_session_t *out, size_t max_out, size_t *total_count);
+
+/*
  * Write lifecycle config marker to MongoDB.
  * Called on OCS startup so CLI tools can read the running config.
  * Upserts a single document in ocs_config with key "session_lifecycle".
@@ -545,6 +595,20 @@ int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
         const char *charging_type, const char *tariff_rule_id);
 bool ocs_db_find_sms_usage_exists(const char *session_id,
         const char *cc_request_type, int cc_request_number);
+
+/*
+ * Count active reservations for a specific session.
+ * Also sums reserved_octets across those reservations.
+ * Used by session-lifecycle for cleanup plan building.
+ */
+int ocs_db_count_active_reservations_for_session(
+        const char *session_id, int *count, int64_t *sum_bytes);
+
+/*
+ * Sum all active reservation reserved_octets for an IMSI.
+ * Used by session-lifecycle for balance invariant checking.
+ */
+int64_t ocs_db_sum_active_reservations_for_imsi(const char *imsi);
 
 #ifdef __cplusplus
 }

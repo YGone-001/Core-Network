@@ -125,6 +125,9 @@ int ocs_initialize(void)
     /* Startup lifecycle scan (dry-run, after DB is ready) */
     ocs_session_lifecycle_startup_scan();
 
+    /* Record startup time for grace period enforcement */
+    ocs_session_lifecycle_set_startup_time();
+
     /* Start periodic gauge update timer */
     t_metrics_update = ogs_timer_add(
             ogs_app()->timer_mgr, metrics_update_timer_cb, NULL);
@@ -141,6 +144,9 @@ int ocs_initialize(void)
 void ocs_terminate(void)
 {
     if (!initialized) return;
+
+    /* Stop lifecycle periodic scan timer */
+    ocs_session_lifecycle_final();
 
     /* Stop metrics update timer */
     if (t_metrics_update) {

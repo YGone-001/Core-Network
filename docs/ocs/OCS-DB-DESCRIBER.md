@@ -3,7 +3,7 @@
 > 本文档描述 Open5GS OCS（Online Charging System）使用的全部 7 个 MongoDB Collection，
 > 包括每个字段的 BSON 类型、含义、读写时机、生命周期和 Collection 间关系。
 >
-> **当前版本**：覆盖 Gy 数据计费 + Ro IMS 语音计费 + Ro SMS 事件计费（阶段 30.2 完成）。
+> **当前版本**：覆盖 Gy 数据计费 + Ro IMS 语音计费 + Ro SMS 事件计费 + 周期自动清理（阶段 33.3 完成）。
 
 ---
 
@@ -18,10 +18,11 @@
 6. [ocs_usage_records — 流量用量记录](#6-ocs_usage_records)
 7. [ocs_tariff_plans — 资费计划与规则](#7-ocs_tariff_plans)
 8. [ocs_events — 审计事件](#8-ocs_events)
-9. [Collection 关系图](#9-collection-关系图)
-10. [余额不变量（Invariant）](#10-余额不变量)
-11. [幂等机制](#11-幂等机制)
-12. [已知字段命名不一致](#12-已知字段命名不一致)
+9. [ocs_config — OCS 运行时配置](#9-ocs_config)
+10. [Collection 关系图](#10-collection-关系图)
+11. [余额不变量（Invariant）](#11-余额不变量)
+12. [幂等机制](#12-幂等机制)
+13. [已知字段命名不一致](#13-已知字段命名不一致)
 
 ---
 
@@ -36,6 +37,7 @@
 | `ocs_reservations` | Quota 预留记录 | OCS 运行时自动创建 | = 活跃预留数 |
 | `ocs_usage_records` | 流量用量快照 | OCS 运行时自动创建 | = CCR-U/T 总数 |
 | `ocs_events` | 审计事件日志 | 运维工具 / OCS 运行时写入 | 持续增长 |
+| `ocs_config` | OCS 运行时配置快照 | OCS 启动时写入 | = 1 |
 
 ---
 
@@ -187,6 +189,7 @@ print("sms_invariant:", bal.sms_total == bal.sms_used + bal.sms_available);
 | `ocs_reservations` | CCR-I/U 授权时自动插入 | 可查询、不可手动修改 |
 | `ocs_usage_records` | 每次 CCR-U/T 自动插入 | 可查询、不可手动修改 |
 | `ocs_events` | 运维工具操作时自动写入 | 只读审计日志 |
+| `ocs_config` | OCS 启动时自动写入 | 只读配置快照 |
 
 > **警告**：手动修改 `ocs_sessions` / `ocs_reservations` / `ocs_usage_records` 可能导致余额不变量破坏、
 > 幂等机制失效、或会话状态不一致。这些数据只应由 OCS 进程管理。
@@ -341,7 +344,7 @@ print("invariant_ok:", sum == b.data_total);
 | `session_id` | string | ✓ | Diameter Session-Id，全局唯一 | `"pgw.localdomain;123456;789"` |
 | `imsi` | string | ✓ | 用户 IMSI | `"001010000000001"` |
 | `apn` | string | ✓ | 接入点名称 | `"internet"` |
-| `state` | string | ✓ | 会话状态 | `"active"` / `"closed"` |
+| `state` | string | ✓ | 会话状态 | `"active"` / `"closing"` / `"closed"` |
 | `cc_request_number` | int32 | ✓ | 最后处理的 CC-Request-Number | `2` |
 | `granted_total` | int64 | ✓ | 累计授权流量（字节） | `31457280` |
 | `used_total` | int64 | ✓ | 累计已用流量（字节） | `20971520` |
@@ -358,8 +361,10 @@ print("invariant_ok:", sum == b.data_total);
 | `started_at` | string | ✓ | 会话开始时间（ISO 8601） | `"2026-07-12T10:00:00Z"` |
 | `last_update_at` | string | ✓ | 最后更新时间 | `"2026-07-12T10:05:00Z"` |
 | `closed_at` | string | | 会话关闭时间（仅 state=closed） | `"2026-07-12T10:30:00Z"` |
-| `cleanup_token` | string | | 手动清理的原子所有权令牌（`ocs-session-cleanup.js` 写入） | `"uuid-..."` |
-| `cleanup_stage` | string | | 手动清理进度 | `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` |
+| `cleanup_token` | string | | 原子所有权令牌（手动 `ocs-session-cleanup.js` 或自动清理写入）。Set when session transitions from `"active"` to `"closing"`. Used as concurrency guard on all subsequent cleanup operations. | `"uuid-..."` |
+| `cleanup_stage` | string | | 清理进度，用于崩溃恢复。Values: `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` / `"RECOVERY_BLOCKED"` | `"CLAIMED"` |
+| `cleanup_updated_at` | string | | `cleanup_stage` 最后更新时间（ISO-8601）。Used to detect stale closing sessions for recovery. | `"2026-07-13T10:05:00Z"` |
+| `close_reason` | string | | 生命周期关闭原因。Values: `"INACTIVITY_TIMEOUT"` / `"MAX_LIFETIME"` / `"FUI_GRACE_TIMEOUT"` | `"INACTIVITY_TIMEOUT"` |
 
 ### 生命周期
 
@@ -367,16 +372,34 @@ print("invariant_ok:", sum == b.data_total);
 CCR-I → insert (state=active)
 CCR-U → update (cc_request_number++, used_total+=)
 CCR-T → update (state=closed, closed_at)
-手动清理 → active → closing → closed（通过 ocs-session-cleanup.js）
+手动清理 / 自动清理 → active → closing → closed
 ```
 
-**手动清理字段说明**：当使用 `ocs-session-cleanup.js` 执行手动清理时，工具会写入 `cleanup_token`（UUID，保证原子所有权）和 `cleanup_stage`（跟踪清理进度）。状态机：`active → closing → closed`。`cleanup_stage` 依次经过：`CLAIMED → RESERVATION_CLOSED → BALANCE_UPDATED → SESSION_CLOSED → EVENT_WRITTEN`。CCR-T handler 检测到 `closing` 状态时会跳过重复释放，避免 double-release。
+### 状态机
+
+```
+active ──→ closing    （原子 claim with cleanup_token）
+closing ──→ closed    （after all cleanup steps complete）
+closing ──→ closed    （via CCR-T, skips settlement, returns 2001）
+```
+
+**清理字段说明**：当 session 从 `active` 转入 `closing` 时，OCS 写入 `cleanup_token`（UUID，保证原子所有权）、`cleanup_stage`（跟踪清理进度）和 `cleanup_updated_at`（最后 stage 更新时间）。`close_reason` 记录生命周期关闭原因。
+
+`cleanup_stage` 依次经过：`CLAIMED → RESERVATION_CLOSED → BALANCE_UPDATED → SESSION_CLOSED → EVENT_WRITTEN`。如果清理过程被中断，OCS 重启时根据 `cleanup_stage` 和 `cleanup_updated_at` 判断哪些步骤需要重做，并可能设置 `RECOVERY_BLOCKED` 状态。
+
+CCR-T handler 检测到 `closing` 状态时会跳过重复释放，直接返回 2001，避免 double-release。
 
 ### Mongosh 查询示例
 
 ```javascript
 // 查找活跃会话
 db.ocs_sessions.find({ state: "active" })
+
+// 查找正在清理中的会话
+db.ocs_sessions.find({ state: "closing" })
+
+// 查找 stale closing 会话（可能需要恢复）
+db.ocs_sessions.find({ state: "closing", cleanup_updated_at: { $lt: new Date(Date.now() - 600000) } })
 
 // 查找某用户所有会话
 db.ocs_sessions.find({ imsi: "001010000000001" }).sort({ started_at: -1 })
@@ -732,7 +755,47 @@ db.ocs_events.find({ event_type: "session_lifecycle_close" })
 
 ---
 
-## 9. Collection 关系图
+## 9. ocs_config — OCS 运行时配置
+
+**用途**：存储 OCS 进程启动时写入的运行时配置快照，记录自动清理相关参数。
+
+**数据来源**：OCS 启动时自动写入（upsert），运维人员无需预置。
+
+**写入时机**：OCS 进程启动初始化阶段。
+
+**读取时机**：运维排查时查询当前 OCS 配置。
+
+### 字段说明
+
+| 字段 | BSON 类型 | 必填 | 含义 | 示例 |
+|---|---|---|---|---|
+| `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
+| `auto_cleanup_enabled` | bool | ✓ | 是否启用周期自动清理 | `true` |
+| `startup_cleanup` | bool | ✓ | 启动时是否执行 stale session 清理 | `true` |
+| `startup_grace_period` | int32 | ✓ | 启动清理的宽限期（秒），closing 在此时间内不回收 | `300` |
+| `max_cleanup_per_scan` | int32 | ✓ | 每次扫描最多清理的 session 数 | `100` |
+| `cleanup_cooldown` | int32 | ✓ | 两次清理扫描之间的冷却间隔（秒） | `60` |
+| `blocked_backoff` | int32 | ✓ | 遇到 RECOVERY_BLOCKED 状态时的退避间隔（秒） | `120` |
+| `closing_recovery_timeout` | int32 | ✓ | closing 状态超时阈值（秒），超过此时间的 stale closing session 将被强制回收 | `600` |
+| `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-13T10:00:00Z"` |
+
+### Mongosh 查询示例
+
+```javascript
+// 查看当前 OCS 配置
+db.ocs_config.findOne()
+
+// 检查自动清理是否启用
+var cfg = db.ocs_config.findOne();
+print("auto_cleanup:", cfg.auto_cleanup_enabled);
+print("startup_cleanup:", cfg.startup_cleanup);
+print("grace_period:", cfg.startup_grace_period, "seconds");
+print("max_per_scan:", cfg.max_cleanup_per_scan);
+```
+
+---
+
+## 10. Collection 关系图
 
 ```
 ocs_subscribers                   ocs_tariff_plans
@@ -772,7 +835,7 @@ ocs_balances                          │
 
 ---
 
-## 10. 余额不变量
+## 11. 余额不变量
 
 ### 核心公式
 
@@ -810,7 +873,7 @@ curl -s http://127.0.0.17:9090/balance-info | python3 -m json.tool
 
 ---
 
-## 11. 幂等机制
+## 12. 幂等机制
 
 OCS 使用 `(session_id, cc_request_type, cc_request_number)` 三元组确保 CCR 重传不会重复扣费。
 
@@ -840,7 +903,7 @@ usage record 中缓存的 CCA 字段：
 
 ---
 
-## 12. 已知字段命名不一致
+## 13. 已知字段命名不一致
 
 ### `ocs_events` 的 `type` vs `event_type`
 
@@ -873,5 +936,5 @@ else if (!strcmp(key, "validity_time") &&
 ---
 
 *文档生成时间：2026-07-13*
-*最后更新：2026-07-16（补充 Gy+Ro 完整字段）*
+*最后更新：2026-07-13（补充 Phase 33.3 周期自动清理字段 + ocs_config collection）*
 *基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/ocs-db.h`*

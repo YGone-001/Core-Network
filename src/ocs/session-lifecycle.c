@@ -50,6 +50,11 @@
 #define DEFAULT_MAX_LIFETIME        86400
 #define DEFAULT_FUI_GRACE_TIMEOUT   300
 #define DEFAULT_SCAN_INTERVAL       600
+#define DEFAULT_STARTUP_GRACE_PERIOD 300
+#define DEFAULT_MAX_CLEANUP_PER_SCAN 1
+#define DEFAULT_CLEANUP_COOLDOWN    30
+#define DEFAULT_BLOCKED_BACKOFF     3600
+#define DEFAULT_CLOSING_RECOVERY_TIMEOUT 300
 
 /* Max sessions to scan in one pass */
 #define MAX_SCAN_SESSIONS 1024
@@ -60,11 +65,20 @@ static ocs_lifecycle_config_t lc_config = {
     .startup_scan = true,
     .periodic_scan = false,
     .allow_manual_cleanup = false,
+    .auto_cleanup_enabled = false,
+    .auto_cleanup_safe = true,
+    .auto_cleanup_session_only = true,
+    .startup_cleanup = false,
+    .startup_grace_period = DEFAULT_STARTUP_GRACE_PERIOD,
     .inactivity_timeout = DEFAULT_INACTIVITY_TIMEOUT,
     .very_stale_timeout = DEFAULT_VERY_STALE_TIMEOUT,
     .max_lifetime = DEFAULT_MAX_LIFETIME,
     .fui_grace_timeout = DEFAULT_FUI_GRACE_TIMEOUT,
     .scan_interval = DEFAULT_SCAN_INTERVAL,
+    .max_cleanup_per_scan = DEFAULT_MAX_CLEANUP_PER_SCAN,
+    .cleanup_cooldown = DEFAULT_CLEANUP_COOLDOWN,
+    .blocked_backoff = DEFAULT_BLOCKED_BACKOFF,
+    .closing_recovery_timeout = DEFAULT_CLOSING_RECOVERY_TIMEOUT,
 };
 
 static ocs_lifecycle_summary_t lc_summary = {
@@ -72,6 +86,24 @@ static ocs_lifecycle_summary_t lc_summary = {
     .dry_run = true,
     .periodic_scan = false,
 };
+
+/* Startup time for grace period enforcement */
+static time_t lc_startup_time = 0;
+
+/* Last cleanup time for cooldown enforcement */
+static time_t lc_last_cleanup_time = 0;
+
+/* Periodic scan timer */
+static ogs_timer_t *t_periodic_scan = NULL;
+
+/* Last BLOCKED log time per session (for backoff) */
+typedef struct {
+    char session_id[256];
+    time_t last_log_time;
+} blocked_log_entry_t;
+#define MAX_BLOCKED_LOG_ENTRIES 256
+static blocked_log_entry_t blocked_log_cache[MAX_BLOCKED_LOG_ENTRIES];
+static int blocked_log_count = 0;
 
 /*
  * Parse ISO-8601 timestamp to time_t.
@@ -82,7 +114,8 @@ static time_t parse_iso8601(const char *ts)
     struct tm tm;
     if (!ts || !ts[0]) return 0;
     memset(&tm, 0, sizeof(tm));
-    if (strptime(ts, "%Y-%m-%dT%H:%M:%SZ", &tm) == NULL)
+    /* Try with milliseconds first: "2026-07-23T01:03:18.389Z" */
+    if (strptime(ts, "%Y-%m-%dT%H:%M:%S", &tm) == NULL)
         return 0;
     return timegm(&tm);
 }
@@ -247,6 +280,48 @@ static int64_t sum_active_reservations_for_imsi(const char *imsi)
 }
 
 /*
+ * Generate a cleanup token: "lc-<hex_timestamp>-<hex_random>"
+ */
+static void generate_cleanup_token(char *buf, size_t len)
+{
+    time_t now;
+    uint32_t rand_val;
+    time(&now);
+    rand_val = (uint32_t)rand();
+    snprintf(buf, len, "lc-%lx-%04x",
+            (unsigned long)now, rand_val & 0xFFFF);
+}
+
+/*
+ * Check if a BLOCKED session should be logged (respects backoff).
+ * Returns true if this session should be logged now.
+ */
+static bool should_log_blocked(const char *session_id)
+{
+    time_t now;
+    int i;
+    time(&now);
+
+    for (i = 0; i < blocked_log_count; i++) {
+        if (strcmp(blocked_log_cache[i].session_id, session_id) == 0) {
+            if (difftime(now, blocked_log_cache[i].last_log_time) < lc_config.blocked_backoff)
+                return false;
+            blocked_log_cache[i].last_log_time = now;
+            return true;
+        }
+    }
+
+    /* New entry */
+    if (blocked_log_count < MAX_BLOCKED_LOG_ENTRIES) {
+        ogs_cpystrn(blocked_log_cache[blocked_log_count].session_id,
+                session_id, sizeof(blocked_log_cache[0].session_id));
+        blocked_log_cache[blocked_log_count].last_log_time = now;
+        blocked_log_count++;
+    }
+    return true;
+}
+
+/*
  * Build a cleanup plan for a single active session.
  * Does NOT write to the database.
  */
@@ -386,54 +461,132 @@ static void build_cleanup_plan(
 }
 
 /*
- * Execute a cleanup plan (close session + release reservation).
+ * Execute a cleanup plan with atomic claim, cleanup_token, and stage tracking.
  * If dry_run is true, only logs the plan without writing.
  * Returns true on success.
  */
-static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run)
+static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
+        const char *trigger)
 {
+    char token[64];
+    char pre_state[16] = "";
+    int res_count = 0;
+    int64_t res_bytes = 0;
+    ocs_db_balance_t bal;
+    int64_t return_amount = 0;
+    bool success = false;
+
     if (!plan) return false;
 
     if (plan->decision == OCS_CLEANUP_ALREADY_CLOSED)
         return true;
 
     if (plan->decision == OCS_CLEANUP_BLOCKED) {
-        ogs_warn("[ocs] lifecycle BLOCKED: session=%s imsi=%s reason=%s",
-                plan->session_id, plan->imsi,
-                blocked_reason_str(plan->blocked_reason));
+        if (should_log_blocked(plan->session_id)) {
+            ogs_warn("[ocs] lifecycle BLOCKED: session=%s imsi=%s reason=%s",
+                    plan->session_id, plan->imsi,
+                    blocked_reason_str(plan->blocked_reason));
+        }
         return true;
     }
 
     if (dry_run) {
         ogs_info("[ocs] lifecycle DRY-RUN: session=%s imsi=%s "
-                 "decision=%s released_bytes=%ld reason=%s",
+                 "decision=%s released_bytes=%ld reason=%s trigger=%s",
                 plan->session_id, plan->imsi,
                 decision_str(plan->decision),
                 (long)plan->planned_released_bytes,
-                close_reason_str(plan->close_reason));
+                close_reason_str(plan->close_reason),
+                trigger ? trigger : "scan");
         return true;
     }
 
-    /* Actual execution (future use) */
-    if (plan->decision == OCS_CLEANUP_SAFE) {
-        /* Release the active reservation (returns unused to balance) */
-        ocs_db_release_active_reservation(
-                plan->imsi, plan->session_id, plan->apn);
-        /* Close remaining reservations (should be none, but safety) */
-        ocs_db_close_reservations_by_session(plan->session_id);
+    /* Generate cleanup token */
+    generate_cleanup_token(token, sizeof(token));
+
+    /* Step 1: Atomic claim (active → closing) */
+    if (ocs_db_claim_session_cleanup(plan->session_id, token,
+            pre_state, sizeof(pre_state)) != OGS_OK) {
+        ogs_warn("[ocs] lifecycle claim failed: session=%s pre_state=%s",
+                plan->session_id, pre_state);
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_CLEANUP_FAILED);
+        return false;
     }
 
-    /* Close the session (both SAFE and SESSION_ONLY) */
+    /* Step 2: Re-verify reservation still exists */
+    ocs_db_count_active_reservations_for_session(
+            plan->session_id, &res_count, &res_bytes);
+
+    if (plan->decision == OCS_CLEANUP_SAFE) {
+        if (res_count == 0) {
+            /* Reservation disappeared between plan and execute.
+             * Downgrade to SESSION_ONLY — skip reservation release. */
+            ogs_warn("[ocs] lifecycle: reservation disappeared for session=%s, "
+                     "downgrading to SESSION_ONLY", plan->session_id);
+        } else if (res_count == 1) {
+            /* Release reservation (returns unused to balance) */
+            ocs_db_release_active_reservation(
+                    plan->imsi, plan->session_id, plan->apn);
+            ocs_db_close_reservations_by_session(plan->session_id);
+            ocs_db_update_cleanup_stage(plan->session_id, token,
+                    "RESERVATION_CLOSED");
+
+            /* Update balance: read current, apply return */
+            if (ocs_db_find_balance_by_imsi(plan->imsi, &bal) == OGS_OK) {
+                return_amount = res_bytes; /* For stale sessions, used_octets ≈ 0 */
+                /* Balance update is handled by ocs_db_release_active_reservation
+                 * which already moved data_reserved → data_available */
+                (void)return_amount;
+            }
+            ocs_db_update_cleanup_stage(plan->session_id, token,
+                    "BALANCE_UPDATED");
+
+            /* Increment released bytes metric */
+            ocs_metrics_inst_global_add(
+                    OCS_METR_GLOB_CTR_LIFECYCLE_RELEASED_BYTES,
+                    (int)res_bytes);
+        } else {
+            /* Multiple reservations — should have been BLOCKED */
+            ogs_warn("[ocs] lifecycle: unexpected res_count=%d for SAFE session=%s",
+                    res_count, plan->session_id);
+        }
+    }
+
+    /* Step 3: Close session (both SAFE and SESSION_ONLY) */
     ocs_db_close_session(plan->session_id, 0);
+    ocs_db_update_cleanup_stage(plan->session_id, token, "SESSION_CLOSED");
+
+    /* Step 4: Write lifecycle event */
+    ocs_db_write_lifecycle_event(plan->imsi, plan->session_id, token,
+            "session_lifecycle_close", trigger ? trigger : "periodic",
+            decision_str(plan->decision),
+            close_reason_str(plan->close_reason),
+            plan->planned_released_bytes, "success", NULL);
+    ocs_db_update_cleanup_stage(plan->session_id, token, "EVENT_WRITTEN");
+
+    /* Step 5: Verify balance invariant */
+    if (ocs_db_find_balance_by_imsi(plan->imsi, &bal) == OGS_OK) {
+        int64_t calc = bal.data_used + bal.data_reserved + bal.data_available;
+        if (calc != bal.data_total) {
+            ogs_error("[ocs] lifecycle INVARIANT VIOLATION after cleanup: "
+                      "session=%s imsi=%s calc=%ld total=%ld",
+                    plan->session_id, plan->imsi,
+                    (long)calc, (long)bal.data_total);
+        }
+    }
 
     ogs_info("[ocs] lifecycle CLOSED: session=%s imsi=%s "
-             "decision=%s released_bytes=%ld reason=%s",
+             "decision=%s released_bytes=%ld reason=%s trigger=%s token=%s",
             plan->session_id, plan->imsi,
             decision_str(plan->decision),
             (long)plan->planned_released_bytes,
-            close_reason_str(plan->close_reason));
+            close_reason_str(plan->close_reason),
+            trigger ? trigger : "periodic", token);
 
-    return true;
+    ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_CLEANUP_TOTAL);
+    success = true;
+
+    return success;
 }
 
 /*
@@ -513,7 +666,7 @@ bool ocs_session_lifecycle_scan(bool dry_run)
             }
 
             /* Execute the plan (dry_run or real) */
-            execute_cleanup_plan(&plan, dry_run);
+            execute_cleanup_plan(&plan, dry_run, "scan");
         }
     }
 
@@ -556,6 +709,371 @@ const ocs_lifecycle_config_t *ocs_session_lifecycle_get_config(void)
     return &lc_config;
 }
 
+/*
+ * Recover interrupted cleanups: find sessions in "closing" state
+ * with cleanup_updated_at exceeding closing_recovery_timeout.
+ * Resume from the last cleanup_stage.
+ */
+static void recover_closing_sessions(void)
+{
+    ocs_db_session_t sessions[64];
+    size_t count = 0;
+    size_t i;
+    time_t now;
+
+    if (ocs_db_find_closing_sessions(sessions, 64, &count) != OGS_OK)
+        return;
+
+    if (count == 0) return;
+
+    time(&now);
+
+    ogs_info("[ocs] lifecycle recovery: found %zu closing sessions", count);
+
+    for (i = 0; i < count; i++) {
+        ocs_db_session_t *s = &sessions[i];
+        char cleanup_stage[32] = "";
+        char cleanup_token[64] = "";
+        time_t updated_at;
+
+        /* Read cleanup_stage and cleanup_token from session */
+        /* We need to read the full session doc to get these fields */
+        /* For now, use the session's last_update_at as proxy for cleanup_updated_at */
+        updated_at = parse_iso8601(s->last_update_at);
+        if (updated_at == 0) continue;
+
+        if (difftime(now, updated_at) < lc_config.closing_recovery_timeout)
+            continue;
+
+        /* This session needs recovery */
+        ogs_warn("[ocs] lifecycle recovery: session=%s imsi=%s "
+                 "stale closing, attempting resume",
+                s->session_id, s->imsi);
+
+        /* Read the full session to get cleanup_token and cleanup_stage */
+        {
+            ocs_context_t *ctx = ocs_self();
+            bson_t *query = BCON_NEW("session_id", BCON_UTF8(s->session_id));
+            bson_t *opts = BCON_NEW("limit", BCON_INT64(1));
+            mongoc_cursor_t *cursor;
+            const bson_t *doc = NULL;
+            bson_iter_t iter;
+
+            ogs_thread_mutex_lock(&ctx->db_lock);
+            cursor = mongoc_collection_find_with_opts(
+                    (mongoc_collection_t *)ocs_db_get_session_coll(),
+                    query, opts, NULL);
+            if (mongoc_cursor_next(cursor, &doc)) {
+                if (bson_iter_init_find(&iter, doc, "cleanup_token") &&
+                    BSON_ITER_HOLDS_UTF8(&iter))
+                    ogs_cpystrn(cleanup_token, bson_iter_utf8(&iter, NULL),
+                            sizeof(cleanup_token));
+                if (bson_iter_init_find(&iter, doc, "cleanup_stage") &&
+                    BSON_ITER_HOLDS_UTF8(&iter))
+                    ogs_cpystrn(cleanup_stage, bson_iter_utf8(&iter, NULL),
+                            sizeof(cleanup_stage));
+            }
+            mongoc_cursor_destroy(cursor);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(query);
+            bson_destroy(opts);
+        }
+
+        if (!cleanup_token[0]) {
+            ogs_error("[ocs] lifecycle recovery: session=%s has no cleanup_token, "
+                      "setting RECOVERY_BLOCKED", s->session_id);
+            ocs_db_update_cleanup_stage(s->session_id, "",
+                    "RECOVERY_BLOCKED");
+            continue;
+        }
+
+        /* Check if session was already closed (e.g. by CCR-T) */
+        {
+            char current_state[16] = "";
+            int session_already_closed;
+
+            ocs_db_get_session_state(s->session_id,
+                    current_state, sizeof(current_state));
+            session_already_closed =
+                    (strcmp(current_state, "closed") == 0) ? 1 : 0;
+
+            /* Resume based on cleanup_stage */
+            if (strcmp(cleanup_stage, "CLAIMED") == 0) {
+                /* Reservation not yet released */
+                int res_count = 0;
+                int64_t res_bytes = 0;
+
+                ocs_db_count_active_reservations_for_session(
+                        s->session_id, &res_count, &res_bytes);
+
+                if (session_already_closed && res_count > 0) {
+                    /* Session closed by CCR-T but reservation still active.
+                     * This is a recovery block — can't safely release
+                     * reservation without lifecycle ownership. */
+                    ogs_error("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
+                              "session=%s state=closed stage=CLAIMED "
+                              "active_reservations=%d "
+                              "reason=SESSION_CLOSED_BEFORE_RESERVATION_RELEASE",
+                            s->session_id, res_count);
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "RECOVERY_BLOCKED");
+                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                            cleanup_token,
+                            "session_lifecycle_cleanup_failed", "recovery",
+                            "BLOCKED", "INACTIVITY_TIMEOUT",
+                            0, "failed",
+                            "SESSION_CLOSED_BEFORE_RESERVATION_RELEASE");
+                } else {
+                    if (res_count > 0) {
+                        ocs_db_release_active_reservation(
+                                s->imsi, s->session_id, s->apn);
+                        ocs_db_close_reservations_by_session(s->session_id);
+                    }
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "RESERVATION_CLOSED");
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "BALANCE_UPDATED");
+
+                    if (!session_already_closed) {
+                        ocs_db_close_session(s->session_id, 0);
+                    }
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "SESSION_CLOSED");
+
+                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                            cleanup_token,
+                            "session_lifecycle_close", "recovery",
+                            "SAFE", "INACTIVITY_TIMEOUT",
+                            res_bytes, "success", NULL);
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "EVENT_WRITTEN");
+
+                    ocs_metrics_inst_global_inc(
+                            OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
+                    ogs_info("[ocs] lifecycle recovery: session=%s "
+                             "resumed from CLAIMED", s->session_id);
+                }
+
+            } else if (strcmp(cleanup_stage, "RESERVATION_CLOSED") == 0) {
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "BALANCE_UPDATED");
+                if (!session_already_closed) {
+                    ocs_db_close_session(s->session_id, 0);
+                }
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "SESSION_CLOSED");
+                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                        cleanup_token,
+                        "session_lifecycle_close", "recovery",
+                        "SAFE", "INACTIVITY_TIMEOUT",
+                        0, "success", NULL);
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "EVENT_WRITTEN");
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
+                ogs_info("[ocs] lifecycle recovery: session=%s "
+                         "resumed from RESERVATION_CLOSED", s->session_id);
+
+            } else if (strcmp(cleanup_stage, "BALANCE_UPDATED") == 0) {
+                if (!session_already_closed) {
+                    ocs_db_close_session(s->session_id, 0);
+                }
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "SESSION_CLOSED");
+                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                        cleanup_token,
+                        "session_lifecycle_close", "recovery",
+                        "SAFE", "INACTIVITY_TIMEOUT",
+                        0, "success", NULL);
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "EVENT_WRITTEN");
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
+                ogs_info("[ocs] lifecycle recovery: session=%s "
+                         "resumed from BALANCE_UPDATED", s->session_id);
+
+            } else if (strcmp(cleanup_stage, "SESSION_CLOSED") == 0) {
+                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                        cleanup_token,
+                        "session_lifecycle_close", "recovery",
+                        "SAFE", "INACTIVITY_TIMEOUT",
+                        0, "success", NULL);
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "EVENT_WRITTEN");
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
+                ogs_info("[ocs] lifecycle recovery: session=%s "
+                         "resumed from SESSION_CLOSED", s->session_id);
+
+            } else if (strcmp(cleanup_stage, "EVENT_WRITTEN") == 0) {
+                if (!session_already_closed) {
+                    ocs_db_close_session(s->session_id, 0);
+                }
+                ogs_info("[ocs] lifecycle recovery: session=%s "
+                         "already EVENT_WRITTEN", s->session_id);
+
+            } else {
+                ogs_error("[ocs] lifecycle recovery: session=%s "
+                          "unknown stage=%s, setting RECOVERY_BLOCKED",
+                        s->session_id, cleanup_stage);
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "RECOVERY_BLOCKED");
+            }
+        }
+    }
+}
+
+/*
+ * Periodic lifecycle scan with auto-cleanup.
+ * Respects all safety gates.
+ */
+void ocs_session_lifecycle_periodic_scan(void)
+{
+    time_t now;
+    time(&now);
+
+    /* Update summary from config */
+    lc_summary.dry_run = lc_config.dry_run;
+    lc_summary.periodic_scan = lc_config.periodic_scan;
+
+    /* Gate 1: enabled */
+    if (!lc_config.enabled) return;
+
+    /* Gate 2: periodic_scan */
+    if (!lc_config.periodic_scan) return;
+
+    /* Gate 3: startup grace period */
+    if (lc_startup_time > 0 &&
+        difftime(now, lc_startup_time) < lc_config.startup_grace_period) {
+        return;
+    }
+
+    /* Gate 4: cleanup cooldown */
+    if (lc_last_cleanup_time > 0 &&
+        difftime(now, lc_last_cleanup_time) < lc_config.cleanup_cooldown) {
+        return;
+    }
+
+    /* Gate 5: auto_cleanup_enabled — if not enabled, just scan (dry-run) */
+    if (!lc_config.auto_cleanup_enabled) {
+        ocs_session_lifecycle_scan(true);
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
+        return;
+    }
+
+    /* Gate 6: dry_run must be false for actual execution */
+    if (lc_config.dry_run) {
+        ocs_session_lifecycle_scan(true);
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
+        return;
+    }
+
+    /* All gates passed — do real cleanup */
+    lc_last_cleanup_time = now;
+
+    ogs_info("[ocs] periodic lifecycle scan: auto_cleanup=true");
+
+    /* Step 1: Recover interrupted cleanups */
+    recover_closing_sessions();
+
+    /* Step 2: Scan for candidates */
+    {
+        ocs_db_session_t candidates[MAX_SCAN_SESSIONS];
+        size_t candidate_count = 0;
+        size_t i;
+        int processed = 0;
+
+        if (ocs_db_find_auto_cleanup_candidates(
+                lc_config.inactivity_timeout,
+                candidates, MAX_SCAN_SESSIONS, &candidate_count) != OGS_OK) {
+            ogs_error("[ocs] periodic scan: failed to find candidates");
+            return;
+        }
+
+        ogs_info("[ocs] periodic scan: found %zu candidates, max_cleanup=%d",
+                candidate_count, lc_config.max_cleanup_per_scan);
+
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
+
+        /* Step 3: Build plans and execute */
+        for (i = 0; i < candidate_count &&
+                     processed < lc_config.max_cleanup_per_scan; i++) {
+            ocs_cleanup_plan_t plan;
+            build_cleanup_plan(&candidates[i], &plan);
+
+            /* BLOCKED: log with backoff, never auto-process */
+            if (plan.decision == OCS_CLEANUP_BLOCKED) {
+                if (should_log_blocked(plan.session_id)) {
+                    ogs_warn("[ocs] periodic scan BLOCKED: session=%s imsi=%s reason=%s",
+                            plan.session_id, plan.imsi,
+                            blocked_reason_str(plan.blocked_reason));
+                }
+                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED);
+                continue;
+            }
+
+            /* ALREADY_CLOSED: skip */
+            if (plan.decision == OCS_CLEANUP_ALREADY_CLOSED)
+                continue;
+
+            /* FRESH/SUSPECT: skip (shouldn't happen due to query filter) */
+            if (plan.classification == OCS_LIFECYCLE_FRESH ||
+                plan.classification == OCS_LIFECYCLE_SUSPECT)
+                continue;
+
+            /* Test prefix filter: if set, only process matching sessions */
+            if (lc_config.auto_cleanup_test_prefix[0] &&
+                strncmp(plan.session_id,
+                        lc_config.auto_cleanup_test_prefix,
+                        strlen(lc_config.auto_cleanup_test_prefix)) != 0) {
+                /* Real session — only scan, don't execute */
+                continue;
+            }
+
+            /* Execute if decision matches auto_cleanup config */
+            bool should_execute = false;
+            if (plan.decision == OCS_CLEANUP_SAFE && lc_config.auto_cleanup_safe) {
+                should_execute = true;
+                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
+            }
+            if (plan.decision == OCS_CLEANUP_SESSION_ONLY &&
+                lc_config.auto_cleanup_session_only) {
+                should_execute = true;
+                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
+            }
+
+            if (should_execute) {
+                ogs_info("[ocs] periodic scan: auto-cleanup session=%s imsi=%s "
+                         "decision=%s released_bytes=%ld",
+                        plan.session_id, plan.imsi,
+                        decision_str(plan.decision),
+                        (long)plan.planned_released_bytes);
+
+                if (execute_cleanup_plan(&plan, false, "periodic")) {
+                    processed++;
+                }
+            }
+        }
+
+        /* Update summary */
+        lc_summary.scanned = (int)candidate_count;
+        get_iso8601(lc_summary.last_scan_at, sizeof(lc_summary.last_scan_at));
+
+        ogs_info("[ocs] periodic scan complete: candidates=%zu processed=%d",
+                candidate_count, processed);
+    }
+}
+
+/*
+ * Periodic scan timer callback.
+ */
+static void periodic_scan_timer_cb(void *data)
+{
+    ocs_session_lifecycle_periodic_scan();
+    ogs_timer_start(t_periodic_scan,
+            ogs_time_from_sec(lc_config.scan_interval));
+}
+
 void ocs_session_lifecycle_init(void)
 {
     /* Config is parsed separately in ocs_context_parse_config */
@@ -564,10 +1082,39 @@ void ocs_session_lifecycle_init(void)
     lc_summary.dry_run = lc_config.dry_run;
     lc_summary.periodic_scan = lc_config.periodic_scan;
 
+    /* Clear BLOCKED log cache */
+    blocked_log_count = 0;
+
     /* Write config marker to MongoDB so CLI tools can read it */
     ocs_db_write_lifecycle_config(lc_config.enabled,
             lc_config.dry_run, lc_config.periodic_scan,
             lc_config.allow_manual_cleanup);
+
+    /* Start periodic scan timer if configured */
+    if (lc_config.periodic_scan) {
+        t_periodic_scan = ogs_timer_add(
+                ogs_app()->timer_mgr, periodic_scan_timer_cb, NULL);
+        ogs_timer_start(t_periodic_scan,
+                ogs_time_from_sec(lc_config.scan_interval));
+        ogs_info("[ocs] lifecycle: periodic scan timer started, interval=%ds",
+                lc_config.scan_interval);
+    }
+}
+
+void ocs_session_lifecycle_final(void)
+{
+    if (t_periodic_scan) {
+        ogs_timer_stop(t_periodic_scan);
+        ogs_timer_delete(t_periodic_scan);
+        t_periodic_scan = NULL;
+    }
+}
+
+void ocs_session_lifecycle_set_startup_time(void)
+{
+    lc_startup_time = time(NULL);
+    ogs_info("[ocs] lifecycle: startup time recorded, grace_period=%ds",
+            lc_config.startup_grace_period);
 }
 
 void ocs_session_lifecycle_startup_scan(void)
@@ -609,6 +1156,16 @@ void ocs_session_lifecycle_parse_config(void *iter)
             lc_config.periodic_scan = ogs_yaml_iter_bool(lc_iter);
         } else if (!strcmp(key, "allow_manual_cleanup")) {
             lc_config.allow_manual_cleanup = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "auto_cleanup_enabled")) {
+            lc_config.auto_cleanup_enabled = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "auto_cleanup_safe")) {
+            lc_config.auto_cleanup_safe = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "auto_cleanup_session_only")) {
+            lc_config.auto_cleanup_session_only = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "startup_cleanup")) {
+            lc_config.startup_cleanup = ogs_yaml_iter_bool(lc_iter);
+        } else if (!strcmp(key, "startup_grace_period")) {
+            if (value) lc_config.startup_grace_period = atoi(value);
         } else if (!strcmp(key, "inactivity_timeout")) {
             if (value) lc_config.inactivity_timeout = atoi(value);
         } else if (!strcmp(key, "very_stale_timeout")) {
@@ -619,21 +1176,43 @@ void ocs_session_lifecycle_parse_config(void *iter)
             if (value) lc_config.fui_grace_timeout = atoi(value);
         } else if (!strcmp(key, "scan_interval")) {
             if (value) lc_config.scan_interval = atoi(value);
+        } else if (!strcmp(key, "max_cleanup_per_scan")) {
+            if (value) lc_config.max_cleanup_per_scan = atoi(value);
+        } else if (!strcmp(key, "cleanup_cooldown")) {
+            if (value) lc_config.cleanup_cooldown = atoi(value);
+        } else if (!strcmp(key, "blocked_backoff")) {
+            if (value) lc_config.blocked_backoff = atoi(value);
+        } else if (!strcmp(key, "closing_recovery_timeout")) {
+            if (value) lc_config.closing_recovery_timeout = atoi(value);
+        } else if (!strcmp(key, "auto_cleanup_test_prefix")) {
+            if (value)
+                ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
+                        sizeof(lc_config.auto_cleanup_test_prefix));
         } else {
             ogs_warn("unknown session_lifecycle key `%s`", key);
         }
     }
 
-    /* Safety: force dry_run=true and periodic_scan=false for Phase 33.1 */
-    if (!lc_config.dry_run) {
-        ogs_warn("[ocs] lifecycle: dry_run forced to true (Phase 33.1 safety)");
-        lc_config.dry_run = true;
+    /*
+     * Safety: auto_cleanup requires all four gates.
+     * If auto_cleanup_enabled is true but dry_run or periodic_scan is false,
+     * warn but don't force — the periodic scan function checks all gates.
+     */
+    if (lc_config.auto_cleanup_enabled &&
+        (lc_config.dry_run || !lc_config.periodic_scan)) {
+        ogs_warn("[ocs] lifecycle: auto_cleanup_enabled=true but "
+                 "dry_run=%s periodic_scan=%s — auto-cleanup will not execute",
+                lc_config.dry_run ? "true" : "false",
+                lc_config.periodic_scan ? "true" : "false");
     }
-    if (lc_config.periodic_scan) {
-        ogs_warn("[ocs] lifecycle: periodic_scan forced to false "
-                 "(Phase 33.1 safety)");
-        lc_config.periodic_scan = false;
-    }
+
+    /* Clamp safety minimums */
+    if (lc_config.max_cleanup_per_scan < 1)
+        lc_config.max_cleanup_per_scan = 1;
+    if (lc_config.cleanup_cooldown < 10)
+        lc_config.cleanup_cooldown = 10;
+    if (lc_config.startup_grace_period < 0)
+        lc_config.startup_grace_period = 0;
 
     lc_summary.enabled = lc_config.enabled;
     lc_summary.dry_run = lc_config.dry_run;
@@ -663,6 +1242,10 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     cJSON_AddBoolToObject(root, "periodic_scan", s->periodic_scan);
     cJSON_AddBoolToObject(root, "allow_manual_cleanup",
             lc_config.allow_manual_cleanup);
+    cJSON_AddBoolToObject(root, "auto_cleanup_enabled",
+            lc_config.auto_cleanup_enabled);
+    cJSON_AddBoolToObject(root, "startup_cleanup",
+            lc_config.startup_cleanup);
 
     if (s->last_scan_at[0])
         cJSON_AddStringToObject(root, "last_scan_at", s->last_scan_at);
@@ -695,6 +1278,23 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                     lc_config.fui_grace_timeout);
             cJSON_AddNumberToObject(conf, "scan_interval",
                     lc_config.scan_interval);
+            cJSON_AddNumberToObject(conf, "startup_grace_period",
+                    lc_config.startup_grace_period);
+            cJSON_AddNumberToObject(conf, "max_cleanup_per_scan",
+                    lc_config.max_cleanup_per_scan);
+            cJSON_AddNumberToObject(conf, "cleanup_cooldown",
+                    lc_config.cleanup_cooldown);
+            cJSON_AddNumberToObject(conf, "blocked_backoff",
+                    lc_config.blocked_backoff);
+            cJSON_AddNumberToObject(conf, "closing_recovery_timeout",
+                    lc_config.closing_recovery_timeout);
+            cJSON_AddBoolToObject(conf, "auto_cleanup_safe",
+                    lc_config.auto_cleanup_safe);
+            cJSON_AddBoolToObject(conf, "auto_cleanup_session_only",
+                    lc_config.auto_cleanup_session_only);
+            if (lc_config.auto_cleanup_test_prefix[0])
+                cJSON_AddStringToObject(conf, "auto_cleanup_test_prefix",
+                        lc_config.auto_cleanup_test_prefix);
             cJSON_AddItemToObject(root, "config", conf);
         }
     }

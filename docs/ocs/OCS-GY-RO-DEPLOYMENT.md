@@ -437,3 +437,153 @@ scanner 根据 session 最后活动时间将 active session 分为四类：
 3. 确认无误后，可将 dry_run 设为 false 启用自动清理（谨慎操作）
 4. periodic_scan=true 时按 scan_interval 周期扫描（当前建议保持 false）
 ```
+
+### Phase 33.3：周期扫描与自动清理
+
+Phase 33.3 在原有 session lifecycle scanner 基础上新增周期扫描（periodic scan）和自动清理（auto-cleanup）能力。默认全部关闭，需显式启用。
+
+#### 新增配置字段
+
+在 `session_lifecycle` 段下新增以下字段：
+
+```yaml
+ocs:
+  gy:
+    session_lifecycle:
+      # --- 原有字段 ---
+      enabled: true
+      dry_run: true
+      startup_scan: true
+      periodic_scan: false
+      inactivity_timeout: 3600
+      very_stale_timeout: 86400
+      max_lifetime: 86400
+      fui_grace_timeout: 300
+      scan_interval: 600
+
+      # --- Phase 33.3 新增字段 ---
+      auto_cleanup_enabled: false        # 启用周期自动清理
+      auto_cleanup_safe: true            # 允许 SAFE 级别自动清理
+      auto_cleanup_session_only: true    # 允许 SESSION_ONLY 级别自动清理
+      startup_cleanup: false             # 启动时执行清理（而非仅扫描）
+      startup_grace_period: 300          # 启动后等待秒数再执行首次清理
+      max_cleanup_per_scan: 1            # 每次扫描周期最多清理 session 数
+      cleanup_cooldown: 30               # 两次清理周期之间的冷却秒数
+      blocked_backoff: 3600              # BLOCKED session 日志重复间隔（秒）
+      closing_recovery_timeout: 300      # 中断清理恢复超时（秒）
+```
+
+#### 参数说明
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `auto_cleanup_enabled` | false | 是否启用周期自动清理。关闭时 periodic_scan 仅记录不清理 |
+| `auto_cleanup_safe` | true | 是否允许清理 SAFE 级别 session（balance 一致、无 active reservation） |
+| `auto_cleanup_session_only` | true | 是否允许清理 SESSION_ONLY 级别 session（仅关闭 session，不动 reservation/balance） |
+| `startup_cleanup` | false | OCS 启动时是否执行清理（与 startup_scan 独立，startup_scan 仅扫描） |
+| `startup_grace_period` | 300 | 启动后等待秒数，避免 Diameter peer 尚未建链时误判 session 为 stale |
+| `max_cleanup_per_scan` | 1 | 每次扫描周期最多清理的 session 数量，防止批量清理引发连锁问题 |
+| `cleanup_cooldown` | 30 | 两次清理操作之间的最小间隔（秒） |
+| `blocked_backoff` | 3600 | BLOCKED session 日志的重复打印间隔（秒），避免日志洪泛 |
+| `closing_recovery_timeout` | 300 | 上次清理中断后（OCS 重启），等待此秒数后才恢复清理该 session |
+
+#### 自动清理执行的四道门控
+
+自动清理必须同时满足以下四个条件才会真正执行清理操作：
+
+```text
+条件 1: enabled = true              （lifecycle scanner 总开关）
+条件 2: dry_run = false             （非 dry-run 模式）
+条件 3: periodic_scan = true        （周期扫描已启用）
+条件 4: auto_cleanup_enabled = true （自动清理已启用）
+
+四道门全部通过 → 执行自动清理
+任一道门关闭 → periodic_scan 仅记录扫描结果，不执行清理
+```
+
+#### 清理级别
+
+自动清理按 session 状态分为两个级别，由配置独立控制：
+
+| 级别 | 配置字段 | 说明 |
+|------|----------|------|
+| SAFE | `auto_cleanup_safe` | session balance 一致、无 active reservation，可安全关闭 |
+| SESSION_ONLY | `auto_cleanup_session_only` | 仅关闭 session 文档，不动 reservation 和 balance |
+
+BLOCKED 状态的 session 永远不会被自动清理，需人工介入。
+
+#### 生产启用步骤
+
+逐步启用，每步确认无误后再进入下一步：
+
+**第一步：dry-run 扫描确认**
+
+```yaml
+session_lifecycle:
+  enabled: true
+  dry_run: true
+  startup_scan: true
+  periodic_scan: true
+```
+
+检查日志和 `/session-lifecycle-info` endpoint，确认扫描结果无异常。
+
+**第二步：启用自动清理**
+
+```yaml
+session_lifecycle:
+  enabled: true
+  dry_run: false
+  periodic_scan: true
+  auto_cleanup_enabled: true
+  startup_grace_period: 300
+  max_cleanup_per_scan: 1
+  cleanup_cooldown: 30
+```
+
+**第三步：根据需要调整清理级别**
+
+```yaml
+session_lifecycle:
+  auto_cleanup_safe: true
+  auto_cleanup_session_only: true
+```
+
+#### 回滚步骤
+
+关闭自动清理，保留周期扫描（仅记录不清理）：
+
+```yaml
+session_lifecycle:
+  auto_cleanup_enabled: false
+```
+
+完全关闭周期扫描：
+
+```yaml
+session_lifecycle:
+  periodic_scan: false
+  auto_cleanup_enabled: false
+```
+
+#### 安全默认值
+
+生产部署模板中所有自动清理相关字段默认关闭：
+
+```yaml
+session_lifecycle:
+  enabled: false
+  dry_run: true
+  periodic_scan: false
+  auto_cleanup_enabled: false
+  startup_cleanup: false
+  auto_cleanup_safe: true
+  auto_cleanup_session_only: true
+  startup_grace_period: 300
+  max_cleanup_per_scan: 1
+  cleanup_cooldown: 30
+  blocked_backoff: 3600
+  closing_recovery_timeout: 300
+```
+
+即使 `auto_cleanup_safe` 和 `auto_cleanup_session_only` 默认为 true，由于 `auto_cleanup_enabled` 和 `periodic_scan` 默认为 false，自动清理不会执行。启用前必须显式打开四道门控。

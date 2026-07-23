@@ -200,17 +200,42 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
     [OCS_METR_GLOB_CTR_LIFECYCLE_SAFE] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_safe_total",
-        .description = "Total sessions classified as safe to close",
+        .description = "Cumulative SAFE classification count across all lifecycle scans",
     },
     [OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_session_only_total",
-        .description = "Total sessions with no reservation, session-only close",
+        .description = "Cumulative SESSION_ONLY classification count across all lifecycle scans",
     },
     [OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_blocked_total",
-        .description = "Total sessions blocked from auto-close due to account anomaly",
+        .description = "Cumulative BLOCKED classification count across all lifecycle scans",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_scan_total",
+        .description = "Total lifecycle scans performed",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_CLEANUP_TOTAL] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_cleanup_total",
+        .description = "Total successful auto-cleanup operations",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_CLEANUP_FAILED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_cleanup_failed_total",
+        .description = "Total failed auto-cleanup operations",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_recovered_total",
+        .description = "Total interrupted cleanups recovered",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_RELEASED_BYTES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_released_bytes_total",
+        .description = "Total bytes released by lifecycle cleanup",
     },
     /* Session lifecycle gauges */
     [OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES] = {

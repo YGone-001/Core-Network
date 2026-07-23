@@ -779,6 +779,199 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" 
 
 ---
 
+## 28. Auto-cleanup not executing
+
+**现象**：OCS 运行中但 session 不被自动清理，lifecycle scan 日志中 `auto_cleanup_enabled=false` 或没有 cleanup 行为。
+
+**常见原因**：
+- `auto_cleanup_enabled` 未在 `ocs.yaml` 中开启
+- `dry_run` 仍为 `true`（日志输出但不执行清理）
+- `periodic_scan` 未开启
+- Startup grace period 未过期（启动后不立即清理，避免误杀正在建链的 session）
+- Cleanup cooldown 未过期（上次清理后有冷却间隔）
+
+**检查命令**：
+
+```bash
+# 检查配置四项开关
+grep -A10 "session_lifecycle:" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+
+# 检查日志中 periodic scan 是否在执行
+grep "periodic lifecycle scan" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# 检查是否有 dry_run 阻止实际清理
+grep "dry_run\|auto_cleanup" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**修复方向**：
+- 确保 `ocs.yaml` 中以下四项全部正确配置：
+  - `session_lifecycle.enabled: true`
+  - `session_lifecycle.dry_run: false`
+  - `session_lifecycle.periodic_scan: true`
+  - `session_lifecycle.auto_cleanup_enabled: true`
+- 等待 startup grace period 过期后再观察
+- 等待 cleanup cooldown 过期后再观察
+- 日志中搜索 `periodic lifecycle scan` 确认扫描是否在执行
+
+---
+
+## 29. Sessions not being auto-cleaned
+
+**现象**：Auto-cleanup 已开启，扫描在执行，但过期 session 未被清理。
+
+**常见原因**：
+- Session 未达到 STALE 或 VERY_STALE 状态（inactivity 未超过 `inactivity_timeout`）
+- Session 被标记为 BLOCKED（balance invariant 不匹配、duplicate reservation 等）
+- 单次扫描清理数量达到 `max_cleanup_per_scan` 上限
+- Session 有 recent CCR 活动，未被视为 stale
+
+**检查命令**：
+
+```bash
+# 查看 session lifecycle 扫描结果
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+
+# 查看 session 最后活动时间
+mongosh open5gs --eval 'db.ocs_sessions.find({state:"active"}, {session_id:1, last_update_at:1, started_at:1}).pretty()'
+
+# 查看 BLOCKED session
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.stale_sessions[] | select(.stale_status=="BLOCKED")'
+
+# 检查 max_cleanup_per_scan 配置
+grep "max_cleanup_per_scan" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+```
+
+**修复方向**：
+- 确认 session 的 inactivity 超过 `inactivity_timeout`（默认可能是 300-600 秒）
+- BLOCKED session 需先用 `ocs-check-billing.js` 或 `ocs-adjust-balance.js` 修复一致性问题
+- 增大 `max_cleanup_per_scan` 或等待下一轮扫描
+- 检查 PGW-C/SMF 是否还在发 CCR-U（频繁 CCR-U 会让 session 不被视为 stale）
+
+---
+
+## 30. Interrupted cleanup recovery
+
+**现象**：Session 停留在 `state=closing`，既不回到 active 也不变为 closed。
+
+**常见原因**：
+- 清理过程中 OCS 重启或崩溃
+- 清理过程中 MongoDB 写入失败
+- CCR-T 和 auto-cleanup 并发冲突导致清理中断
+
+**检查命令**：
+
+```bash
+# 查看 stuck closing session
+mongosh open5gs --eval 'db.ocs_sessions.find({state:"closing"}, {session_id:1, cleanup_token:1, cleanup_stage:1, last_update_at:1}).pretty()'
+
+# 查看 recovery 日志
+grep "lifecycle recovery\|recovering\|closing_recovery" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# 查看 closing_recovery_timeout 配置
+grep "closing_recovery_timeout" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+```
+
+**修复方向**：
+- Recovery 自动触发：当 session 处于 `state=closing` 超过 `closing_recovery_timeout`（默认 300 秒），lifecycle scan 会自动尝试恢复清理
+- 日志中搜索 `lifecycle recovery` 查看恢复行为
+- 如果 recovery 也失败，可使用 `ocs-session-cleanup.js` 手动完成清理
+- 检查 `cleanup_token` 和 `cleanup_stage` 字段了解上次清理停在哪个阶段
+
+---
+
+## 31. CCR-T conflict during cleanup
+
+**现象**：UE detach 时 PGW-C/SMF 发来 CCR-T，但 session 已处于 `state=closing`（被 auto-cleanup 占用）。
+
+**常见原因**：
+- Auto-cleanup 正在处理该 session，此时 CCR-T 到达
+- 两个清理路径并发：auto-cleanup 和 PGW-C CCR-T
+
+**检查命令**：
+
+```bash
+# 检查日志中 CCR-T 是否检测到 closing 状态
+grep "CCR-T.*closing\|state=closing.*skip" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+
+# 确认 CCA-T 返回码
+grep "CCA-T.*2001\|CCA-T.*result" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+**行为说明**：
+- CCR-T 检测到 `state=closing` 时，会跳过 settlement（不再扣费、不释放 reservation）
+- 直接返回 CCA-T with Result-Code 2001 (SUCCESS)
+- 最终的 session 关闭、reservation 释放、balance 修正由 auto-cleanup worker 完成
+- 这是正常设计行为，不是错误
+
+**修复方向**：
+- 通常不需要修复，这是预期的并发安全行为
+- 如果 CCA-T 返回非 2001，检查 OCS 日志中是否有其他错误
+- 确保 auto-cleanup worker 能正常完成清理（检查后续 session 是否变为 closed）
+
+---
+
+## 32. Balance invariant violation after cleanup
+
+**现象**：Auto-cleanup 完成后 `billing-check` 报告 `balance_invariant` 失败。
+
+**常见原因**：
+- Cleanup 释放 reservation 后 balance 未正确更新
+- 并发修改导致 data_used + data_reserved + data_available != data_total
+- 同一 IMSI 存在多个 active reservation，cleanup 只释放了部分
+
+**检查命令**：
+
+```bash
+# 检查 balance invariant
+curl -s "http://127.0.0.17:9090/billing-check?imsi=<IMSI>" | jq '.billing_check.checks[] | select(.name=="balance_invariant")'
+
+# 查看 balance 详情
+curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0] | {data_total, data_used, data_reserved, data_available}'
+
+# 检查 active reservations
+curl -s "http://127.0.0.17:9090/reservation-info?imsi=<IMSI>&state=active" | jq .
+
+# 直接查 MongoDB
+mongosh open5gs --eval 'db.ocs_balances.find({imsi:"<IMSI>"}).pretty()'
+```
+
+**修复方向**：
+- 使用 `ocs-adjust-balance.js` 修正余额，使 `data_used + data_reserved + data_available == data_total`
+- 清理残留 active reservation：`ocs-session-cleanup.js` 或手动 MongoDB 更新
+- 检查是否有多个 active reservation 指向同一 IMSI（duplicate reservation 问题）
+- 修复后重跑 `billing-check` 确认 invariant 恢复
+
+---
+
+## 33. Lifecycle metrics monitoring
+
+**说明**：以下 metrics 可用于监控 auto-cleanup 的运行状况。
+
+**检查命令**：
+
+```bash
+# 查看所有 lifecycle metrics
+curl -s http://127.0.0.17:9090/metrics | grep '^ocs_gy_lifecycle_'
+```
+
+**Metrics 说明**：
+
+| Metric | 含义 |
+|--------|------|
+| `ocs_gy_lifecycle_scan_total` | 已执行的 lifecycle 扫描总次数 |
+| `ocs_gy_lifecycle_cleanup_total` | 成功的 auto-cleanup 次数 |
+| `ocs_gy_lifecycle_cleanup_failed_total` | 失败的 auto-cleanup 次数 |
+| `ocs_gy_lifecycle_recovered_total` | 恢复的 interrupted cleanup 次数 |
+| `ocs_gy_lifecycle_released_bytes_total` | 通过 cleanup 释放的字节总量 |
+
+**排查方向**：
+- `cleanup_failed_total` 持续增长：检查日志中 cleanup 失败原因
+- `recovered_total` 持续增长：说明 cleanup 经常中断，检查 OCS 稳定性或 MongoDB 连接
+- `scan_total` 不增长：periodic_scan 可能未开启或 OCS 已停止
+- `released_bytes_total` 为 0：可能没有 stale session 需要清理，或 dry_run=true
+
+---
+
 ## 通用排障流程
 
 ```text

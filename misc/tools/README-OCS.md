@@ -23,6 +23,7 @@ OCS（Online Charging System）运维工具集，用于账务检查、用户初�
 | `ocs-adjust-balance.js` | 余额调整/充值/扣减 | 中（修改余额） |
 | `ocs-manage-tariff.js` | Tariff plan 管理/规则校验 | 低（默认 dry-run） |
 | `ocs-session-cleanup.js` | 单 session 手动安全清理 | 中（plan/apply 两阶段） |
+| `ocsd` periodic lifecycle | 周期自动清理 stale session（内置 C worker） | 低（默认 dry-run） |
 
 ## Tariff Rule 匹配规则
 
@@ -538,6 +539,56 @@ DONE: session cleaned up successfully
 
 ---
 
+## 7. Periodic Lifecycle Auto-Cleanup（ocsd 内置周期清理）
+
+OCS 内置周期性 lifecycle scanner worker，可在 `ocsd` 进程运行期间自动批量清理 stale session。与 `ocs-session-cleanup.js`（手动单 session 清理）互补：JS CLI 工具用于运维手动处理个别卡住的 session，C 周期 worker 用于自动发现和批量清理。
+
+### 与手动清理工具的关系
+
+| 方式 | 实现 | 场景 | 范围 |
+|------|------|------|------|
+| `ocs-session-cleanup.js` | JS CLI（mongosh） | 运维手动处理单个 session | 单 session |
+| `ocsd` periodic worker | C（内置进程） | 自动周期扫描并清理 | 批量扫描 |
+
+两者共享相同的安全机制：`cleanup_token`（UUID 原子抢占）、`cleanup_stage`（分步状态机）、余额 invariant 检查。
+
+### 配置（ocs.yaml）
+
+```yaml
+session_lifecycle:
+  enabled: false              # 总开关，default false
+  dry_run: true               # dry-run 模式，default true
+  startup_scan: false         # 启动时扫描，default false
+  periodic_scan: false        # 周期扫描，default false
+  periodic_interval: 600      # 周期间隔（秒），default 600
+```
+
+Auto-cleanup 需要同时满足以下四个配置条件才会真正执行清理：
+
+1. `enabled: true`
+2. `dry_run: false`
+3. `periodic_scan: true`
+4. `allow_manual_cleanup: true`（在 ocs_config collection 中）
+
+默认配置下 auto-cleanup 处于禁用状态。
+
+### 查看扫描结果
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
+```
+
+返回字段中的 `periodic_scan`、`last_scan_at`、`candidates` 等反映周期扫描状态。Prometheus 指标 `ocs_gy_lifecycle_candidates` 也可用于监控。
+
+### 注意
+
+- 默认全部禁用，不会自动清理任何 session
+- 启用前建议先用 `dry_run: true` 观察扫描结果
+- 周期间隔通过 `periodic_interval` 配置，默认 600 秒
+- 手动单 session 清理仍使用 `ocs-session-cleanup.js`
+
+---
+
 ## 推荐运维流程
 
 ### 新环境初始化
@@ -723,7 +774,7 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
 
 返回字段：`enabled`、`dry_run`、`startup_scan`、`periodic_scan`、`last_scan_at`、`sessions_scanned`、`reservations_scanned`、`safe_total`、`session_only_total`、`blocked_total`、`candidates`
 
-**注意**：当 dry_run=true 时，scanner 仅记录扫描结果，不修改数据库。
+**注意**：当 dry_run=true 时，scanner 仅记录扫描结果，不修改数据库。启用 auto-cleanup 需同时满足 `enabled`、`dry_run=false`、`periodic_scan` 和 `allow_manual_cleanup` 四个配置条件，详见上方"Periodic Lifecycle Auto-Cleanup"章节。
 
 ### 健康检查
 

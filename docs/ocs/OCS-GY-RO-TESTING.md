@@ -709,7 +709,394 @@ mongosh open5gs --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"
 
 ---
 
-## 13. 抓包命令
+## 13. Periodic Lifecycle Auto-Cleanup 测试（Phase 33.3）
+
+### 13.0 测试配置
+
+使用测试前缀 `lifecycle-test-auto-` 作为 session ID，避免污染正常测试数据。
+
+临时修改 `ocs.yaml` 启用 auto-cleanup：
+
+```yaml
+session_lifecycle:
+  dry_run: false
+  periodic_scan: true
+  auto_cleanup_enabled: true
+  scan_interval: 30
+  max_cleanup_per_scan: 1
+  startup_cleanup: false
+```
+
+重启 OCS 使配置生效，确认 `/session-lifecycle-info` 显示 `periodic_scan=true`, `auto_cleanup_enabled=true`。
+
+### 13.1 SAFE Auto-Cleanup 测试
+
+创建一个带 active reservation 的测试 session，等待 inactivity_timeout 到期后由 periodic scanner 自动清理。
+
+```bash
+# 插入测试 session 和 reservation
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-safe-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+db.ocs_reservations.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  state: "active",
+  reserved_bytes: NumberLong("10485760"),
+  created_at: new Date(Date.now() - 7200000),
+  updated_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# 记录清理前余额
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {data_reserved, data_available}'
+
+# 等待 scan_interval + inactivity_timeout 到期（约 60 秒）
+sleep 65
+
+# 检查 session 状态
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1, cleanup_stage:1})'
+
+# 检查 reservation 状态
+mongosh open5gs --eval 'db.ocs_reservations.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1})'
+
+# 检查 lifecycle 事件
+mongosh open5gs --eval 'db.ocs_events.find({session_id:{$regex:"lifecycle-test-auto-safe"}, event_type:"session_lifecycle_close"}).pretty()'
+
+# 检查余额已恢复
+curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {data_reserved, data_available}'
+```
+
+预期：
+- session `state=closed`, `cleanup_stage=EVENT_WRITTEN`
+- reservation `state=closed`
+- `ocs_events` 写入 `session_lifecycle_close` 事件
+- `data_reserved` 减少，`data_available` 增加对应数量
+- 日志出现 `periodic cleanup safe session_id=lifecycle-test-auto-safe-...`
+
+### 13.2 SESSION_ONLY Auto-Cleanup 测试
+
+创建一个无 reservation 的测试 session，验证 SESSION_ONLY 清理路径。
+
+```bash
+# 插入无 reservation 的测试 session
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-sessiononly-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("0"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# 等待下一次扫描
+sleep 65
+
+# 验证 session 已关闭
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-sessiononly"}}, {state:1, cleanup_stage:1})'
+
+# 验证无余额变化（SESSION_ONLY 不涉及 reservation）
+grep "periodic cleanup session_only" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+```
+
+预期：
+- session `state=closed`, `cleanup_stage=EVENT_WRITTEN`
+- 余额不变（无 reservation 需释放）
+- 日志出现 `periodic cleanup session_only session_id=lifecycle-test-auto-sessiononly-...`
+
+### 13.3 BLOCKED Skip 测试
+
+创建一个 invariant 不一致的 session，验证 scanner 跳过并标记为 BLOCKED。
+
+```bash
+# 插入一个 data_reserved 异常的 session（与 balance 不匹配）
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-blocked-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# 等待扫描
+sleep 65
+
+# 验证 session 仍为 active（未被清理）
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-blocked"}}, {state:1})'
+
+# 检查日志中的 BLOCKED 记录
+grep "periodic cleanup blocked\|BLOCKED" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+```
+
+预期：
+- session `state=active`（未被修改）
+- 日志出现 BLOCKED 原因（如 reservation sum mismatch）
+- `ocs_gy_lifecycle_blocked_total` counter 增加
+
+### 13.4 Fresh Skip 测试
+
+创建一个最近有活动的 session，验证 scanner 不选为候选。
+
+```bash
+# 插入最近活动的 session（last_update_at = 当前时间）
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-fresh-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(),
+  last_update_at: new Date(),
+  created_at: new Date()
+});
+print("created session: " + sid);
+'
+
+# 等待扫描
+sleep 65
+
+# 验证 session 仍为 active
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-fresh"}}, {state:1})'
+
+# 验证 candidates 计数不包含此 session
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle | {candidates, sessions_scanned}'
+```
+
+预期：
+- session `state=active`（未被修改）
+- `candidates` 不包含此 session
+- 日志中无此 session 的清理记录
+
+### 13.5 Max Cleanup Per Scan 测试
+
+配置 `max_cleanup_per_scan=1`，创建 2 个 SAFE session，验证每次扫描只清理 1 个。
+
+```bash
+# 插入 2 个测试 session
+mongosh open5gs --eval '
+var sid1 = "lifecycle-test-auto-max1-" + Date.now();
+var sid2 = "lifecycle-test-auto-max2-" + Date.now();
+db.ocs_sessions.insertMany([{
+  session_id: sid1,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+},{
+  session_id: sid2,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+}]);
+print("created: " + sid1 + ", " + sid2);
+'
+
+# 等待第一次扫描
+sleep 35
+
+# 检查：应有 1 个 closed，1 个仍 active
+mongosh open5gs --eval '
+var closed = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"closed"});
+var active = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"active"});
+print("closed=" + closed + " active=" + active);
+'
+
+# 等待第二次扫描
+sleep 35
+
+# 验证 2 个都已 closed
+mongosh open5gs --eval '
+var closed = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"closed"});
+print("closed=" + closed);
+'
+```
+
+预期：
+- 第一次扫描后：1 个 closed，1 个 active
+- 第二次扫描后：2 个都 closed
+- 日志显示每次扫描最多清理 1 个 session
+
+### 13.6 Closing Recovery 测试
+
+手动将 session 设为 closing + stage=CLAIMED，重启 OCS，验证 recovery 完成清理。
+
+```bash
+# 插入测试 session
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-recovery-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "closing",
+  cleanup_stage: "CLAIMED",
+  cleanup_token: "test-token-recovery",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# 重启 OCS（startup_cleanup=false，但 periodic_scan 会处理 closing session）
+
+# 等待 periodic scan
+sleep 35
+
+# 验证 session 恢复完成
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-recovery"}}, {state:1, cleanup_stage:1})'
+```
+
+预期：
+- session `state=closed`, `cleanup_stage=EVENT_WRITTEN`
+- 日志出现 recovery 相关记录
+- 无异常或崩溃
+
+### 13.7 CCR-T During Cleanup 测试
+
+当 session 正在被 auto-cleanup 处理时，发送 CCR-T，验证返回 2001 且无 double-release。
+
+```bash
+# 插入测试 session（模拟长时间清理中）
+mongosh open5gs --eval '
+var sid = "lifecycle-test-auto-ccrt-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+db.ocs_reservations.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  state: "active",
+  reserved_bytes: NumberLong("10485760"),
+  created_at: new Date(Date.now() - 7200000),
+  updated_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# 触发 UE detach（PGW-C 发送 CCR-T）
+# 同时 periodic scanner 也在处理此 session
+
+# 观察日志
+tail -f /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | grep -E "CCR-T|CCA-T|lifecycle|cleanup|double"
+
+# 验证结果
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-ccrt"}}, {state:1, cleanup_stage:1})'
+```
+
+预期：
+- CCR-T 返回 result_code=2001
+- session `state=closed`
+- 无 double-release（balance 只扣减一次）
+- 日志无 error 或 panic
+
+### 13.8 清理测试数据
+
+所有测试完成后，清理测试 session 和恢复配置。
+
+```bash
+# 清理测试 session
+mongosh open5gs --eval '
+db.ocs_sessions.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
+db.ocs_reservations.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
+db.ocs_events.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
+'
+
+# 恢复生产配置
+```
+
+恢复 `ocs.yaml` 为生产值：
+
+```yaml
+session_lifecycle:
+  dry_run: true
+  periodic_scan: false
+  auto_cleanup_enabled: false
+```
+
+重启 OCS 并验证配置生效：
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle | {dry_run, periodic_scan, auto_cleanup_enabled}'
+```
+
+预期：`dry_run=true`, `periodic_scan=false`, `auto_cleanup_enabled=false`
+
+---
+
+## 14. 抓包命令
 
 ```bash
 # 抓 Diameter 流量

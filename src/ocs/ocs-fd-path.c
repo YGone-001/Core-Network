@@ -1183,8 +1183,9 @@ static int ocs_gy_ccr_cb(
 
         /*
          * Concurrency guard: if the session is already in "closing"
-         * state (lifecycle cleanup in progress), skip settlement
-         * to avoid double-release. The lifecycle tool owns it now.
+         * state (lifecycle cleanup in progress), defer to the lifecycle
+         * owner. Do NOT call close_session, do NOT settle, do NOT modify
+         * cleanup_token or cleanup_stage. Just return CCA-T 2001.
          */
         {
             char sess_state[16] = "";
@@ -1193,13 +1194,12 @@ static int ocs_gy_ccr_cb(
                 strcmp(sess_state, "closing") == 0) {
                 ogs_warn("[ocs] CCR-T imsi=%s session=%s "
                          "state=closing (lifecycle cleanup in progress) "
-                         "skipping settlement",
+                         "deferred to lifecycle owner",
                         imsi[0] ? imsi : "unknown",
                         sid ? (char *)sid : "unknown");
-                ocs_db_close_session(
-                        sid ? (char *)sid : "", total_octets);
-                ocs_metrics_inst_global_dec(
-                        OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+                /* Do NOT call ocs_db_close_session — lifecycle owns it */
+                /* Do NOT settle reservation — lifecycle will handle it */
+                /* Do NOT modify cleanup_token or cleanup_stage */
                 return ocs_gy_send_cca_terminate(
                         msg, sid, imsi, apn, cc_request_number);
             }

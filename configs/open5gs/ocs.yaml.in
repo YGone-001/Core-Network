@@ -18,11 +18,20 @@ ocs:
     startup_scan: true
     periodic_scan: false
     allow_manual_cleanup: false
+    auto_cleanup_enabled: false
+    auto_cleanup_safe: true
+    auto_cleanup_session_only: true
+    startup_cleanup: false
+    startup_grace_period: 300
     inactivity_timeout: 3600
     very_stale_timeout: 86400
     max_lifetime: 86400
     fui_grace_timeout: 300
     scan_interval: 600
+    max_cleanup_per_scan: 1
+    cleanup_cooldown: 30
+    blocked_backoff: 3600
+    closing_recovery_timeout: 300
 
   metrics:
     server:
