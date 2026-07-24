@@ -1191,6 +1191,44 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 
 ---
 
+## 39. 历史直接 MongoDB 余额修正的审计补录
+
+**场景**：余额曾通过 `mongosh` 直接 `$set` 修正，未写入 `ocs_events`。
+
+**处理方式**：使用 `ocs-record-manual-reconciliation-audit.js` 补录 retroactive 审计 event。
+
+**关键约束**：
+- 工具**只写 `ocs_events`**，不修改余额、session、reservation 或 usage
+- `audit_mode: retroactive` 标记为事后补录
+- `event_effect: audit_only` 标记此 event 不代表实时操作
+- `original_operation_at: null` 当原操作时间未知时不伪造
+- `metadata_gap: true` 当原操作未更新 `version` 时如实记录
+- 幂等键 `idempotency_key` 保证重复执行不产生重复 event
+
+**示例**：
+
+```bash
+# Plan（只读）
+OCS_IMSI="417010000000001" OCS_PLAN=1 \
+  OCS_RESOURCE="data_volume" \
+  OCS_REASON_CODE="DATA_AVAILABLE_INVARIANT_CORRECTION" \
+  OCS_REASON="..." \
+  OCS_BEFORE='{"data_available":137449172921}' \
+  OCS_AFTER='{"data_available":137438687161}' \
+  OCS_SOURCE="mongosh_direct_update" \
+  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
+  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+
+# Apply（写入审计 event）
+OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
+  ... (同上) \
+  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+```
+
+**预防**：禁止直接使用 `mongosh $set` 修改余额。标准余额调整必须使用 `ocs-adjust-balance.js` 或 `ocs-reset-cycle.js`，确保审计 event 与余额变更原子一致。
+
+---
+
 ## 通用排障流程
 
 ```text
@@ -1207,4 +1245,5 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 11. tcpdump port 3892                          — 抓包分析
 12. mongosh 直接查 DB                          — 底层数据验证
 13. ocs-session-cleanup.js --plan              — 手动清理卡住的 session（需 allow_manual_cleanup=true）
+14. ocs-record-manual-reconciliation-audit.js  — retroactive 审计补录（不修改余额）
 ```

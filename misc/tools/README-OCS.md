@@ -751,6 +751,59 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" 
 mongosh open5gs misc/tools/ocs-check-billing.js
 ```
 
+### Retroactive 审计补录
+
+当历史余额修正通过 `mongosh` 直接执行 `$set` 而未写入 `ocs_events` 时，使用此工具补录审计记录。工具**只写 `ocs_events`，不修改余额、session、reservation 或 usage**。
+
+```bash
+# 1. Plan（只读预览）
+OCS_IMSI="417010000000001" \
+OCS_RESOURCE="data_volume" \
+OCS_REASON_CODE="DATA_AVAILABLE_INVARIANT_CORRECTION" \
+OCS_REASON="Correct historical data_available exceeding data_total by 10MB" \
+OCS_BEFORE='{"data_available":137449172921}' \
+OCS_AFTER='{"data_available":137438687161}' \
+OCS_SOURCE="mongosh_direct_update" \
+OCS_REFERENCE="phase-33.10-manual-reconciliation" \
+OCS_ORIGINAL_OPERATION_TIME_KNOWN="false" \
+OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
+OCS_METADATA_GAP="true" \
+OCS_METADATA_GAP_FIELDS='["version"]' \
+OCS_COMMIT_CONTEXT="cf9e42b9b" \
+OCS_PLAN=1 \
+mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+
+# 2. Apply（写入审计 event）
+OCS_IMSI="417010000000001" \
+OCS_CONFIRM_IMSI="417010000000001" \
+OCS_RESOURCE="data_volume" \
+OCS_REASON_CODE="DATA_AVAILABLE_INVARIANT_CORRECTION" \
+OCS_REASON="Correct historical data_available exceeding data_total by 10MB" \
+OCS_BEFORE='{"data_available":137449172921}' \
+OCS_AFTER='{"data_available":137438687161}' \
+OCS_SOURCE="mongosh_direct_update" \
+OCS_REFERENCE="phase-33.10-manual-reconciliation" \
+OCS_ORIGINAL_OPERATION_TIME_KNOWN="false" \
+OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
+OCS_METADATA_GAP="true" \
+OCS_METADATA_GAP_FIELDS='["version"]' \
+OCS_COMMIT_CONTEXT="cf9e42b9b" \
+OCS_APPLY=1 \
+mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+
+# 3. 幂等验证（重复执行应返回 already_recorded=true, database_writes=0）
+# 重复上述 Apply 命令
+```
+
+**关键约束**：
+- 幂等键 `idempotency_key` 保证重复执行不产生重复 event
+- `$setOnInsert` 保证只有首次插入时写入
+- `audit_mode: retroactive` 标记为事后补录
+- `event_effect: audit_only` 标记此 event 不代表实时操作
+- `original_operation_at: null` 当原操作时间未知时不伪造
+- `metadata_gap: true` 当原操作未更新 `version` 时如实记录
+- **禁止**：直接使用 `mongosh` 修改余额（必须使用 `ocs-adjust-balance.js`）
+
 ### Tariff 规则管理
 
 ```bash
@@ -780,6 +833,7 @@ OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh open5gs misc/tools/
 4. **不要手动改 `data_used`/`data_reserved`/`data_available` 或 `voice_used`/`voice_reserved`/`voice_available` 或 `sms_used`/`sms_available`** — 除非理解 invariant：`total = used + reserved + available`（SMS 无 reserved）
 5. **生产环境建议先备份 MongoDB** — `mongodump --db open5gs --out /backup/`
 6. **审计记录** — 所有真实调整都写入 `ocs_events`，可用于追溯
+7. **禁止直接 `mongosh $set` 修改余额** — 必须使用 `ocs-adjust-balance.js` 或 `ocs-reset-cycle.js`，确保审计 event 与余额变更原子一致。如已发生直接修改，使用 `ocs-record-manual-reconciliation-audit.js` 补录 retroactive 审计 event
 
 ---
 
@@ -1173,6 +1227,7 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | 账务检查/修复 | `mongosh ... ocs-check-billing.js` | 默认只读，`OCS_FIX=1` 修复 |
 | Tariff 管理 | `mongosh ... ocs-manage-tariff.js` | 查看/校验/新增/禁用规则，需 `OCS_CONFIRM_TARIFF=1` |
 | Session 清理 | `mongosh ... ocs-session-cleanup.js` | 单 session plan/apply 清理，需 `allow_manual_cleanup=true` |
+| 审计补录 | `mongosh ... ocs-record-manual-reconciliation-audit.js` | retroactive audit-only event，不修改余额 |
 
 **不要通过 metrics endpoint 直接修改数据库。**
 
@@ -1212,4 +1267,4 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | `ocs_sessions` | Diameter Gy 会话 |
 | `ocs_usage_records` | 流量使用记录 |
 | `ocs_reservations` | quota 预留记录 |
-| `ocs_events` | 审计事件（cycle_reset, balance_adjust, session_lifecycle_close） |
+| `ocs_events` | 审计事件（cycle_reset, balance_adjust, session_lifecycle_close, manual_balance_reconciliation_audit） |

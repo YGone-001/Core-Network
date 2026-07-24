@@ -1404,3 +1404,85 @@ sudo tcpdump -i any -nn -s0 -w ocs.pcap 'port 3892'
 ```
 
 用 Wireshark 过滤 `diameter` 查看 CCR/CCA 消息。
+
+---
+
+## 16. Retroactive 审计补录测试（Phase 33.10.1）
+
+### 16.1 测试配置
+
+使用 `ocs-record-manual-reconciliation-audit.js` 工具，验证 retroactive 审计 event 的幂等性和准确性。
+
+### 16.2 IMSI 001 审计补录测试
+
+```bash
+# Plan
+OCS_IMSI="417010000000001" OCS_PLAN=1 \
+  OCS_RESOURCE="data_volume" \
+  OCS_REASON_CODE="DATA_AVAILABLE_INVARIANT_CORRECTION" \
+  OCS_REASON="Correct historical data_available exceeding data_total by 10MB" \
+  OCS_BEFORE='{"data_available":137449172921}' \
+  OCS_AFTER='{"data_available":137438687161}' \
+  OCS_SOURCE="mongosh_direct_update" \
+  OCS_REFERENCE="phase-33.10-manual-reconciliation" \
+  OCS_ORIGINAL_OPERATION_TIME_KNOWN="false" \
+  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
+  OCS_METADATA_GAP="true" \
+  OCS_METADATA_GAP_FIELDS='["version"]' \
+  OCS_COMMIT_CONTEXT="cf9e42b9b" \
+  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+
+# Apply
+OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
+  ... (同上参数) \
+  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+```
+
+预期：
+- Plan: `BALANCE WILL NOT BE MODIFIED`，输出完整 event schema
+- Apply: `event_inserted: 1`, `database_writes: 1`
+- Balance 完全不变
+- billing-check 仍为 ok=true
+
+### 16.3 IMSI 012 审计补录测试
+
+```bash
+# Plan + Apply（参数见 README-OCS.md 示例）
+```
+
+预期：
+- `reason_code=ORPHAN_RESERVED_BALANCE_CORRECTION`
+- `before={data_reserved:10485760, data_available:19327352832}`
+- `after={data_reserved:0, data_available:19337838592}`
+- `delta={data_reserved:-10485760, data_available:10485760}`
+
+### 16.4 幂等测试
+
+重复执行 Apply，预期：
+- `already_recorded: true`
+- `event_inserted: 0`
+- `database_writes: 0`
+- Event count 仍为 1
+- Balance 不变
+
+### 16.5 确认 IMSI 不匹配测试
+
+```bash
+OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000002" OCS_APPLY=1 ...
+```
+
+预期：工具拒绝执行，提示 `OCS_CONFIRM_IMSI must exactly match OCS_IMSI`
+
+### 16.6 验证状态
+
+以下测试已在 Phase 33.10.1 中实际运行验证：
+
+| 测试 | 结果 |
+|------|------|
+| IMSI 001 Plan | 正确输出 before/after/delta/metadata_gap |
+| IMSI 001 Apply | event_inserted=1, balance 不变 |
+| IMSI 012 Plan | 正确输出 before/after/delta/metadata_gap |
+| IMSI 012 Apply | event_inserted=1, balance 不变 |
+| IMSI 001 幂等重试 | already_recorded=true, database_writes=0 |
+| IMSI 012 幂等重试 | already_recorded=true, database_writes=0 |
+| billing-check 持续通过 | 两者 ok=true |

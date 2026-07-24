@@ -696,7 +696,7 @@ db.ocs_tariff_plans.aggregate([
 |---|---|---|---|---|
 | `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
 | `imsi` | string | | 操作目标用户（资费变更时可为空） | `"001010000000001"` |
-| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` / `"session_lifecycle_close"` / `"session_lifecycle_orphan_reconcile"` |
+| `event_type` | string | | 事件类型 | `"cycle_reset"` / `"tariff_rule_upsert"` / `"tariff_rule_disable"` / `"session_lifecycle_close"` / `"session_lifecycle_orphan_reconcile"` / `"manual_balance_reconciliation_audit"` |
 | `type` | string | | 事件类型（`ocs-adjust-balance.js` 使用此字段名） | `"balance_adjust"` |
 | `action` | string | | 具体动作 | `"set"` / `"add"` / `"subtract"` |
 | `delta` | int64 | | 变更量（字节） | `1073741824` |
@@ -773,6 +773,37 @@ db.ocs_tariff_plans.aggregate([
 | `target_orphan_reserved_octets` | int64 | Plan 时目标 orphan reservation 字节数 |
 | `subscriber_active_reserved_sum_at_plan` | int64 | Plan 时 subscriber 全部 reservation 总和 |
 
+### Manual Balance Reconciliation Audit 字段（manual_balance_reconciliation_audit 事件）
+
+retroactive 审计 event，用于为历史直接 MongoDB 余额修正建立标准化审计追溯。
+
+| 字段 | BSON 类型 | 含义 |
+|---|---|---|
+| `audit_mode` | string | 始终为 `"retroactive"`（事后补录） |
+| `event_effect` | string | 始终为 `"audit_only"`（不代表实时操作） |
+| `resource` | string | 资源类型（如 `"data_volume"`） |
+| `reason_code` | string | 修正原因代码 |
+| `reason` | string | 修正原因描述 |
+| `before` | document | 修正前值（如 `{data_available: 137449172921}`） |
+| `after` | document | 修正后值（如 `{data_available: 137438687161}`） |
+| `delta` | document | 变化量（如 `{data_available: -10485760}`） |
+| `documented_operation` | document | `{balance_update_performed: true, performed_by_this_event: false}` |
+| `original_operation_at` | string/null | 原操作时间（null 表示未知） |
+| `original_operation_time_known` | bool | 原操作时间是否已知 |
+| `recorded_at` | string | 补录时间（当前真实时间） |
+| `recorded_by` | string | 补录工具标识 |
+| `metadata_gap` | bool | 原操作是否未正确更新 version |
+| `metadata_gap_fields` | array | 未更新的字段列表（如 `["version"]`） |
+| `reference` | string | 阶段引用 |
+| `commit_context` | string | 关联 commit hash |
+| `idempotency_key` | string | 幂等键（保证不重复） |
+
+**关键约束**：
+- 幂等：`$setOnInsert` + `idempotency_key` 保证重复执行不产生重复 event
+- 不修改余额：`performed_by_this_event: false`
+- 不伪造时间：`original_operation_at` 未知时为 null
+- `recorded_at` 是补录时间，不是原操作时间
+
 ### Lifecycle 实际数据库写入
 
 `database_writes` 字段反映实际数据库操作，而非逻辑处理阶段：
@@ -798,6 +829,9 @@ db.ocs_events.find({ event_type: { $in: ["tariff_rule_upsert", "tariff_rule_disa
 
 // 查找手动 session 清理事件
 db.ocs_events.find({ event_type: "session_lifecycle_close" })
+
+// 查找 retroactive 审计补录事件
+db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 ```
 
 ---
@@ -961,6 +995,7 @@ usage record 中缓存的 CCA 字段：
 | `ocs-reset-cycle.js` | `event_type` | `"cycle_reset"` |
 | `ocs-manage-tariff.js` | `event_type` | `"tariff_rule_upsert"` / `"tariff_rule_disable"` |
 | `ocs-session-cleanup.js` | `event_type` | `"session_lifecycle_close"` / `"session_lifecycle_orphan_reconcile"` |
+| `ocs-record-manual-reconciliation-audit.js` | `event_type` | `"manual_balance_reconciliation_audit"` |
 
 **影响**：`/event-info` 端点和 `ocs_db_list_events()` 函数读取 `event_type` 字段进行过滤。因此：
 - `ocs-adjust-balance.js` 写入的 `balance_adjust` 事件**无法通过 `?type=balance_adjust` 过滤**（因为字段名是 `type` 不是 `event_type`）

@@ -771,3 +771,49 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 \
 2. 同 IMSI 无 FRESH/SUSPECT session
 3. billing-check 确认唯一错误为 RESERVATION_MISMATCH
 4. balance invariant 成立
+
+---
+
+## 9. Retroactive 审计补录
+
+当历史余额修正通过 `mongosh` 直接执行 `$set` 而未写入 `ocs_events` 时，使用 `ocs-record-manual-reconciliation-audit.js` 补录 retroactive 审计 event。
+
+### 用途
+
+- 为历史直接 MongoDB 余额修正建立标准化审计追溯
+- **只写 `ocs_events`**，不修改余额、session、reservation 或 usage
+- 幂等：重复执行不产生重复 event
+
+### Event Schema
+
+| 字段 | 说明 |
+|------|------|
+| `event_type` | `manual_balance_reconciliation_audit` |
+| `audit_mode` | `retroactive`（事后补录） |
+| `event_effect` | `audit_only`（不代表实时操作） |
+| `imsi` | 目标 IMSI |
+| `resource` | 资源类型（如 `data_volume`） |
+| `reason_code` | 修正原因代码 |
+| `reason` | 修正原因描述 |
+| `before` | 修正前值 |
+| `after` | 修正后值 |
+| `delta` | 变化量 |
+| `source` | 原操作来源（如 `mongosh_direct_update`） |
+| `original_operation_at` | 原操作时间（null 表示未知） |
+| `original_operation_time_known` | 原操作时间是否已知 |
+| `recorded_at` | 补录时间（当前真实时间） |
+| `metadata_gap` | 原操作是否未正确更新 version |
+| `metadata_gap_fields` | 未更新的字段列表 |
+| `idempotency_key` | 幂等键（保证不重复） |
+
+### 使用方法
+
+详见 `misc/tools/README-OCS.md` 的 "Retroactive 审计补录" 章节。
+
+### 约束
+
+- **禁止**直接使用 `mongosh $set` 修改余额
+- 标准余额调整必须使用 `ocs-adjust-balance.js` 或 `ocs-reset-cycle.js`
+- 如已发生直接修改，使用此工具补录 retroactive 审计 event
+- `original_operation_at` 未知时必须为 null，不得伪造
+- `recorded_at` 是补录时间，不是原操作时间
