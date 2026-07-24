@@ -195,6 +195,8 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
         return "DUPLICATE_ACTIVE_RESERVATION";
     case OCS_BLOCKED_MISSING_ACTIVITY_TIMESTAMP:
         return "MISSING_ACTIVITY_TIMESTAMP";
+    case OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH:
+        return "SUBSCRIBER_RESERVATION_PARTITION_MISMATCH";
     default:
         return "NONE";
     }
@@ -263,17 +265,24 @@ static int count_active_reservations_for_session(
 }
 
 /*
- * Sum all active reservation reserved_octets for an IMSI.
+ * Count and sum all active reservation reserved_octets for an IMSI.
+ * Returns count via *count, sum via *sum.
  */
-static int64_t sum_active_reservations_for_imsi(const char *imsi)
+static void count_sum_active_reservations_for_imsi(
+        const char *imsi, int *count, int64_t *sum)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query;
     mongoc_cursor_t *cursor;
     const bson_t *doc;
-    int64_t sum = 0;
+    int n = 0;
+    int64_t s = 0;
 
-    if (!imsi) return 0;
+    if (!imsi || !count || !sum) {
+        if (count) *count = 0;
+        if (sum) *sum = 0;
+        return;
+    }
 
     query = BCON_NEW(
             "imsi", BCON_UTF8(imsi),
@@ -285,13 +294,15 @@ static int64_t sum_active_reservations_for_imsi(const char *imsi)
             query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc)) {
-        sum += lc_bson_get_int64(doc, "reserved_octets");
+        n++;
+        s += lc_bson_get_int64(doc, "reserved_octets");
     }
     mongoc_cursor_destroy(cursor);
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
     bson_destroy(query);
-    return sum;
+    *count = n;
+    *sum = s;
 }
 
 /*
@@ -403,49 +414,6 @@ static void reset_consecutive_stale(const char *session_id)
 }
 
 /*
- * Check if an IMSI has any FRESH or SUSPECT active Gy sessions
- * (excluding a specific session_id).
- * Used by ORPHAN_RESERVATION_RECONCILE to ensure no active sessions
- * could legitimately hold the orphaned reservation.
- */
-static bool has_fresh_or_suspect_sessions(const char *imsi,
-        const char *exclude_session_id)
-{
-    ocs_db_session_t sessions[MAX_SCAN_SESSIONS];
-    size_t total_count = 0;
-    size_t i;
-    time_t now;
-
-    if (!imsi) return false;
-
-    if (ocs_db_list_sessions(NULL, "active", NULL, NULL,
-            sessions, MAX_SCAN_SESSIONS, &total_count) != OGS_OK)
-        return true;  /* fail-safe: assume active sessions exist */
-
-    time(&now);
-    for (i = 0; i < total_count; i++) {
-        if (strcmp(sessions[i].imsi, imsi) != 0)
-            continue;
-        if (exclude_session_id &&
-            strcmp(sessions[i].session_id, exclude_session_id) == 0)
-            continue;
-
-        /* Check classification */
-        const char *last_act = sessions[i].last_update_at[0]
-                ? sessions[i].last_update_at : sessions[i].started_at;
-        if (!last_act[0]) continue;
-
-        time_t last_activity = parse_iso8601(last_act);
-        if (last_activity == 0) continue;
-
-        int64_t age_s = (int64_t)difftime(now, last_activity);
-        if (age_s <= lc_config.inactivity_timeout)
-            return true;  /* FRESH or SUSPECT */
-    }
-    return false;
-}
-
-/*
  * Build a cleanup plan for a single active session.
  * Does NOT write to the database.
  */
@@ -538,11 +506,18 @@ static void build_cleanup_plan(
         plan->balance_invariant_ok = (calc == bal.data_total);
     }
 
-    /* Check reservation sum matches balance.data_reserved */
+    /* Compute subscriber-level reservation partition */
     {
-        int64_t imsi_res_sum = sum_active_reservations_for_imsi(session->imsi);
-        plan->reservation_sum_matches_balance =
-                (imsi_res_sum == bal.data_reserved);
+        int sub_count = 0;
+        int64_t sub_sum = 0;
+        count_sum_active_reservations_for_imsi(session->imsi, &sub_count, &sub_sum);
+        plan->subscriber_active_reservation_count = sub_count;
+        plan->subscriber_active_reserved_sum = sub_sum;
+        plan->non_target_active_reservation_count = sub_count - res_count;
+        plan->non_target_active_reserved_sum = sub_sum - res_bytes;
+        plan->reservation_sum_matches_balance = (sub_sum == bal.data_reserved);
+        plan->reservation_partition_matches =
+                (plan->non_target_active_reserved_sum == bal.data_reserved);
     }
 
     /* Decision matrix */
@@ -560,17 +535,36 @@ static void build_cleanup_plan(
 
     if (res_count == 1 && !plan->reservation_sum_matches_balance) {
         /*
-         * ORPHAN_RESERVATION_RECONCILE: exactly 1 active reservation,
-         * not reflected in balance.data_reserved (which is 0),
-         * balance invariant ok, no fresh/suspect sessions for this IMSI.
-         * The reservation is orphaned — close it as metadata-only.
+         * ORPHAN_RESERVATION_RECONCILE: exactly 1 active reservation
+         * for this session, not reflected in balance.data_reserved.
+         *
+         * Partition validation:
+         *   non_target_active_reserved_sum must equal balance.data_reserved
+         * This proves that all OTHER active reservations are properly
+         * recorded in balance, and only THIS session's reservation is orphaned.
+         *
+         * When balance.data_reserved == 0 and no other reservations exist,
+         * the partition trivially matches (0 == 0).
+         *
+         * When balance.data_reserved > 0, other sessions must have their
+         * reservations fully accounted for in balance.
+         *
+         * Close as metadata-only (no balance adjustment).
          */
-        if (plan->balance_invariant_ok && bal.data_reserved == 0 &&
+        if (plan->balance_invariant_ok &&
             lc_config.allow_orphan_reconciliation &&
-            !has_fresh_or_suspect_sessions(session->imsi, session->session_id)) {
+            plan->reservation_partition_matches) {
             plan->decision = OCS_CLEANUP_ORPHAN_RECONCILE;
             plan->close_reason = OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE;
             plan->planned_released_bytes = 0;  /* NO balance credit */
+            return;
+        }
+        if (plan->balance_invariant_ok &&
+            lc_config.allow_orphan_reconciliation &&
+            !plan->reservation_partition_matches) {
+            plan->decision = OCS_CLEANUP_BLOCKED;
+            plan->blocked_reason =
+                    OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH;
             return;
         }
         plan->decision = OCS_CLEANUP_BLOCKED;
@@ -691,10 +685,48 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
     }
 
     if (plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
-        if (res_count != 1) {
-            /* Precondition changed: reservation disappeared or multiplied */
+        /* Re-verify partition after claim to ensure no concurrent changes */
+        bool partition_still_valid = true;
+        {
+            int sub_count = 0;
+            int64_t sub_sum = 0;
+            int64_t non_target_sum = 0;
+            count_sum_active_reservations_for_imsi(
+                    plan->imsi, &sub_count, &sub_sum);
+            non_target_sum = sub_sum - res_bytes;
+
+            /* Re-read balance */
+            ocs_db_balance_t cur_bal;
+            if (ocs_db_find_balance_by_imsi(plan->imsi, &cur_bal) == OGS_OK) {
+                if (non_target_sum != cur_bal.data_reserved) {
+                    ogs_warn("[ocs] lifecycle ORPHAN: partition changed after "
+                             "claim: non_target_sum=%ld balance_reserved=%ld "
+                             "session=%s — aborting",
+                             (long)non_target_sum,
+                             (long)cur_bal.data_reserved,
+                             plan->session_id);
+                    partition_still_valid = false;
+                }
+                if (res_bytes != plan->active_reservation_bytes) {
+                    ogs_warn("[ocs] lifecycle ORPHAN: target reservation bytes "
+                             "changed: was=%ld now=%ld session=%s — aborting",
+                             (long)plan->active_reservation_bytes,
+                             (long)res_bytes, plan->session_id);
+                    partition_still_valid = false;
+                }
+            } else {
+                ogs_warn("[ocs] lifecycle ORPHAN: balance read failed after "
+                         "claim for session=%s — aborting", plan->session_id);
+                partition_still_valid = false;
+            }
+        }
+
+        if (res_count != 1 || !partition_still_valid) {
+            /* Precondition changed: reservation disappeared, multiplied,
+             * or partition changed due to concurrent activity */
             ogs_warn("[ocs] lifecycle ORPHAN: precondition changed res_count=%d "
-                     "for session=%s — aborting", res_count, plan->session_id);
+                     "partition_valid=%d for session=%s — aborting",
+                     res_count, partition_still_valid, plan->session_id);
             ocs_metrics_inst_global_inc(
                     OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE_FAILED);
             /* Still close the session since we already claimed it */

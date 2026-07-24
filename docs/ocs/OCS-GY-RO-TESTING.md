@@ -1155,34 +1155,60 @@ OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
 
 预期：`ALREADY_CLOSED`，balance_delta=0，reservation_delta=0，usage_delta=0
 
-### 14.5 FRESH Session 阻断测试
+### 14.5 合法 FRESH Session 允许测试
 
-同 IMSI 存在 FRESH session 时，ORPHAN 应被 BLOCKED。
+同 IMSI 存在 FRESH session，但其 reservation 已反映在 balance 中时，ORPHAN 应被允许。
 
 ```bash
-# 创建 FRESH session（last_update_at=当前时间）
-# 对 orphan session 执行 plan
-OCS_SESSION_ID="lifecycle-test-orphan-fresh" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+# 创建场景：
+# - target orphan session (VERY_STALE) + 10MB reservation
+# - FRESH session + 10MB reservation
+# - balance.data_reserved = 10MB (仅 FRESH session 的)
+# 验证 non_target_sum(10MB) == balance_reserved(10MB)
+OCS_SESSION_ID="lifecycle-test-orphan-partition-t02;sess1;app_gy" OCS_PLAN=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 ```
 
-预期：`BLOCKED`，原因包含 FRESH session
+预期：`ORPHAN_RESERVATION_RECONCILE`，`Partition Match: true`
 
 ### 14.6 多 Reservation 阻断测试
 
 同一 session 有多个 active reservation 时，ORPHAN 应被 BLOCKED。
 
 ```bash
-# 创建两个 active reservation 的 session
 OCS_SESSION_ID="lifecycle-test-orphan-multi" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 ```
 
 预期：`BLOCKED`，`reason=DUPLICATE_ACTIVE_RESERVATION`
 
-### 14.7 非零 data_reserved 测试
+### 14.7 分区 Mismatch 阻断测试
 
-balance.data_reserved > 0 时，不进入 ORPHAN 路径（走 SAFE 或 BLOCKED）。
+当非目标 reservation sum 不等于 balance.data_reserved 时，说明存在其他未对账的 reservation，必须 BLOCKED。
+
+```bash
+# 创建场景：
+# - target orphan=10MB
+# - non-target reservation=20MB
+# - balance.data_reserved=10MB (不匹配)
+OCS_SESSION_ID="lifecycle-test-orphan-partition-t04;sess1;app_gy" OCS_PLAN=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+```
+
+预期：`BLOCKED`，`reason=SUBSCRIBER_RESERVATION_PARTITION_MISMATCH`
+
+### 14.7.1 第二 Orphan 阻断测试
+
+当存在第二个 orphan reservation 时，non_target_sum 会偏大，导致分区 mismatch。
+
+```bash
+# 创建场景：
+# - target orphan=10MB, 另一个 orphan=10MB, normal=10MB
+# - balance.data_reserved=10MB
+# non_target_sum=20MB != balance_reserved=10MB
+```
+
+预期：`BLOCKED`，`reason=SUBSCRIBER_RESERVATION_PARTITION_MISMATCH`
 
 ### 14.8 故障恢复测试
 

@@ -469,7 +469,9 @@ active ──→ closed    （CCR-T 关闭残留预留）
 active ──→ orphaned  （orphan reservation reconciliation，元数据修复，不改 balance）
 ```
 
-**orphaned 说明**：`orphaned` 表示该 reservation 是一个孤儿——balance.data_reserved=0（reservation 未反映在 balance 中）。orphan reconciliation 将 state 设为 orphaned，保留 `original_reserved_octets` 用于审计，`balance_adjustment=0`（不修改 balance）。orphaned reservation 不计入 active reservation sum（billing-check 和 lifecycle scanner 均按 `state="active"` 过滤）。
+**orphaned 说明**：`orphaned` 表示该 reservation 是一个孤儿——未反映在 balance.data_reserved 中。balance.data_reserved 可能为 0（无 reservation 记录）或非零（其他 session 的 reservation 已记录，但本 session 的是 orphan）。orphan reconciliation 将 state 设为 orphaned，保留 `original_reserved_octets` 用于审计，`balance_adjustment=0`（不修改 balance）。orphaned reservation 不计入 active reservation sum（billing-check 和 lifecycle scanner 均按 `state="active"` 过滤）。
+
+**分区校验**：orphan reconciliation 要求 `non_target_active_reserved_sum == balance.data_reserved`，即所有其他 session 的 active reservation 总和必须精确等于 balance 中记录的 reserved 值。这确保只有目标 session 的 reservation 是 orphan，其他 session 的 reservation 已正确记账。
 
 ### Mongosh 查询示例
 
@@ -756,6 +758,11 @@ db.ocs_tariff_plans.aggregate([
 | `balance_adjustment` | int64 | balance 调整量（始终为 0） |
 | `released_bytes` | int64 | 释放回 available 的字节数（始终为 0） |
 | `usage_created` | bool | 是否创建 usage record（始终为 false） |
+| `balance_update_performed` | bool | 是否执行了 balance 更新（始终为 false） |
+| `balance_reserved_at_plan` | int64 | Plan 时 balance.data_reserved 快照 |
+| `non_target_active_reserved_sum_at_plan` | int64 | Plan 时非目标 reservation 总和 |
+| `target_orphan_reserved_octets` | int64 | Plan 时目标 orphan reservation 字节数 |
+| `subscriber_active_reserved_sum_at_plan` | int64 | Plan 时 subscriber 全部 reservation 总和 |
 
 ### Mongosh 查询示例
 

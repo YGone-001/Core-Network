@@ -293,20 +293,32 @@
     info("Active reservations for session: count=" + resCount +
          " bytes=" + fmt(resBytes));
 
-    // Sum all active reservations for this IMSI
-    var imsiResSum = 0;
+    // Subscriber-level reservation partition
+    var subscriberResCount = 0;
+    var subscriberResSum = 0;
     var imsiReservations = db.ocs_reservations.find({
         imsi: session.imsi,
         state: "active"
     }).toArray();
     for (var j = 0; j < imsiReservations.length; j++) {
-        imsiResSum += Number(imsiReservations[j].reserved_octets || 0);
+        subscriberResCount++;
+        subscriberResSum += Number(imsiReservations[j].reserved_octets || 0);
     }
+    var nonTargetResCount = subscriberResCount - resCount;
+    var nonTargetResSum = subscriberResSum - resBytes;
+    var resSumMatchesBalance = (subscriberResSum === Number(balance.data_reserved));
+    var resPartitionMatches = (nonTargetResSum === Number(balance.data_reserved));
 
-    var resSumMatchesBalance = (imsiResSum === Number(balance.data_reserved));
-    info("IMSI reservation sum: " + fmt(imsiResSum) +
-         " vs balance.data_reserved: " + fmt(balance.data_reserved) +
+    info("Subscriber reservations: count=" + subscriberResCount +
+         " sum=" + fmt(subscriberResSum));
+    info("Non-target reservations: count=" + nonTargetResCount +
+         " sum=" + fmt(nonTargetResSum));
+    info("Reservation sum vs balance: " + fmt(subscriberResSum) +
+         " vs " + fmt(balance.data_reserved) +
          " match=" + resSumMatchesBalance);
+    info("Partition check: non_target_sum=" + fmt(nonTargetResSum) +
+         " vs balance_reserved=" + fmt(balance.data_reserved) +
+         " match=" + resPartitionMatches);
 
     // ========== STEP 6: DECISION MATRIX ==========
 
@@ -321,27 +333,22 @@
         decision = "BLOCKED";
         blockedReason = "DUPLICATE_ACTIVE_RESERVATION";
     } else if (resCount === 1 && !resSumMatchesBalance) {
-        // Check for ORPHAN_RESERVATION_RECONCILE:
-        // exactly 1 active reservation, not in balance (data_reserved=0),
-        // no fresh/suspect sessions for this IMSI
-        if (Number(balance.data_reserved) === 0 && invariantOk) {
-            // Check for fresh/suspect sessions
-            var freshSessCount = db.ocs_sessions.countDocuments({
-                imsi: session.imsi,
-                state: "active",
-                session_id: {$ne: SESSION_ID}
-            });
-            // For simplicity, treat any other active session as potential fresh
-            // The C scanner does proper age classification; JS does conservative check
-            if (freshSessCount === 0) {
-                var orphanConfig = db.ocs_config.findOne({key: "session_lifecycle"});
-                if (orphanConfig && orphanConfig.allow_orphan_reconciliation) {
-                    decision = "ORPHAN_RESERVATION_RECONCILE";
-                    plannedReleasedBytes = 0;
-                } else {
-                    decision = "BLOCKED";
-                    blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
-                }
+        // ORPHAN_RESERVATION_RECONCILE: exactly 1 active reservation
+        // for this session, not reflected in balance.data_reserved.
+        //
+        // Partition validation: non_target_active_reserved_sum must
+        // equal balance.data_reserved. This proves all OTHER active
+        // reservations are properly recorded in balance, and only
+        // THIS session's reservation is orphaned.
+        if (invariantOk) {
+            var orphanConfig = db.ocs_config.findOne({key: "session_lifecycle"});
+            var allowOrphan = orphanConfig && orphanConfig.allow_orphan_reconciliation;
+            if (allowOrphan && resPartitionMatches) {
+                decision = "ORPHAN_RESERVATION_RECONCILE";
+                plannedReleasedBytes = 0;
+            } else if (allowOrphan && !resPartitionMatches) {
+                decision = "BLOCKED";
+                blockedReason = "SUBSCRIBER_RESERVATION_PARTITION_MISMATCH";
             } else {
                 decision = "BLOCKED";
                 blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
@@ -370,6 +377,9 @@
 
     // ========== STEP 7: BUILD PLAN ==========
 
+    var expectedActiveSumAfter = nonTargetResSum;
+    var expectedBalanceReservedAfter = Number(balance.data_reserved);
+
     var plan = {
         generated_at: getIso8601(NOW),
         expires_at: getIso8601(new Date(NOW.getTime() + PLAN_EXPIRY_SECONDS * 1000)),
@@ -386,10 +396,18 @@
         blocked_reason: blockedReason,
         active_reservation_count: resCount,
         active_reservation_bytes: resBytes,
+        subscriber_active_reservation_count: subscriberResCount,
+        subscriber_active_reserved_sum: subscriberResSum,
+        non_target_active_reservation_count: nonTargetResCount,
+        non_target_active_reserved_sum: nonTargetResSum,
         balance_data_reserved: Number(balance.data_reserved),
         balance_data_available: Number(balance.data_available),
         balance_invariant_ok: invariantOk,
         reservation_sum_matches_balance: resSumMatchesBalance,
+        reservation_partition_matches: resPartitionMatches,
+        expected_active_sum_after_reconcile: expectedActiveSumAfter,
+        expected_balance_reserved_after_reconcile: expectedBalanceReservedAfter,
+        planned_balance_delta: 0,
         planned_released_bytes: plannedReleasedBytes
     };
 
@@ -413,14 +431,23 @@
         print("Blocked By:  " + plan.blocked_reason);
     }
     print("");
-    print("Reservations: count=" + plan.active_reservation_count +
+    print("Target Reservations: count=" + plan.active_reservation_count +
           " bytes=" + fmt(plan.active_reservation_bytes));
+    print("Subscriber Reservations: count=" + plan.subscriber_active_reservation_count +
+          " sum=" + fmt(plan.subscriber_active_reserved_sum));
+    print("Non-target Reservations: count=" + plan.non_target_active_reservation_count +
+          " sum=" + fmt(plan.non_target_active_reserved_sum));
     print("Balance Reserved:  " + fmt(plan.balance_data_reserved));
     print("Balance Available: " + fmt(plan.balance_data_available));
     print("Invariant OK:      " + plan.balance_invariant_ok);
     print("Res-Bal Match:     " + plan.reservation_sum_matches_balance);
+    print("Partition Match:   " + plan.reservation_partition_matches);
     print("");
-    print("Released Bytes:    " + fmt(plan.planned_released_bytes));
+    print("Expected after reconcile:");
+    print("  active_sum:      " + fmt(plan.expected_active_sum_after_reconcile));
+    print("  balance_reserved:" + fmt(plan.expected_balance_reserved_after_reconcile));
+    print("  balance_delta:   " + fmt(plan.planned_balance_delta));
+    print("  released_bytes:  " + fmt(plan.planned_released_bytes));
     print("Plan Generated:    " + plan.generated_at);
     print("Plan Expires:      " + plan.expires_at);
 
@@ -728,6 +755,48 @@
                 decision = "SESSION_ONLY";
                 plannedReleasedBytes = 0;
             } else {
+            // Partition re-verification: ensure non-target sum still matches balance
+            var reverifySubCount = 0;
+            var reverifySubSum = 0;
+            var reverifyImsiRes = db.ocs_reservations.find({
+                imsi: plan.imsi,
+                state: "active"
+            }).toArray();
+            for (var rv = 0; rv < reverifyImsiRes.length; rv++) {
+                reverifySubCount++;
+                reverifySubSum += Number(reverifyImsiRes[rv].reserved_octets || 0);
+            }
+            var reverifyNonTargetSum = reverifySubSum - Number(orphanRes.reserved_octets);
+            var reverifyBalance = db.ocs_balances.findOne({imsi: plan.imsi});
+            var reverifyBalReserved = reverifyBalance ? Number(reverifyBalance.data_reserved) : 0;
+
+            if (reverifyNonTargetSum !== reverifyBalReserved) {
+                print("\n========================================");
+                print("  RESULT: ABORTED_PRECONDITION_CHANGED");
+                print("========================================\n");
+                print("Partition changed after claim:");
+                print("  non_target_sum:  " + fmt(reverifyNonTargetSum));
+                print("  balance_reserved:" + fmt(reverifyBalReserved));
+                print("");
+                print("Reservation not modified.");
+                print("Balance not modified.");
+                print("database_writes: 0");
+                die("Precondition changed. Re-run Plan.");
+            }
+            if (Number(orphanRes.reserved_octets) !== resBytes) {
+                print("\n========================================");
+                print("  RESULT: ABORTED_PRECONDITION_CHANGED");
+                print("========================================\n");
+                print("Target reservation bytes changed:");
+                print("  expected: " + fmt(resBytes));
+                print("  actual:   " + fmt(Number(orphanRes.reserved_octets)));
+                print("");
+                print("database_writes: 0");
+                die("Precondition changed. Re-run Plan.");
+            }
+            info("Partition re-verified: non_target_sum=" + fmt(reverifyNonTargetSum) +
+                 " balance_reserved=" + fmt(reverifyBalReserved));
+
                 // Invalidate orphan reservation (metadata only, NO balance change)
                 var orphanUpdate = db.ocs_reservations.updateOne(
                     {
@@ -838,8 +907,18 @@
         close_reason: closeReason,
         dry_run: false,
         result: "success",
+        balance_update_performed: (decision !== "ORPHAN_RESERVATION_RECONCILE"),
+        balance_adjustment: NumberLong("0"),
         created_at: getIso8601(applyTime)
     };
+
+    // Add partition snapshot for orphan reconcile events
+    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
+        eventDoc.balance_reserved_at_plan = NumberLong(String(plan.balance_data_reserved));
+        eventDoc.non_target_active_reserved_sum_at_plan = NumberLong(String(nonTargetResSum));
+        eventDoc.target_orphan_reserved_octets = NumberLong(String(resBytes));
+        eventDoc.subscriber_active_reserved_sum_at_plan = NumberLong(String(subscriberResSum));
+    }
 
     try {
         db.ocs_events.insertOne(eventDoc);
@@ -893,6 +972,7 @@
     print("NO BALANCE CREDIT — reservation was never in balance");
     print("NO BALANCE DEBIT  — no balance adjustment");
     print("NO USAGE RECORD   — no usage generated");
+    print("balance_update_performed: false");
     }
     print("Invariant:      " + (invariantHeld ? "OK" : "MISMATCH"));
     print("");
@@ -903,7 +983,11 @@
           " available=" + fmt(finalBalance.data_available));
     print("");
     print("result: success");
+    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
+    print("database_writes: reservation + session + event (NO balance)");
+    } else {
     print("database_writes: reservation + balance + session + event");
+    }
 
     if (!invariantHeld) {
         warn("BALANCE INVARIANT MISMATCH after cleanup! Manual review needed.");

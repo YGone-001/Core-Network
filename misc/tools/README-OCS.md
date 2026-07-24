@@ -541,9 +541,9 @@ DONE: session cleaned up successfully
 
 ### Orphan Reservation Reconciliation（Phase 33.8）
 
-当 SMF/PGW-C 异常断开时，OCS 可能残留一个 active reservation，但 balance.data_reserved=0。这种 reservation 称为 orphan reservation。
+当 SMF/PGW-C 异常断开时，OCS 可能残留一个 active reservation 未反映在 balance.data_reserved 中。这种 reservation 称为 orphan reservation。
 
-`ocs-session-cleanup.js` 在 plan 阶段会自动检测 orphan reservation 并输出 `ORPHAN_RESERVATION_RECONCILE` 决策。
+`ocs-session-cleanup.js` 在 plan 阶段会自动检测 orphan reservation 并输出 `ORPHAN_RESERVATION_RECONCILE` 决策。检测基于精确的 reservation 分区校验：`non_target_active_reserved_sum == balance.data_reserved`（其他 session 的 reservation 已完整反映在 balance 中）。
 
 #### 前提条件
 
@@ -586,7 +586,8 @@ OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
 - **不自动执行**：periodic worker 永远不自动执行 ORPHAN 决策
 - **单 session 限制**：每次仅处理一个 session
 - **balance invariant 强制**：balance invariant 不成立时拒绝执行
-- **FRESH session 阻断**：同 IMSI 有 FRESH/SUSPECT session 时拒绝执行
+- **分区校验**：`non_target_active_reserved_sum == balance.data_reserved` 时才允许（其他 session 的 reservation 已完整反映在 balance 中）
+- **FRESH session 不自动阻断**：FRESH session 的 reservation 如果已反映在 balance 中，不影响 orphan reconcile
 - **多 reservation 阻断**：同 session 有多个 active reservation 时拒绝执行
 - **幂等**：重复 apply 返回 ALREADY_CLOSED
 - **并发安全**：cleanup_token 原子抢占

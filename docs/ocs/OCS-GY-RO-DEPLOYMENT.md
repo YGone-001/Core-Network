@@ -425,9 +425,10 @@ scanner 根据 session 最后活动时间将 active session 分为四类：
 |--------------|------|
 | `BALANCE_INVARIANT_MISMATCH` | balance 不等式不成立 |
 | `ACTIVE_RESERVATION_NOT_IN_BALANCE` | active reservation 的 session 在 balance 中找不到对应数据 |
-| `BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVANCE` | balance.data_reserved > 0 但没有对应的 active reservation |
+| `BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION` | balance.data_reserved > 0 但没有对应的 active reservation |
 | `DUPLICATE_ACTIVE_RESERVATION` | 同一 session 存在多个 active reservation |
 | `MISSING_ACTIVITY_TIMESTAMP` | session 缺少 last_update_at 或 started_at 字段 |
+| `SUBSCRIBER_RESERVATION_PARTITION_MISMATCH` | 非目标 reservation sum 不等于 balance.data_reserved（可能存在多个 orphan） |
 
 ### 干预期望
 
@@ -681,12 +682,35 @@ ocs:
 3. **单 session 限制**：每次仅处理一个 session
 4. **前提检查**：
    - balance invariant 成立
-   - 仅有一个 active reservation
-   - balance.data_reserved=0（reservation 未反映在 balance 中）
-   - 无 FRESH/SUSPECT session（同 IMSI）
+   - 目标 session 仅有一个 active reservation
+   - reservation 未反映在 balance 中（`subscriber_sum != balance.data_reserved`）
+   - 精确分区校验：`non_target_active_reserved_sum == balance.data_reserved`
+     - 证明所有其他 active reservation 已完整反映在 balance 中
+     - 仅目标 session 的 reservation 是 orphan
    - `allow_orphan_reconciliation=true`
 5. **幂等**：重复 apply 返回 ALREADY_CLOSED，不修改数据库
 6. **并发安全**：cleanup_token 原子抢占，仅一个 apply 成功
+7. **Apply 后重新校验**：claim 成功后重新查询 reservation 和 balance，确保分区关系未被并发 CCR-U 打破
+
+#### Reservation 分区公式
+
+Orphan reconciliation 的核心判定基于精确的 reservation 分区对账：
+
+```text
+subscriber_active_reserved_sum
+  = non_target_active_reserved_sum + target_orphan_reserved_octets
+
+只有当 non_target_active_reserved_sum == balance.data_reserved 时才允许 reconcile
+```
+
+- `subscriber_active_reserved_sum`：同 IMSI 所有 active reservation 的总和
+- `target_orphan_reserved_octets`：目标 session 的 active reservation 字节数
+- `non_target_active_reserved_sum`：其他 session 的 active reservation 总和
+- `balance.data_reserved`：balance 中记录的 reserved 字节数
+
+不允许的场景：
+- `non_target_active_reserved_sum != balance.data_reserved`（其他 reservation 也有 mismatch）
+- 存在第二个 orphan reservation（会导致 non_target_sum 偏大）
 
 #### 启用步骤
 

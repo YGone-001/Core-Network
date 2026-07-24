@@ -999,15 +999,24 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=<IMSI>&state=active" | jq 
 curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0] | {data_reserved, data_available, invariant_ok}'
 ```
 
-**判断是否为 orphan**：
+**判断是否为 orphan**（精确分区校验）：
 
 ```text
-条件 1: 仅有一个 active reservation
-条件 2: balance.data_reserved = 0
-条件 3: balance invariant 成立
-条件 4: 无 FRESH/SUSPECT session（同 IMSI）
+条件 1: 目标 session 仅有一个 active reservation
+条件 2: subscriber_active_reserved_sum != balance.data_reserved
+条件 3: non_target_active_reserved_sum == balance.data_reserved
+条件 4: balance invariant 成立
 → 满足全部条件 = orphan reservation
+
+其中：
+  subscriber_active_reserved_sum = 同 IMSI 所有 active reservation 总和
+  non_target_active_reserved_sum = subscriber_sum - target_reservation_bytes
 ```
+
+**关键说明**：
+- FRESH session 的存在不再自动阻止 orphan reconciliation
+- 只要 FRESH session 的 reservation 已反映在 balance 中（non_target_sum == balance_reserved），就允许 reconcile
+- 如果存在第二个 orphan（non_target_sum != balance_reserved），会被 `SUBSCRIBER_RESERVATION_PARTITION_MISMATCH` 阻止
 
 **修复方向**：
 - 使用 `ocs-session-cleanup.js` 的 ORPHAN_RESERVATION_RECONCILE 决策修复
@@ -1023,7 +1032,45 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0]
 
 ---
 
-## 35. SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION
+## 35. SUBSCRIBER_RESERVATION_PARTITION_MISMATCH
+
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `SUBSCRIBER_RESERVATION_PARTITION_MISMATCH`。
+
+**含义**：目标 session 有 active reservation 未反映在 balance 中，但其他 session 的 reservation 也不完全匹配 balance。可能存在多个 orphan。
+
+**常见原因**：
+- 同 IMSI 有多个 stale session，每个都有 orphan reservation
+- balance.data_reserved 只记录了部分 session 的 reservation
+- 非目标 session 的 reservation 也未反映在 balance 中
+
+**检查命令**：
+
+```bash
+# 查看所有 active reservations
+mongosh open5gs --eval '
+db.ocs_reservations.find({imsi:"<IMSI>", state:"active"},
+  {session_id:1, reserved_octets:1, created_at:1}).toArray()
+'
+
+# 查看 balance
+mongosh open5gs --eval '
+db.ocs_balances.findOne({imsi:"<IMSI>"},
+  {data_reserved:1, data_available:1})
+'
+
+# 计算 non_target_sum
+# non_target_sum = subscriber_sum - target_reservation_bytes
+# 如果 non_target_sum != balance.data_reserved → BLOCKED
+```
+
+**修复方向**：
+- 逐个处理 orphan session（每次一个）
+- 或者等待 SMF 发送 CCR-T 关闭旧 session
+- 不要手工修改 balance
+
+---
+
+## 36. SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION
 
 **现象**：lifecycle scanner 拒绝清理 session，原因包含 `SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION`。
 

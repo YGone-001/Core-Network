@@ -62,6 +62,7 @@ typedef enum ocs_blocked_reason_e {
     OCS_BLOCKED_BALANCE_INVARIANT_MISMATCH,
     OCS_BLOCKED_DUPLICATE_ACTIVE_RESERVATION,
     OCS_BLOCKED_MISSING_ACTIVITY_TIMESTAMP,
+    OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH,
 } ocs_blocked_reason_t;
 
 /*
@@ -108,13 +109,20 @@ typedef struct ocs_cleanup_plan_s {
     ocs_cleanup_decision_t decision;
     ocs_blocked_reason_t blocked_reason;
 
-    int active_reservation_count;
-    int64_t active_reservation_bytes;
+    int active_reservation_count;       /* target session only */
+    int64_t active_reservation_bytes;   /* target session only */
+
+    /* Subscriber-level reservation partition (all active reservations for IMSI) */
+    int subscriber_active_reservation_count;
+    int64_t subscriber_active_reserved_sum;
+    int non_target_active_reservation_count;
+    int64_t non_target_active_reserved_sum;
 
     int64_t balance_data_reserved;
     int64_t balance_data_available;
     bool balance_invariant_ok;
-    bool reservation_sum_matches_balance;
+    bool reservation_sum_matches_balance;       /* subscriber sum == balance */
+    bool reservation_partition_matches;          /* non_target_sum == balance */
 
     int64_t planned_released_bytes;
     int consecutive_stale_count;    /* in-memory consecutive stale scan count */
