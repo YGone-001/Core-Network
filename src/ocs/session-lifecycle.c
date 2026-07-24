@@ -82,6 +82,8 @@ static ocs_lifecycle_config_t lc_config = {
     .blocked_backoff = DEFAULT_BLOCKED_BACKOFF,
     .closing_recovery_timeout = DEFAULT_CLOSING_RECOVERY_TIMEOUT,
     .consecutive_stale_scans_required = DEFAULT_CONSECUTIVE_STALE_SCANS_REQUIRED,
+    .cleanup_apn_allowlist = {"internet"},
+    .cleanup_apn_allowlist_count = 1,
 };
 
 static ocs_lifecycle_summary_t lc_summary = {
@@ -197,6 +199,10 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
         return "MISSING_ACTIVITY_TIMESTAMP";
     case OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH:
         return "SUBSCRIBER_RESERVATION_PARTITION_MISMATCH";
+    case OCS_BLOCKED_APN_NOT_ALLOWED_FOR_CLEANUP:
+        return "APN_NOT_ALLOWED_FOR_CLEANUP";
+    case OCS_BLOCKED_MISSING_SESSION_APN:
+        return "MISSING_SESSION_APN";
     default:
         return "NONE";
     }
@@ -210,6 +216,55 @@ static const char *close_reason_str(ocs_close_reason_t r)
     case OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE: return "ORPHAN_RESERVATION_RECONCILE";
     default:                                    return "UNKNOWN";
     }
+}
+
+/*
+ * Normalize APN: trim whitespace, lowercase.
+ * Output buffer must be at least 100 bytes.
+ * Returns true on success, false if input is NULL/empty.
+ */
+static bool normalize_apn(const char *apn, char *out, size_t out_len)
+{
+    const char *start;
+    const char *end;
+    size_t len;
+    size_t i;
+
+    if (!apn || !apn[0]) return false;
+
+    /* Trim leading whitespace */
+    start = apn;
+    while (*start == ' ' || *start == '\t') start++;
+
+    /* Trim trailing whitespace */
+    end = start + strlen(start) - 1;
+    while (end > start && (*end == ' ' || *end == '\t')) end--;
+    len = end - start + 1;
+
+    if (len == 0 || len >= out_len) return false;
+
+    /* Copy and lowercase */
+    for (i = 0; i < len; i++) {
+        char c = start[i];
+        out[i] = (c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c;
+    }
+    out[len] = '\0';
+    return true;
+}
+
+/*
+ * Check if a normalized APN is in the cleanup allowlist.
+ * Returns true if allowed, false if denied.
+ */
+static bool is_apn_cleanup_allowed(const char *normalized_apn)
+{
+    int i;
+    if (!normalized_apn || !normalized_apn[0]) return false;
+    for (i = 0; i < lc_config.cleanup_apn_allowlist_count; i++) {
+        if (strcmp(normalized_apn, lc_config.cleanup_apn_allowlist[i]) == 0)
+            return true;
+    }
+    return false;
 }
 
 /*
@@ -484,6 +539,24 @@ static void build_cleanup_plan(
         return;
     }
 
+    /* APN gate: normalize and check allowlist */
+    {
+        bool apn_ok = normalize_apn(session->apn,
+                plan->normalized_apn, sizeof(plan->normalized_apn));
+        if (!apn_ok || !plan->normalized_apn[0]) {
+            plan->decision = OCS_CLEANUP_BLOCKED;
+            plan->blocked_reason = OCS_BLOCKED_MISSING_SESSION_APN;
+            plan->cleanup_apn_allowed = false;
+            return;
+        }
+        plan->cleanup_apn_allowed = is_apn_cleanup_allowed(plan->normalized_apn);
+        if (!plan->cleanup_apn_allowed) {
+            plan->decision = OCS_CLEANUP_BLOCKED;
+            plan->blocked_reason = OCS_BLOCKED_APN_NOT_ALLOWED_FOR_CLEANUP;
+            return;
+        }
+    }
+
     /* Count active reservations for this session */
     count_active_reservations_for_session(
             session->session_id, &res_count, &res_bytes);
@@ -645,7 +718,41 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
         return false;
     }
 
-    /* Step 2: Re-verify reservation still exists */
+    /* Step 2: Re-verify APN hasn't changed after claim */
+    {
+        /* Read current session APN from MongoDB to verify it hasn't changed */
+        bson_t *query = BCON_NEW("session_id", BCON_UTF8(plan->session_id));
+        bson_t *opts = BCON_NEW("projection", "{", "apn", BCON_INT32(1), "}");
+        mongoc_cursor_t *cursor = mongoc_collection_find_with_opts(
+                (mongoc_collection_t *)ocs_db_get_session_coll(),
+                query, opts, NULL);
+        const bson_t *doc;
+        char verify_apn[100] = "";
+        if (mongoc_cursor_next(cursor, &doc)) {
+            bson_iter_t iter;
+            if (bson_iter_init_find(&iter, doc, "apn") &&
+                BSON_ITER_HOLDS_UTF8(&iter))
+                ogs_cpystrn(verify_apn, bson_iter_utf8(&iter, NULL),
+                        sizeof(verify_apn));
+        }
+        mongoc_cursor_destroy(cursor);
+        bson_destroy(query);
+        bson_destroy(opts);
+
+        if (verify_apn[0]) {
+            char normalized_verify[100] = "";
+            if (!normalize_apn(verify_apn, normalized_verify, sizeof(normalized_verify)) ||
+                strcmp(normalized_verify, plan->normalized_apn) != 0) {
+                ogs_warn("[ocs] lifecycle: APN changed after claim: "
+                         "was=%s now=%s session=%s — aborting",
+                         plan->normalized_apn, normalized_verify, plan->session_id);
+                ocs_db_update_cleanup_stage(plan->session_id, token, "RECOVERY_BLOCKED");
+                return false;
+            }
+        }
+    }
+
+    /* Step 3: Re-verify reservation still exists */
     ocs_db_count_active_reservations_for_session(
             plan->session_id, &res_count, &res_bytes);
 
@@ -1100,6 +1207,22 @@ static void recover_closing_sessions(void)
             continue;
         }
 
+        /* Re-verify APN is still allowed for recovery */
+        {
+            char normalized[100] = "";
+            bool apn_allowed = false;
+            if (normalize_apn(s->apn, normalized, sizeof(normalized)))
+                apn_allowed = is_apn_cleanup_allowed(normalized);
+            if (!apn_allowed && normalized[0]) {
+                ogs_warn("[ocs] lifecycle recovery: APN not allowed: "
+                         "session=%s apn=%s normalized=%s — RECOVERY_BLOCKED",
+                         s->session_id, s->apn, normalized);
+                ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                        "RECOVERY_BLOCKED");
+                continue;
+            }
+        }
+
         /* Check if session was already closed (e.g. by CCR-T) */
         {
             char current_state[16] = "";
@@ -1399,10 +1522,12 @@ void ocs_session_lifecycle_init(void)
     blocked_log_count = 0;
 
     /* Write config marker to MongoDB so CLI tools can read it */
-    ocs_db_write_lifecycle_config(lc_config.enabled,
+    ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
             lc_config.dry_run, lc_config.periodic_scan,
             lc_config.allow_manual_cleanup,
-            lc_config.allow_orphan_reconciliation);
+            lc_config.allow_orphan_reconciliation,
+            lc_config.cleanup_apn_allowlist,
+            lc_config.cleanup_apn_allowlist_count);
 
     /* Start periodic scan timer if configured */
     if (lc_config.periodic_scan) {
@@ -1462,7 +1587,10 @@ void ocs_session_lifecycle_parse_config(void *iter)
     while (ogs_yaml_iter_next(lc_iter)) {
         const char *key = ogs_yaml_iter_key(lc_iter);
         ogs_assert(key);
-        const char *value = ogs_yaml_iter_value(lc_iter);
+        /* Only read value for scalar nodes; sequences are handled separately */
+        const char *value = NULL;
+        if (lc_iter->node && lc_iter->node->type == YAML_SCALAR_NODE)
+            value = ogs_yaml_iter_value(lc_iter);
 
         if (!strcmp(key, "enabled")) {
             lc_config.enabled = ogs_yaml_iter_bool(lc_iter);
@@ -1510,6 +1638,32 @@ void ocs_session_lifecycle_parse_config(void *iter)
             if (value)
                 ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
                         sizeof(lc_config.auto_cleanup_test_prefix));
+        } else if (!strcmp(key, "cleanup_apn_allowlist")) {
+            /* Parse YAML sequence of APN strings */
+            ogs_yaml_iter_t apn_iter;
+            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
+            lc_config.cleanup_apn_allowlist_count = 0;
+            while (ogs_yaml_iter_next(&apn_iter)) {
+                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
+                if (apn_val && lc_config.cleanup_apn_allowlist_count < 16) {
+                    char normalized[100];
+                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
+                        if (strlen(normalized) > 100) {
+                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
+                                    apn_val);
+                            continue;
+                        }
+                        ogs_cpystrn(lc_config.cleanup_apn_allowlist[
+                                lc_config.cleanup_apn_allowlist_count],
+                                normalized, 100);
+                        lc_config.cleanup_apn_allowlist_count++;
+                    }
+                }
+            }
+            if (lc_config.cleanup_apn_allowlist_count > 16) {
+                ogs_error("[ocs] lifecycle: too many APNs in allowlist (max 16)");
+                lc_config.cleanup_apn_allowlist_count = 16;
+            }
         } else {
             ogs_warn("unknown session_lifecycle key `%s`", key);
         }
@@ -1634,6 +1788,19 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                 cJSON_AddStringToObject(conf, "auto_cleanup_test_prefix",
                         lc_config.auto_cleanup_test_prefix);
             cJSON_AddItemToObject(root, "config", conf);
+        }
+    }
+
+    /* APN allowlist at top level */
+    {
+        cJSON *apn_arr = cJSON_CreateArray();
+        if (apn_arr) {
+            int i;
+            for (i = 0; i < lc_config.cleanup_apn_allowlist_count; i++) {
+                cJSON_AddItemToArray(apn_arr,
+                    cJSON_CreateString(lc_config.cleanup_apn_allowlist[i]));
+            }
+            cJSON_AddItemToObject(root, "cleanup_apn_allowlist", apn_arr);
         }
     }
 

@@ -63,6 +63,8 @@ typedef enum ocs_blocked_reason_e {
     OCS_BLOCKED_DUPLICATE_ACTIVE_RESERVATION,
     OCS_BLOCKED_MISSING_ACTIVITY_TIMESTAMP,
     OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH,
+    OCS_BLOCKED_APN_NOT_ALLOWED_FOR_CLEANUP,
+    OCS_BLOCKED_MISSING_SESSION_APN,
 } ocs_blocked_reason_t;
 
 /*
@@ -126,6 +128,10 @@ typedef struct ocs_cleanup_plan_s {
 
     int64_t planned_released_bytes;
     int consecutive_stale_count;    /* in-memory consecutive stale scan count */
+
+    /* APN gate fields */
+    char normalized_apn[100];       /* lowercase, trimmed APN */
+    bool cleanup_apn_allowed;       /* true if APN is in allowlist */
 } ocs_cleanup_plan_t;
 
 /*
@@ -178,6 +184,8 @@ typedef struct ocs_lifecycle_config_s {
     int consecutive_stale_scans_required; /* default 2; consecutive stale scans before auto-cleanup */
     bool allow_orphan_reconciliation; /* default false; allow orphan reservation reconcile */
     char auto_cleanup_test_prefix[64]; /* test prefix for isolation */
+    char cleanup_apn_allowlist[16][100]; /* max 16 APNs, each max 100 bytes */
+    int cleanup_apn_allowlist_count;    /* number of entries in allowlist */
 } ocs_lifecycle_config_t;
 
 /*

@@ -1314,6 +1314,75 @@ int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
 }
 
 /*
+ * Write lifecycle config marker with APN allowlist to MongoDB.
+ * Extends ocs_db_write_lifecycle_config with cleanup_apn_allowlist array.
+ */
+int ocs_db_write_lifecycle_config_with_apn(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation,
+        const char apn_allowlist[][100], int apn_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *apn_array = NULL;
+    bson_error_t error;
+    char timestamp[32];
+    int i;
+
+    if (!db_state.initialized) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Build APN allowlist BSON array */
+    apn_array = bson_new();
+    for (i = 0; i < apn_count; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "%d", i);
+        bson_append_utf8(apn_array, key, -1,
+                apn_allowlist[i], -1);
+    }
+
+    query = BCON_NEW("key", BCON_UTF8("session_lifecycle"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "enabled", BCON_BOOL(enabled),
+                "dry_run", BCON_BOOL(dry_run),
+                "periodic_scan", BCON_BOOL(periodic_scan),
+                "allow_manual_cleanup", BCON_BOOL(allow_manual_cleanup),
+                "allow_orphan_reconciliation", BCON_BOOL(allow_orphan_reconciliation),
+                "cleanup_apn_allowlist", BCON_ARRAY(apn_array),
+                "updated_at", BCON_UTF8(timestamp),
+            "}",
+            "$setOnInsert",
+            "{",
+                "key", BCON_UTF8("session_lifecycle"),
+                "created_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.config,
+            MONGOC_UPDATE_UPSERT, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB write lifecycle config with APN failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    bson_destroy(apn_array);
+
+    ogs_info("[ocs] lifecycle config written to MongoDB: "
+             "enabled=%d dry_run=%d periodic_scan=%d "
+             "allow_manual_cleanup=%d apn_allowlist_count=%d",
+            enabled, dry_run, periodic_scan, allow_manual_cleanup, apn_count);
+
+    return OGS_OK;
+}
+
+/*
  * Ro-specific DB functions (Phase 27.1).
  */
 

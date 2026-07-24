@@ -525,6 +525,10 @@ int ocs_db_find_auto_cleanup_candidates(
 int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
         bool periodic_scan, bool allow_manual_cleanup,
         bool allow_orphan_reconciliation);
+int ocs_db_write_lifecycle_config_with_apn(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation,
+        const char apn_allowlist[][100], int apn_count);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

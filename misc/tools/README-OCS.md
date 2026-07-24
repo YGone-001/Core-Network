@@ -439,7 +439,16 @@ check_rules 输出 JSON：
 ### 前提条件
 
 - `ocs.yaml` 中 `session_lifecycle.allow_manual_cleanup` 设为 `true`（默认 `false`）
+- Session 的 APN 必须在 `cleanup_apn_allowlist` 中（默认只允许 `internet`）
 - 执行时必须带 `OCS_ALLOW_MANUAL_OVERRIDE=1`
+
+### APN 门禁
+
+`cleanup_apn_allowlist` 控制哪些 APN 的 session 可以被清理：
+- 默认只允许 `internet`
+- `ims` 等其他 APN 会被拒绝（`APN_NOT_ALLOWED_FOR_CLEANUP`）
+- APN 规范化：去除首尾空格，转小写，精确比较
+- 不支持通配符或子串匹配
 
 ### 命令
 

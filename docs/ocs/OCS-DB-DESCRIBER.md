@@ -746,6 +746,15 @@ db.ocs_tariff_plans.aggregate([
 | `session_state` | string | session 最终状态（`closed`） |
 | `reservations_closed` | int32 | 本次关闭的 reservation 数量 |
 | `balance_released` | int64 | 释放回 available 的字节数 |
+| `session_apn` | string | Session 的 APN（规范化前） |
+| `cleanup_apn_allowed` | bool | APN 是否在 allowlist 中 |
+| `cleanup_apn_policy_version` | int32 | APN 策略版本（当前为 1） |
+| `session_updated` | bool | 是否修改了 session 状态 |
+| `reservation_updated` | bool | 是否修改了 reservation |
+| `balance_update_performed` | bool | 是否执行了 balance 更新 |
+| `usage_created` | bool | 是否创建 usage record（始终为 false） |
+| `released_bytes` | int64 | 释放回 available 的字节数 |
+| `balance_adjustment` | int64 | balance 调整量 |
 
 ### Session Lifecycle Orphan Reconcile 字段（session_lifecycle_orphan_reconcile 事件）
 
@@ -763,6 +772,17 @@ db.ocs_tariff_plans.aggregate([
 | `non_target_active_reserved_sum_at_plan` | int64 | Plan 时非目标 reservation 总和 |
 | `target_orphan_reserved_octets` | int64 | Plan 时目标 orphan reservation 字节数 |
 | `subscriber_active_reserved_sum_at_plan` | int64 | Plan 时 subscriber 全部 reservation 总和 |
+
+### Lifecycle 实际数据库写入
+
+`database_writes` 字段反映实际数据库操作，而非逻辑处理阶段：
+
+| 决策 | session_modified | reservation_modified | balance_modified | event_inserted | total_writes |
+|------|------------------|---------------------|------------------|----------------|--------------|
+| SESSION_ONLY | 1 | 0 | 0 | 1 | 2 |
+| SAFE | 1 | 1 | 1 | 1 | 4 |
+| ORPHAN_RESERVATION_RECONCILE | 1 | 1 | 0 | 1 | 3 |
+| 重复 Apply (ALREADY_CLOSED) | 0 | 0 | 0 | 0 | 0 |
 
 ### Mongosh 查询示例
 

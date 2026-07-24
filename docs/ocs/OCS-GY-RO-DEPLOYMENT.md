@@ -377,6 +377,36 @@ ocs:
 | `fui_grace_timeout` | 300 | FUI (Final-Unit-Indication) 后的宽限期（秒） |
 | `scan_interval` | 600 | 周期扫描间隔（秒），仅 periodic_scan=true 时生效 |
 | `allow_manual_cleanup` | false | 是否允许 CLI 手动清理单个 session（需配合 `ocs-session-cleanup.js`） |
+| `cleanup_apn_allowlist` | ["internet"] | 允许 cleanup 的 APN 列表（精确匹配，不支持通配符） |
+
+### APN 执行门禁（cleanup_apn_allowlist）
+
+`cleanup_apn_allowlist` 控制哪些 APN 的 session 可以被 lifecycle cleanup（包括 SAFE、SESSION_ONLY、ORPHAN_RESERVATION_RECONCILE）。
+
+**默认行为**：
+- 配置缺失时，默认只允许 `internet`。
+- 空列表表示拒绝所有 APN（不表示允许全部）。
+- 不支持通配符或子串匹配。
+- APN 规范化：去除首尾空格，转小写，精确比较。
+- `ims` 默认不允许。
+- APN 字段缺失或空字符串必须拒绝。
+
+**配置示例**：
+
+```yaml
+session_lifecycle:
+  cleanup_apn_allowlist:
+    - internet
+    - enterprise
+```
+
+**安全约束**：
+- 最多允许 16 个 APN。
+- 单个 APN 最长 100 字节。
+- 超过限制会导致 OCS 启动失败。
+- APN 门禁同时覆盖 C scanner、JS Plan、JS Apply、恢复路径。
+- Claim 后会重新验证 APN 未变化。
+- Manual 和 auto cleanup 使用同一门禁。
 
 ### 手动单 Session 清理（allow_manual_cleanup）
 

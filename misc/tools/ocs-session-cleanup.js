@@ -257,6 +257,37 @@
         quit(0);
     }
 
+    // ========== STEP 3b: APN GATE ==========
+
+    var sessionApn = session.apn || "";
+    var normalizedApn = sessionApn.trim().toLowerCase();
+    var apnAllowed = false;
+    var apnAllowlist = [];
+
+    var apnConfig = db.ocs_config.findOne({key: "session_lifecycle"});
+    if (apnConfig && apnConfig.cleanup_apn_allowlist) {
+        apnAllowlist = apnConfig.cleanup_apn_allowlist;
+        for (var ai = 0; ai < apnAllowlist.length; ai++) {
+            if (apnAllowlist[ai] === normalizedApn) {
+                apnAllowed = true;
+                break;
+            }
+        }
+    }
+
+    info("APN gate: session_apn=" + sessionApn +
+         " normalized=" + normalizedApn +
+         " allowed=" + apnAllowed +
+         " allowlist=" + JSON.stringify(apnAllowlist));
+
+    if (!normalizedApn) {
+        decision = "BLOCKED";
+        blockedReason = "MISSING_SESSION_APN";
+    } else if (!apnAllowed) {
+        decision = "BLOCKED";
+        blockedReason = "APN_NOT_ALLOWED_FOR_CLEANUP";
+    }
+
     // ========== STEP 4: CHECK BALANCE ==========
 
     var balance = db.ocs_balances.findOne({imsi: session.imsi});
@@ -326,7 +357,14 @@
     var blockedReason = "NONE";
     var plannedReleasedBytes = 0;
 
-    if (!invariantOk) {
+    // APN gate check (from STEP 3b)
+    if (!normalizedApn) {
+        decision = "BLOCKED";
+        blockedReason = "MISSING_SESSION_APN";
+    } else if (!apnAllowed) {
+        decision = "BLOCKED";
+        blockedReason = "APN_NOT_ALLOWED_FOR_CLEANUP";
+    } else if (!invariantOk) {
         decision = "BLOCKED";
         blockedReason = "BALANCE_INVARIANT_MISMATCH";
     } else if (resCount > 1) {
@@ -386,6 +424,9 @@
         session_id: SESSION_ID,
         imsi: session.imsi,
         apn: session.apn,
+        normalized_apn: normalizedApn,
+        cleanup_apn_allowed: apnAllowed,
+        cleanup_apn_allowlist: apnAllowlist,
         state: session.state,
         last_activity_at: lastActivity,
         age_seconds: Math.round(age_s),
@@ -420,6 +461,9 @@
     print("Session:     " + plan.session_id);
     print("IMSI:        " + plan.imsi);
     print("APN:         " + plan.apn);
+    print("Normalized:  " + plan.normalized_apn);
+    print("APN Allowed: " + plan.cleanup_apn_allowed);
+    print("APN List:    " + JSON.stringify(plan.cleanup_apn_allowlist));
     print("State:       " + plan.state);
     print("Last Active: " + plan.last_activity_at);
     print("Age:         " + plan.age_seconds + "s (" + plan.classification + ")");
@@ -533,6 +577,29 @@
     } // end of !RESUME_MODE claim block
 
     // ========== STEP 11: RE-VALIDATE AFTER CLAIM ==========
+
+    if (!RESUME_MODE) {
+        // Re-verify APN hasn't changed after claim
+        var claimedSessionApn = db.ocs_sessions.findOne({
+            session_id: SESSION_ID,
+            state: "closing",
+            cleanup_token: cleanupToken
+        });
+        if (claimedSessionApn) {
+            var claimApn = (claimedSessionApn.apn || "").trim().toLowerCase();
+            if (claimApn !== normalizedApn) {
+                print("\n========================================");
+                print("  RESULT: ABORTED_PRECONDITION_CHANGED");
+                print("========================================\n");
+                print("APN changed after claim:");
+                print("  expected: " + normalizedApn);
+                print("  actual:   " + claimApn);
+                print("");
+                print("database_writes: 0");
+                die("APN changed after claim. Aborting.");
+            }
+        }
+    }
 
     if (!RESUME_MODE) {
         // Re-read session to confirm state
@@ -907,7 +974,14 @@
         close_reason: closeReason,
         dry_run: false,
         result: "success",
-        balance_update_performed: (decision !== "ORPHAN_RESERVATION_RECONCILE"),
+        session_apn: session.apn || "",
+        cleanup_apn_allowed: apnAllowed,
+        cleanup_apn_policy_version: 1,
+        session_updated: !skipSession,
+        reservation_updated: (decision === "SAFE" && !skipReservation) ||
+                             (decision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate),
+        balance_update_performed: (decision === "SAFE" && !skipReservation && balanceDelta > 0),
+        usage_created: false,
         balance_adjustment: NumberLong("0"),
         created_at: getIso8601(applyTime)
     };
@@ -983,10 +1057,26 @@
           " available=" + fmt(finalBalance.data_available));
     print("");
     print("result: success");
-    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
-    print("database_writes: reservation + session + event (NO balance)");
-    } else {
-    print("database_writes: reservation + balance + session + event");
+    {
+        var dbWrites = {
+            session_modified: (skipSession ? 0 : 1),
+            reservation_modified: 0,
+            balance_modified: 0,
+            event_inserted: (skipEvent ? 0 : 1),
+            usage_inserted: 0,
+            total_writes: 0
+        };
+        if (decision === "SAFE" && !skipReservation) {
+            dbWrites.reservation_modified = 1;
+            dbWrites.balance_modified = (balanceDelta > 0) ? 1 : 0;
+        }
+        if (decision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate) {
+            dbWrites.reservation_modified = 1;
+        }
+        dbWrites.total_writes = dbWrites.session_modified +
+            dbWrites.reservation_modified + dbWrites.balance_modified +
+            dbWrites.event_inserted + dbWrites.usage_inserted;
+        print("database_writes: " + JSON.stringify(dbWrites));
     }
 
     if (!invariantHeld) {

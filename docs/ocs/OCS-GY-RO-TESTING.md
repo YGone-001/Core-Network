@@ -1100,7 +1100,143 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle |
 
 ---
 
-## 14. Orphan Reservation Reconciliation 测试（Phase 33.8）
+## 14. APN 执行门禁测试（Phase 33.10）
+
+### 14.1 测试配置
+
+使用测试前缀 `lifecycle-test-apn-gate-` 作为 session ID。
+
+临时修改 `ocs.yaml` 启用 manual cleanup：
+
+```yaml
+session_lifecycle:
+  allow_manual_cleanup: true
+  cleanup_apn_allowlist:
+    - internet
+```
+
+### 14.2 Internet SESSION_ONLY 测试
+
+创建 internet APN 的 stale session，验证可以正常清理。
+
+```bash
+mongosh open5gs --eval '
+var sid = "lifecycle-test-apn-gate-internet-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "internet",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "data_volume",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# Plan 测试
+mongosh open5gs misc/tools/ocs-session-cleanup.js \
+  --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_PLAN=1; var OCS_TEST_MODE=1;"
+
+# Apply 测试
+mongosh open5gs misc/tools/ocs-session-cleanup.js \
+  --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_APPLY=1; var OCS_CONFIRM_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_TEST_MODE=1;"
+```
+
+预期：
+- Plan: `decision=SESSION_ONLY`, `cleanup_apn_allowed=true`
+- Apply: `result=success`, `database_writes={"session_modified":1,...,"total_writes":2}`
+- Event 包含 `session_apn="internet"`, `cleanup_apn_allowed=true`
+
+### 14.3 IMS SESSION_ONLY 阻断测试
+
+创建 ims APN 的 stale session，验证被 APN 门禁阻断。
+
+```bash
+mongosh open5gs --eval '
+var sid = "lifecycle-test-apn-gate-ims-" + Date.now();
+db.ocs_sessions.insertOne({
+  session_id: sid,
+  imsi: "417010000000003",
+  apn: "ims",
+  state: "active",
+  interface_type: "gy",
+  cc_request_number: 0,
+  charging_type: "free",
+  granted_total: NumberLong("10485760"),
+  used_total: NumberLong("0"),
+  started_at: new Date(Date.now() - 7200000),
+  last_update_at: new Date(Date.now() - 7200000),
+  created_at: new Date(Date.now() - 7200000)
+});
+print("created session: " + sid);
+'
+
+# Plan 测试
+mongosh open5gs misc/tools/ocs-session-cleanup.js \
+  --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-ims-<TIMESTAMP>'; var OCS_PLAN=1; var OCS_TEST_MODE=1;"
+```
+
+预期：
+- Plan: `decision=BLOCKED`, `blocked_reason=APN_NOT_ALLOWED_FOR_CLEANUP`
+- `cleanup_apn_allowed=false`
+
+### 14.4 相似 APN 阻断测试
+
+测试以下 APN 是否被正确阻断：
+- `internet2`
+- `myinternet`
+- `internet.example`
+
+所有相似 APN 应被 `APN_NOT_ALLOWED_FOR_CLEANUP` 阻断。
+
+### 14.5 APN 规范化测试
+
+测试 `" Internet "`（带空格）是否被规范化为 `internet` 并允许执行。
+
+### 14.6 Event APN 审计字段验证
+
+检查 lifecycle event 是否包含以下字段：
+- `session_apn`
+- `cleanup_apn_allowed`
+- `cleanup_apn_policy_version`
+- `session_updated`
+- `reservation_updated`
+- `balance_update_performed`
+- `usage_created`
+
+### 14.7 测试验证状态
+
+以下测试已在 Phase 33.10 中实际运行验证：
+
+| 测试 | 验证方式 |
+|------|----------|
+| Internet SESSION_ONLY Plan/Apply | 测试 session + 真实 Session 351 |
+| IMS SESSION_ONLY BLOCKED | 测试 session + C scanner 一致 |
+| 缺失 APN BLOCKED | C 代码路径 + JS Plan 路径 |
+| 相似 APN BLOCKED（精确匹配） | C is_apn_cleanup_allowed 逻辑 |
+| APN 规范化（trim/lowercase） | C normalize_apn 逻辑 |
+| 直接 Apply APN 门禁 | JS Apply 路径 APN 检查 |
+| 重复 Apply 零写入 | Session 322 + Session 351 |
+| C scanner 与 JS Plan 一致 | IMS session 两者均 BLOCKED |
+
+以下测试仅代码路径检查、尚未实际运行：
+
+| 测试 | 说明 |
+|------|------|
+| Internet SAFE Apply 实际写入计数 | 无 SAFE 候选可测试 |
+| Internet ORPHAN Apply 实际写入计数 | 无 ORPHAN 候选可测试 |
+| 多 APN allowlist 运行测试 | 当前配置仅允许 internet |
+| 各 cleanup stage 的 APN 变化恢复测试 | 需构造特定 stage 场景 |
+
+---
+
+## 15. Orphan Reservation Reconciliation 测试（Phase 33.8）
 
 ### 14.1 测试配置
 

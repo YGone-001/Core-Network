@@ -1070,7 +1070,55 @@ db.ocs_balances.findOne({imsi:"<IMSI>"},
 
 ---
 
-## 36. SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION
+## 36. APN_NOT_ALLOWED_FOR_CLEANUP
+
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `APN_NOT_ALLOWED_FOR_CLEANUP`。
+
+**常见原因**：
+- Session 的 APN 不在 `cleanup_apn_allowlist` 中
+- 默认只允许 `internet`，`ims` 等其他 APN 会被拒绝
+- APN 规范化后不匹配（如 `Internet` 被规范化为 `internet`）
+
+**检查命令**：
+
+```bash
+# 查看当前 allowlist
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.cleanup_apn_allowlist'
+
+# 查看 session APN
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
+```
+
+**修复方向**：
+- 如果需要清理该 APN 的 session，将其添加到 `cleanup_apn_allowlist`
+- 如果不需要清理，保持 BLOCKED 状态即可
+- 不要使用通配符或子串匹配
+
+---
+
+## 37. MISSING_SESSION_APN
+
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `MISSING_SESSION_APN`。
+
+**常见原因**：
+- Session 的 APN 字段为空或缺失
+- 数据库数据异常
+
+**检查命令**：
+
+```bash
+# 查看 session APN
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
+```
+
+**修复方向**：
+- 检查数据库中 session 的 APN 字段
+- 如果是历史数据问题，可手动修复 APN 字段
+- 如果是代码问题，需要排查 Gy CCR 处理逻辑
+
+---
+
+## 38. SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION
 
 **现象**：lifecycle scanner 拒绝清理 session，原因包含 `SUBSCRIBER_HAS_ACTIVE_FRESH_SESSION`。
 
