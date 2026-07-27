@@ -711,6 +711,43 @@ mongosh open5gs --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"
 - `state`: closed
 - ocs_events 有 `session_lifecycle_close` 记录
 
+### 12.7 Plan Binding 测试
+
+Plan Hash 强制 Apply 必须使用 Plan 输出的 SHA-256 Hash。任何数据库状态变化都会导致 Hash 不匹配。
+
+```bash
+# Test 1: 正常 Plan + Apply
+HASH=$(OCS_SESSION_ID="lifecycle-test-xxx" OCS_PLAN=1 OCS_TEST_MODE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js 2>&1 | grep '^plan_hash:' | awk '{print $2}')
+
+OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
+  OCS_CONFIRM_PLAN_HASH="$HASH" OCS_TEST_MODE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# Test 2: 缺少 Plan Hash（预期 MISSING_PLAN_HASH）
+OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" OCS_TEST_MODE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# Test 3: 错误 Hash（预期 PLAN_HASH_MISMATCH）
+OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
+  OCS_CONFIRM_PLAN_HASH="0000...0000" OCS_TEST_MODE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js
+
+# Test 4: Claim 后 APN 变化（预期 RECOVERY_BLOCKED / SESSION_APN_CHANGED）
+# 1. Claim session（Apply 成功）
+# 2. 修改 session.apn
+# 3. 再次 Apply（Resume）
+```
+
+预期：
+- Test 1: `result: success`, `database_writes > 0`
+- Test 2: `reason: MISSING_PLAN_HASH`, `database_writes: 0`
+- Test 3: `reason: PLAN_HASH_MISMATCH`, `database_writes: 0`
+- Test 4: `reason: SESSION_APN_CHANGED`, `database_writes: 0`
+
 ---
 
 ## 13. Periodic Lifecycle Auto-Cleanup 测试（Phase 33.3）
@@ -1151,7 +1188,7 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 预期：
 - Plan: `decision=SESSION_ONLY`, `cleanup_apn_allowed=true`
 - Apply: `result=success`, `database_writes={"session_modified":1,...,"total_writes":2}`
-- Event 包含 `session_apn="internet"`, `cleanup_apn_allowed=true`
+- Event 包含 `session_apn="internet"`, `cleanup_apn_allowed=true`, `cleanup_apn_policy_name="session_only_apn_allowlist"`, `cleanup_apn_policy_version=2`
 
 ### 14.3 IMS SESSION_ONLY 阻断测试
 
@@ -1183,8 +1220,9 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 ```
 
 预期：
-- Plan: `decision=BLOCKED`, `blocked_reason=APN_NOT_ALLOWED_FOR_CLEANUP`
+- Plan: `decision=BLOCKED`, `blocked_reason=APN_NOT_ALLOWED_FOR_SESSION_ONLY`
 - `cleanup_apn_allowed=false`
+- `cleanup_apn_policy_name="session_only_apn_allowlist"`
 
 ### 14.4 相似 APN 阻断测试
 
@@ -1193,7 +1231,7 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 - `myinternet`
 - `internet.example`
 
-所有相似 APN 应被 `APN_NOT_ALLOWED_FOR_CLEANUP` 阻断。
+所有相似 APN 应被 `APN_NOT_ALLOWED_FOR_SESSION_ONLY` 阻断（v2 策略）。
 
 ### 14.5 APN 规范化测试
 

@@ -84,6 +84,11 @@ static ocs_lifecycle_config_t lc_config = {
     .consecutive_stale_scans_required = DEFAULT_CONSECUTIVE_STALE_SCANS_REQUIRED,
     .cleanup_apn_allowlist = {"internet"},
     .cleanup_apn_allowlist_count = 1,
+    /* Decision-level allowlists: not set by default (fallback to legacy) */
+    .session_only_apn_allowlist_set = false,
+    .safe_cleanup_apn_allowlist_set = false,
+    .orphan_reconcile_apn_allowlist_set = false,
+    .apn_policy_version = 1,
 };
 
 static ocs_lifecycle_summary_t lc_summary = {
@@ -203,6 +208,20 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
         return "APN_NOT_ALLOWED_FOR_CLEANUP";
     case OCS_BLOCKED_MISSING_SESSION_APN:
         return "MISSING_SESSION_APN";
+    case OCS_BLOCKED_APN_NOT_ALLOWED_FOR_SESSION_ONLY:
+        return "APN_NOT_ALLOWED_FOR_SESSION_ONLY";
+    case OCS_BLOCKED_APN_NOT_ALLOWED_FOR_SAFE_CLEANUP:
+        return "APN_NOT_ALLOWED_FOR_SAFE_CLEANUP";
+    case OCS_BLOCKED_APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE:
+        return "APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE";
+    case OCS_BLOCKED_APN_POLICY_MARKER_MISSING:
+        return "APN_POLICY_MARKER_MISSING";
+    case OCS_BLOCKED_APN_POLICY_CHANGED:
+        return "APN_POLICY_CHANGED";
+    case OCS_BLOCKED_SESSION_APN_CHANGED:
+        return "SESSION_APN_CHANGED";
+    case OCS_BLOCKED_CLEANUP_DECISION_CHANGED:
+        return "CLEANUP_DECISION_CHANGED";
     default:
         return "NONE";
     }
@@ -265,6 +284,109 @@ static bool is_apn_cleanup_allowed(const char *normalized_apn)
             return true;
     }
     return false;
+}
+
+/*
+ * Check if a normalized APN is allowed for a specific cleanup decision.
+ *
+ * Fallback rules (v2 policy):
+ *   1. If decision-specific allowlist is set → use it
+ *   2. If decision-specific allowlist is NOT set → fall back to legacy cleanup_apn_allowlist
+ *   3. If explicit empty list → deny all (empty list means deny-all)
+ *   4. If both missing → default to ["internet"]
+ *
+ * Returns: the policy name that was used, and sets *allowed accordingly.
+ */
+static bool is_apn_allowed_for_decision(const char *normalized_apn,
+        ocs_cleanup_decision_t decision,
+        const char **policy_name_out, int *policy_version_out)
+{
+    const char *policy_name = "legacy_cleanup_apn_allowlist";
+    int policy_version = 1;
+    bool allowed = false;
+    int i;
+
+    if (!normalized_apn || !normalized_apn[0]) {
+        if (policy_name_out) *policy_name_out = "none";
+        if (policy_version_out) *policy_version_out = 2;
+        return false;
+    }
+
+    switch (decision) {
+    case OCS_CLEANUP_SESSION_ONLY:
+        if (lc_config.session_only_apn_allowlist_set) {
+            policy_name = "session_only_apn_allowlist";
+            policy_version = 2;
+            for (i = 0; i < lc_config.session_only_apn_allowlist_count; i++) {
+                if (strcmp(normalized_apn, lc_config.session_only_apn_allowlist[i]) == 0) {
+                    allowed = true;
+                    break;
+                }
+            }
+        } else {
+            /* Fallback to legacy */
+            allowed = is_apn_cleanup_allowed(normalized_apn);
+        }
+        break;
+
+    case OCS_CLEANUP_SAFE:
+        if (lc_config.safe_cleanup_apn_allowlist_set) {
+            policy_name = "safe_cleanup_apn_allowlist";
+            policy_version = 2;
+            for (i = 0; i < lc_config.safe_cleanup_apn_allowlist_count; i++) {
+                if (strcmp(normalized_apn, lc_config.safe_cleanup_apn_allowlist[i]) == 0) {
+                    allowed = true;
+                    break;
+                }
+            }
+        } else {
+            /* Fallback to legacy */
+            allowed = is_apn_cleanup_allowed(normalized_apn);
+        }
+        break;
+
+    case OCS_CLEANUP_ORPHAN_RECONCILE:
+        if (lc_config.orphan_reconcile_apn_allowlist_set) {
+            policy_name = "orphan_reconcile_apn_allowlist";
+            policy_version = 2;
+            for (i = 0; i < lc_config.orphan_reconcile_apn_allowlist_count; i++) {
+                if (strcmp(normalized_apn, lc_config.orphan_reconcile_apn_allowlist[i]) == 0) {
+                    allowed = true;
+                    break;
+                }
+            }
+        } else {
+            /* Fallback to legacy */
+            allowed = is_apn_cleanup_allowed(normalized_apn);
+        }
+        break;
+
+    default:
+        /* BLOCKED, ALREADY_CLOSED, PENDING — no APN check needed */
+        allowed = false;
+        break;
+    }
+
+    if (policy_name_out) *policy_name_out = policy_name;
+    if (policy_version_out) *policy_version_out = policy_version;
+    return allowed;
+}
+
+/*
+ * Get the blocked reason for a denied APN based on the decision type.
+ */
+static ocs_blocked_reason_t get_apn_denied_reason(ocs_cleanup_decision_t decision)
+{
+    switch (decision) {
+    case OCS_CLEANUP_SESSION_ONLY:
+        return OCS_BLOCKED_APN_NOT_ALLOWED_FOR_SESSION_ONLY;
+    case OCS_CLEANUP_SAFE:
+        return OCS_BLOCKED_APN_NOT_ALLOWED_FOR_SAFE_CLEANUP;
+    case OCS_CLEANUP_ORPHAN_RECONCILE:
+        return OCS_BLOCKED_APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE;
+    default:
+        return OCS_BLOCKED_APN_NOT_ALLOWED_FOR_CLEANUP;
+    }
 }
 
 /*
@@ -549,12 +671,9 @@ static void build_cleanup_plan(
             plan->cleanup_apn_allowed = false;
             return;
         }
-        plan->cleanup_apn_allowed = is_apn_cleanup_allowed(plan->normalized_apn);
-        if (!plan->cleanup_apn_allowed) {
-            plan->decision = OCS_CLEANUP_BLOCKED;
-            plan->blocked_reason = OCS_BLOCKED_APN_NOT_ALLOWED_FOR_CLEANUP;
-            return;
-        }
+        /* APN check is deferred until after decision is known.
+         * We need the decision to select the correct allowlist.
+         * For now, mark as pending — will check after decision matrix. */
     }
 
     /* Count active reservations for this session */
@@ -597,13 +716,13 @@ static void build_cleanup_plan(
     if (!plan->balance_invariant_ok) {
         plan->decision = OCS_CLEANUP_BLOCKED;
         plan->blocked_reason = OCS_BLOCKED_BALANCE_INVARIANT_MISMATCH;
-        return;
+        goto check_apn;
     }
 
     if (res_count > 1) {
         plan->decision = OCS_CLEANUP_BLOCKED;
         plan->blocked_reason = OCS_BLOCKED_DUPLICATE_ACTIVE_RESERVATION;
-        return;
+        goto check_apn;
     }
 
     if (res_count == 1 && !plan->reservation_sum_matches_balance) {
@@ -630,7 +749,7 @@ static void build_cleanup_plan(
             plan->decision = OCS_CLEANUP_ORPHAN_RECONCILE;
             plan->close_reason = OCS_CLOSE_ORPHAN_RESERVATION_RECONCILE;
             plan->planned_released_bytes = 0;  /* NO balance credit */
-            return;
+            goto check_apn;
         }
         if (plan->balance_invariant_ok &&
             lc_config.allow_orphan_reconciliation &&
@@ -638,11 +757,11 @@ static void build_cleanup_plan(
             plan->decision = OCS_CLEANUP_BLOCKED;
             plan->blocked_reason =
                     OCS_BLOCKED_SUBSCRIBER_RESERVATION_PARTITION_MISMATCH;
-            return;
+            goto check_apn;
         }
         plan->decision = OCS_CLEANUP_BLOCKED;
         plan->blocked_reason = OCS_BLOCKED_ACTIVE_RESERVATION_NOT_IN_BALANCE;
-        return;
+        goto check_apn;
     }
 
     if (res_count == 0 && bal.data_reserved > 0) {
@@ -651,18 +770,47 @@ static void build_cleanup_plan(
          * We can't safely release what we can't attribute. */
         plan->decision = OCS_CLEANUP_BLOCKED;
         plan->blocked_reason = OCS_BLOCKED_BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION;
-        return;
+        goto check_apn;
     }
 
     if (res_count == 0) {
         plan->decision = OCS_CLEANUP_SESSION_ONLY;
         plan->planned_released_bytes = 0;
-        return;
+        goto check_apn;
     }
 
     /* res_count == 1, invariant ok, reservation matches balance */
     plan->decision = OCS_CLEANUP_SAFE;
     plan->planned_released_bytes = res_bytes;
+
+check_apn:
+    /*
+     * APN policy gate: check if the session's APN is allowed for this decision.
+     * This is done AFTER the decision is determined so we can select the
+     * correct decision-specific allowlist (v2 policy).
+     *
+     * BLOCKED decisions from non-APN reasons are not re-blocked here.
+     * Only SESSION_ONLY, SAFE, and ORPHAN decisions are checked.
+     */
+    if (plan->decision == OCS_CLEANUP_SESSION_ONLY ||
+        plan->decision == OCS_CLEANUP_SAFE ||
+        plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+        const char *policy_name = "legacy_cleanup_apn_allowlist";
+        int policy_version = 1;
+        bool apn_allowed = is_apn_allowed_for_decision(
+                plan->normalized_apn, plan->decision,
+                &policy_name, &policy_version);
+
+        plan->cleanup_apn_allowed = apn_allowed;
+        ogs_cpystrn(plan->cleanup_apn_policy_name, policy_name,
+                sizeof(plan->cleanup_apn_policy_name));
+        plan->cleanup_apn_policy_version = policy_version;
+
+        if (!apn_allowed) {
+            plan->blocked_reason = get_apn_denied_reason(plan->decision);
+            plan->decision = OCS_CLEANUP_BLOCKED;
+        }
+    }
 }
 
 /*
@@ -884,11 +1032,36 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
     ocs_db_update_cleanup_stage(plan->session_id, token, "SESSION_CLOSED");
 
     /* Step 4: Write lifecycle event */
-    ocs_db_write_lifecycle_event(plan->imsi, plan->session_id, token,
-            "session_lifecycle_close", trigger ? trigger : "periodic",
-            decision_str(plan->decision),
-            close_reason_str(plan->close_reason),
-            plan->planned_released_bytes, "success", NULL);
+    {
+        bool session_updated = true;
+        bool reservation_updated = false;
+        bool balance_update_performed = false;
+        bool usage_created = false;
+        int64_t balance_adjustment = 0;
+
+        if (plan->decision == OCS_CLEANUP_SAFE) {
+            reservation_updated = true;
+            balance_update_performed = (return_amount > 0);
+        }
+        if (plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+            reservation_updated = true;
+        }
+
+        ocs_db_write_lifecycle_event_v2(plan->imsi, plan->session_id, token,
+                "session_lifecycle_close", trigger ? trigger : "periodic",
+                decision_str(plan->decision),
+                close_reason_str(plan->close_reason),
+                plan->planned_released_bytes, "success", NULL,
+                plan->apn,
+                plan->cleanup_apn_allowed,
+                plan->cleanup_apn_policy_name,
+                plan->cleanup_apn_policy_version,
+                session_updated,
+                reservation_updated,
+                balance_update_performed,
+                usage_created,
+                balance_adjustment);
+    }
     ocs_db_update_cleanup_stage(plan->session_id, token, "EVENT_WRITTEN");
 
     /* Step 5: Verify balance invariant */
@@ -1207,12 +1380,54 @@ static void recover_closing_sessions(void)
             continue;
         }
 
-        /* Re-verify APN is still allowed for recovery */
+        /* Re-verify APN is still allowed for recovery.
+         * For claimed sessions (v2 policy), use the frozen policy evidence.
+         * For legacy sessions, use current config. */
         {
             char normalized[100] = "";
             bool apn_allowed = false;
-            if (normalize_apn(s->apn, normalized, sizeof(normalized)))
-                apn_allowed = is_apn_cleanup_allowed(normalized);
+            int frozen_policy_version = 0;
+
+            if (normalize_apn(s->apn, normalized, sizeof(normalized))) {
+                /* Check if this is a v2 claimed session with frozen policy */
+                {
+                    ocs_context_t *ctx = ocs_self();
+                    bson_t *query = BCON_NEW("session_id", BCON_UTF8(s->session_id));
+                    bson_t *opts = BCON_NEW("limit", BCON_INT64(1));
+                    mongoc_cursor_t *cursor;
+                    const bson_t *doc = NULL;
+                    bson_iter_t iter;
+
+                    ogs_thread_mutex_lock(&ctx->db_lock);
+                    cursor = mongoc_collection_find_with_opts(
+                            (mongoc_collection_t *)ocs_db_get_session_coll(),
+                            query, opts, NULL);
+                    if (mongoc_cursor_next(cursor, &doc)) {
+                        if (bson_iter_init_find(&iter, doc, "cleanup_apn_policy_version") &&
+                            BSON_ITER_HOLDS_INT32(&iter))
+                            frozen_policy_version = bson_iter_int32(&iter);
+                        if (bson_iter_init_find(&iter, doc, "cleanup_apn_allowed") &&
+                            BSON_ITER_HOLDS_BOOL(&iter))
+                            apn_allowed = bson_iter_bool(&iter);
+                    }
+                    mongoc_cursor_destroy(cursor);
+                    ogs_thread_mutex_unlock(&ctx->db_lock);
+                    bson_destroy(query);
+                    bson_destroy(opts);
+                }
+
+                /* For v2 policy, use frozen evidence; for v1, re-check current config */
+                if (frozen_policy_version >= 2) {
+                    /* Use frozen policy evidence from claim */
+                    ogs_info("[ocs] lifecycle recovery: using frozen policy v%d "
+                             "for session=%s apn_allowed=%d",
+                            frozen_policy_version, s->session_id, apn_allowed);
+                } else {
+                    /* Legacy: re-check against current config */
+                    apn_allowed = is_apn_cleanup_allowed(normalized);
+                }
+            }
+
             if (!apn_allowed && normalized[0]) {
                 ogs_warn("[ocs] lifecycle recovery: APN not allowed: "
                          "session=%s apn=%s normalized=%s — RECOVERY_BLOCKED",
@@ -1522,12 +1737,31 @@ void ocs_session_lifecycle_init(void)
     blocked_log_count = 0;
 
     /* Write config marker to MongoDB so CLI tools can read it */
-    ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
-            lc_config.dry_run, lc_config.periodic_scan,
-            lc_config.allow_manual_cleanup,
-            lc_config.allow_orphan_reconciliation,
-            lc_config.cleanup_apn_allowlist,
-            lc_config.cleanup_apn_allowlist_count);
+    if (lc_config.apn_policy_version >= 2) {
+        ocs_db_write_lifecycle_config_v2(lc_config.enabled,
+                lc_config.dry_run, lc_config.periodic_scan,
+                lc_config.allow_manual_cleanup,
+                lc_config.allow_orphan_reconciliation,
+                lc_config.cleanup_apn_allowlist,
+                lc_config.cleanup_apn_allowlist_count,
+                lc_config.session_only_apn_allowlist,
+                lc_config.session_only_apn_allowlist_count,
+                lc_config.session_only_apn_allowlist_set,
+                lc_config.safe_cleanup_apn_allowlist,
+                lc_config.safe_cleanup_apn_allowlist_count,
+                lc_config.safe_cleanup_apn_allowlist_set,
+                lc_config.orphan_reconcile_apn_allowlist,
+                lc_config.orphan_reconcile_apn_allowlist_count,
+                lc_config.orphan_reconcile_apn_allowlist_set,
+                lc_config.apn_policy_version);
+    } else {
+        ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
+                lc_config.dry_run, lc_config.periodic_scan,
+                lc_config.allow_manual_cleanup,
+                lc_config.allow_orphan_reconciliation,
+                lc_config.cleanup_apn_allowlist,
+                lc_config.cleanup_apn_allowlist_count);
+    }
 
     /* Start periodic scan timer if configured */
     if (lc_config.periodic_scan) {
@@ -1663,6 +1897,90 @@ void ocs_session_lifecycle_parse_config(void *iter)
             if (lc_config.cleanup_apn_allowlist_count > 16) {
                 ogs_error("[ocs] lifecycle: too many APNs in allowlist (max 16)");
                 lc_config.cleanup_apn_allowlist_count = 16;
+            }
+        } else if (!strcmp(key, "session_only_apn_allowlist")) {
+            /* Parse decision-level APN allowlist for SESSION_ONLY */
+            ogs_yaml_iter_t apn_iter;
+            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
+            lc_config.session_only_apn_allowlist_count = 0;
+            lc_config.session_only_apn_allowlist_set = true;
+            lc_config.apn_policy_version = 2;
+            while (ogs_yaml_iter_next(&apn_iter)) {
+                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
+                if (apn_val && lc_config.session_only_apn_allowlist_count < 16) {
+                    char normalized[100];
+                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
+                        if (strlen(normalized) > 100) {
+                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
+                                    apn_val);
+                            continue;
+                        }
+                        ogs_cpystrn(lc_config.session_only_apn_allowlist[
+                                lc_config.session_only_apn_allowlist_count],
+                                normalized, 100);
+                        lc_config.session_only_apn_allowlist_count++;
+                    }
+                }
+            }
+            if (lc_config.session_only_apn_allowlist_count > 16) {
+                ogs_error("[ocs] lifecycle: too many APNs in session_only_apn_allowlist (max 16)");
+                lc_config.session_only_apn_allowlist_count = 16;
+            }
+        } else if (!strcmp(key, "safe_cleanup_apn_allowlist")) {
+            /* Parse decision-level APN allowlist for SAFE */
+            ogs_yaml_iter_t apn_iter;
+            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
+            lc_config.safe_cleanup_apn_allowlist_count = 0;
+            lc_config.safe_cleanup_apn_allowlist_set = true;
+            lc_config.apn_policy_version = 2;
+            while (ogs_yaml_iter_next(&apn_iter)) {
+                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
+                if (apn_val && lc_config.safe_cleanup_apn_allowlist_count < 16) {
+                    char normalized[100];
+                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
+                        if (strlen(normalized) > 100) {
+                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
+                                    apn_val);
+                            continue;
+                        }
+                        ogs_cpystrn(lc_config.safe_cleanup_apn_allowlist[
+                                lc_config.safe_cleanup_apn_allowlist_count],
+                                normalized, 100);
+                        lc_config.safe_cleanup_apn_allowlist_count++;
+                    }
+                }
+            }
+            if (lc_config.safe_cleanup_apn_allowlist_count > 16) {
+                ogs_error("[ocs] lifecycle: too many APNs in safe_cleanup_apn_allowlist (max 16)");
+                lc_config.safe_cleanup_apn_allowlist_count = 16;
+            }
+        } else if (!strcmp(key, "orphan_reconcile_apn_allowlist")) {
+            /* Parse decision-level APN allowlist for ORPHAN_RECONCILE */
+            ogs_yaml_iter_t apn_iter;
+            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
+            lc_config.orphan_reconcile_apn_allowlist_count = 0;
+            lc_config.orphan_reconcile_apn_allowlist_set = true;
+            lc_config.apn_policy_version = 2;
+            while (ogs_yaml_iter_next(&apn_iter)) {
+                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
+                if (apn_val && lc_config.orphan_reconcile_apn_allowlist_count < 16) {
+                    char normalized[100];
+                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
+                        if (strlen(normalized) > 100) {
+                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
+                                    apn_val);
+                            continue;
+                        }
+                        ogs_cpystrn(lc_config.orphan_reconcile_apn_allowlist[
+                                lc_config.orphan_reconcile_apn_allowlist_count],
+                                normalized, 100);
+                        lc_config.orphan_reconcile_apn_allowlist_count++;
+                    }
+                }
+            }
+            if (lc_config.orphan_reconcile_apn_allowlist_count > 16) {
+                ogs_error("[ocs] lifecycle: too many APNs in orphan_reconcile_apn_allowlist (max 16)");
+                lc_config.orphan_reconcile_apn_allowlist_count = 16;
             }
         } else {
             ogs_warn("unknown session_lifecycle key `%s`", key);
@@ -1803,6 +2121,49 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
             cJSON_AddItemToObject(root, "cleanup_apn_allowlist", apn_arr);
         }
     }
+
+    /* Decision-level APN allowlists (v2) */
+    cJSON_AddNumberToObject(root, "apn_policy_version",
+            lc_config.apn_policy_version);
+    {
+        cJSON *so_arr = cJSON_CreateArray();
+        if (so_arr) {
+            int i;
+            for (i = 0; i < lc_config.session_only_apn_allowlist_count; i++) {
+                cJSON_AddItemToArray(so_arr,
+                    cJSON_CreateString(lc_config.session_only_apn_allowlist[i]));
+            }
+            cJSON_AddItemToObject(root, "session_only_apn_allowlist", so_arr);
+        }
+    }
+    cJSON_AddBoolToObject(root, "session_only_apn_allowlist_set",
+            lc_config.session_only_apn_allowlist_set);
+    {
+        cJSON *sf_arr = cJSON_CreateArray();
+        if (sf_arr) {
+            int i;
+            for (i = 0; i < lc_config.safe_cleanup_apn_allowlist_count; i++) {
+                cJSON_AddItemToArray(sf_arr,
+                    cJSON_CreateString(lc_config.safe_cleanup_apn_allowlist[i]));
+            }
+            cJSON_AddItemToObject(root, "safe_cleanup_apn_allowlist", sf_arr);
+        }
+    }
+    cJSON_AddBoolToObject(root, "safe_cleanup_apn_allowlist_set",
+            lc_config.safe_cleanup_apn_allowlist_set);
+    {
+        cJSON *or_arr = cJSON_CreateArray();
+        if (or_arr) {
+            int i;
+            for (i = 0; i < lc_config.orphan_reconcile_apn_allowlist_count; i++) {
+                cJSON_AddItemToArray(or_arr,
+                    cJSON_CreateString(lc_config.orphan_reconcile_apn_allowlist[i]));
+            }
+            cJSON_AddItemToObject(root, "orphan_reconcile_apn_allowlist", or_arr);
+        }
+    }
+    cJSON_AddBoolToObject(root, "orphan_reconcile_apn_allowlist_set",
+            lc_config.orphan_reconcile_apn_allowlist_set);
 
     json = cJSON_PrintUnformatted(root);
     if (!json) goto end;

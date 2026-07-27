@@ -453,16 +453,24 @@ check_rules 输出 JSON：
 ### 命令
 
 ```bash
-# Plan 模式（只读，预览清理计划）
-OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
+# Plan 模式（只读，预览清理计划，获取 plan_hash）
+OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_PLAN=1 OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 
-# Apply 模式（执行清理）
+# 复制输出的 plan_hash，然后 Apply
 OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="pgw.localdomain;123456;789" \
-  OCS_ALLOW_MANUAL_OVERRIDE=1 \
+  OCS_CONFIRM_PLAN_HASH="<plan 输出的 SHA-256>" \
+  OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 ```
+
+### Plan Binding
+
+Apply 必须携带 Plan 输出的 `plan_hash`（SHA-256）。工具会重新计算当前 Plan Hash 并比较：
+- Hash 不一致时数据库零写入，输出 `PLAN_HASH_MISMATCH` 和 `changed_dimensions`
+- 任何数据库状态变化（APN、decision、reservation、balance、policy）都会导致 Hash 变化
+- 必须重新 Plan 获取新 Hash 后才能 Apply
 
 ### 环境变量
 
@@ -472,7 +480,8 @@ OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_APPLY=1 \
 | `OCS_PLAN` | (无) | 设为 `1` 进入 plan 模式（只读） |
 | `OCS_APPLY` | (无) | 设为 `1` 进入 apply 模式（执行） |
 | `OCS_CONFIRM_SESSION_ID` | (无) | apply 模式时必须与 `OCS_SESSION_ID` 一致 |
-| `OCS_ALLOW_MANUAL_OVERRIDE` | (无) | 设为 `1` 允许执行（需配合 `allow_manual_cleanup: true`） |
+| `OCS_CONFIRM_PLAN_HASH` | (无) | apply 模式时必须提供 plan 输出的 SHA-256 Hash |
+| `OCS_TEST_MODE` | (无) | 设为 `1` 允许 `lifecycle-test-*` 前缀的 session |
 
 ### 状态机
 

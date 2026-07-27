@@ -1383,6 +1383,100 @@ int ocs_db_write_lifecycle_config_with_apn(bool enabled, bool dry_run,
 }
 
 /*
+ * Helper to build a BSON array from a 2D char array.
+ */
+static bson_t *build_apn_bson_array(const char apn_list[][100], int count)
+{
+    bson_t *arr = bson_new();
+    int i;
+    for (i = 0; i < count; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "%d", i);
+        bson_append_utf8(arr, key, -1, apn_list[i], -1);
+    }
+    return arr;
+}
+
+int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation,
+        const char legacy_apn_allowlist[][100], int legacy_count,
+        const char session_only_apn[][100], int session_only_count,
+        bool session_only_set,
+        const char safe_apn[][100], int safe_count, bool safe_set,
+        const char orphan_apn[][100], int orphan_count, bool orphan_set,
+        int apn_policy_version)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *legacy_arr = NULL;
+    bson_t *session_only_arr = NULL;
+    bson_t *safe_arr = NULL;
+    bson_t *orphan_arr = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    legacy_arr = build_apn_bson_array(legacy_apn_allowlist, legacy_count);
+    session_only_arr = build_apn_bson_array(session_only_apn, session_only_count);
+    safe_arr = build_apn_bson_array(safe_apn, safe_count);
+    orphan_arr = build_apn_bson_array(orphan_apn, orphan_count);
+
+    query = BCON_NEW("key", BCON_UTF8("session_lifecycle"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "enabled", BCON_BOOL(enabled),
+                "dry_run", BCON_BOOL(dry_run),
+                "periodic_scan", BCON_BOOL(periodic_scan),
+                "allow_manual_cleanup", BCON_BOOL(allow_manual_cleanup),
+                "allow_orphan_reconciliation", BCON_BOOL(allow_orphan_reconciliation),
+                "cleanup_apn_allowlist", BCON_ARRAY(legacy_arr),
+                "session_only_apn_allowlist", BCON_ARRAY(session_only_arr),
+                "session_only_apn_allowlist_set", BCON_BOOL(session_only_set),
+                "safe_cleanup_apn_allowlist", BCON_ARRAY(safe_arr),
+                "safe_cleanup_apn_allowlist_set", BCON_BOOL(safe_set),
+                "orphan_reconcile_apn_allowlist", BCON_ARRAY(orphan_arr),
+                "orphan_reconcile_apn_allowlist_set", BCON_BOOL(orphan_set),
+                "apn_policy_version", BCON_INT32(apn_policy_version),
+                "updated_at", BCON_UTF8(timestamp),
+            "}",
+            "$setOnInsert",
+            "{",
+                "key", BCON_UTF8("session_lifecycle"),
+                "created_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.config,
+            MONGOC_UPDATE_UPSERT, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB write lifecycle config v2 failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    bson_destroy(legacy_arr);
+    bson_destroy(session_only_arr);
+    bson_destroy(safe_arr);
+    bson_destroy(orphan_arr);
+
+    ogs_info("[ocs] lifecycle config v2 written to MongoDB: "
+             "enabled=%d dry_run=%d policy_version=%d "
+             "session_only_set=%d safe_set=%d orphan_set=%d",
+            enabled, dry_run, apn_policy_version,
+            session_only_set, safe_set, orphan_set);
+
+    return OGS_OK;
+}
+
+/*
  * Ro-specific DB functions (Phase 27.1).
  */
 
@@ -4297,6 +4391,71 @@ int ocs_db_write_lifecycle_event(const char *imsi,
             (mongoc_collection_t *)db_state.collection.event,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
         ogs_error("[ocs] write_lifecycle_event failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(doc);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(doc);
+    return OGS_OK;
+}
+
+int ocs_db_write_lifecycle_event_v2(const char *imsi,
+        const char *session_id, const char *cleanup_token,
+        const char *event_type, const char *trigger,
+        const char *decision, const char *close_reason,
+        int64_t released_bytes, const char *result,
+        const char *error_msg,
+        const char *session_apn,
+        bool cleanup_apn_allowed,
+        const char *cleanup_apn_policy_name,
+        int cleanup_apn_policy_version,
+        bool session_updated,
+        bool reservation_updated,
+        bool balance_update_performed,
+        bool usage_created,
+        int64_t balance_adjustment)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *doc = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !session_id || !event_type) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    doc = BCON_NEW(
+            "event_type", BCON_UTF8(event_type),
+            "action", BCON_UTF8("cleanup"),
+            "trigger", BCON_UTF8(trigger ? trigger : "periodic"),
+            "imsi", BCON_UTF8(imsi),
+            "session_id", BCON_UTF8(session_id),
+            "cleanup_token", BCON_UTF8(cleanup_token ? cleanup_token : ""),
+            "decision", BCON_UTF8(decision ? decision : ""),
+            "close_reason", BCON_UTF8(close_reason ? close_reason : ""),
+            "released_bytes", BCON_INT64(released_bytes),
+            "result", BCON_UTF8(result ? result : "success"),
+            "error", BCON_UTF8(error_msg ? error_msg : ""),
+            "session_apn", BCON_UTF8(session_apn ? session_apn : ""),
+            "cleanup_apn_allowed", BCON_BOOL(cleanup_apn_allowed),
+            "cleanup_apn_policy_name",
+                BCON_UTF8(cleanup_apn_policy_name ? cleanup_apn_policy_name : ""),
+            "cleanup_apn_policy_version", BCON_INT32(cleanup_apn_policy_version),
+            "session_updated", BCON_BOOL(session_updated),
+            "reservation_updated", BCON_BOOL(reservation_updated),
+            "balance_update_performed", BCON_BOOL(balance_update_performed),
+            "usage_created", BCON_BOOL(usage_created),
+            "balance_adjustment", BCON_INT64(balance_adjustment),
+            "created_at", BCON_UTF8(timestamp));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_insert(
+            (mongoc_collection_t *)db_state.collection.event,
+            MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        ogs_error("[ocs] write_lifecycle_event_v2 failed: %s", error.message);
         ogs_thread_mutex_unlock(&ctx->db_lock);
         bson_destroy(doc);
         return OGS_ERROR;

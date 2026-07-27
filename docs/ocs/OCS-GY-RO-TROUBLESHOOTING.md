@@ -1070,27 +1070,34 @@ db.ocs_balances.findOne({imsi:"<IMSI>"},
 
 ---
 
-## 36. APN_NOT_ALLOWED_FOR_CLEANUP
+## 36. APN_NOT_ALLOWED_FOR_CLEANUP / APN_NOT_ALLOWED_FOR_SESSION_ONLY / APN_NOT_ALLOWED_FOR_SAFE_CLEANUP / APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE
 
-**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 `APN_NOT_ALLOWED_FOR_CLEANUP`。
+**现象**：lifecycle scanner 将 session 标记为 BLOCKED，原因为 APN 相关的 blocked reason。
+
+**Blocked Reason 说明**（v2 Decision-Level APN Policy）：
+- `APN_NOT_ALLOWED_FOR_SESSION_ONLY`：SESSION_ONLY 决策的 APN 不在允许列表中
+- `APN_NOT_ALLOWED_FOR_SAFE_CLEANUP`：SAFE 决策的 APN 不在允许列表中
+- `APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE`：ORPHAN_RESERVATION_RECONCILE 决策的 APN 不在允许列表中
+- `APN_NOT_ALLOWED_FOR_CLEANUP`：旧版统一 APN 门禁（v1 legacy 回退）
 
 **常见原因**：
-- Session 的 APN 不在 `cleanup_apn_allowlist` 中
-- 默认只允许 `internet`，`ims` 等其他 APN 会被拒绝
+- Session 的 APN 不在对应的决策级 allowlist 中
+- 未配置决策专用列表时，回退到 `cleanup_apn_allowlist`（默认只允许 `internet`）
+- 显式空列表（如 `session_only_apn_allowlist: []`）表示拒绝所有 APN
 - APN 规范化后不匹配（如 `Internet` 被规范化为 `internet`）
 
 **检查命令**：
 
 ```bash
-# 查看当前 allowlist
-curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.cleanup_apn_allowlist'
+# 查看当前 APN 策略
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '{cleanup_apn_allowlist, session_only_apn_allowlist, session_only_apn_allowlist_set, safe_cleanup_apn_allowlist, safe_cleanup_apn_allowlist_set, orphan_reconcile_apn_allowlist, orphan_reconcile_apn_allowlist_set, apn_policy_version}'
 
 # 查看 session APN
 mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
 ```
 
 **修复方向**：
-- 如果需要清理该 APN 的 session，将其添加到 `cleanup_apn_allowlist`
+- 如果需要清理该 APN 的 session，将其添加到对应的决策级 allowlist 或 `cleanup_apn_allowlist`
 - 如果不需要清理，保持 BLOCKED 状态即可
 - 不要使用通配符或子串匹配
 
@@ -1168,11 +1175,13 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 **常见原因**：
 - 并发操作：另一个 apply 或 CCR-T 正在处理同一 session
 - Plan 和 Apply 之间 session 状态已变化
+- `PLAN_HASH_MISMATCH`：数据库状态自 Plan 后发生变化
 
 **修复方向**：
 - 重新执行 plan 确认当前状态
 - 等待并发操作完成后重试
 - 检查是否有 CCR-T 正在处理
+- 如果是 `PLAN_HASH_MISMATCH`，检查 `changed_dimensions` 输出
 
 ---
 
@@ -1183,11 +1192,38 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 **常见原因**：
 - 清理恢复过程中发现 balance 不一致
 - 恢复操作无法安全继续
+- `SESSION_APN_CHANGED`：Claim 后 session APN 发生变化
 
 **修复方向**：
 - 检查 balance invariant
 - 使用 `ocs-adjust-balance.js` 修正余额
 - 重新执行 apply 尝试恢复
+- 如果是 `SESSION_APN_CHANGED`，APN 在 Claim 后不可变，必须人工干预
+
+---
+
+## 39. MISSING_PLAN_HASH
+
+**现象**：`ocs-session-cleanup.js` apply 返回 `CONFIRMATION_REQUIRED` / `MISSING_PLAN_HASH`。
+
+**原因**：Apply 模式未提供 `OCS_CONFIRM_PLAN_HASH`。
+
+**修复方向**：
+- 先执行 `OCS_PLAN=1` 获取 `plan_hash`
+- 将 `plan_hash` 传入 `OCS_CONFIRM_PLAN_HASH`
+
+---
+
+## 40. PLAN_HASH_MISMATCH
+
+**现象**：`ocs-session-cleanup.js` apply 返回 `PLAN_HASH_MISMATCH`。
+
+**原因**：数据库状态自 Plan 后发生变化（APN、decision、reservation、balance、policy 等）。
+
+**修复方向**：
+- 检查 `changed_dimensions` 输出确定变化原因
+- 重新执行 `OCS_PLAN=1` 获取新 Hash
+- 使用新 Hash 重新 Apply
 
 ---
 

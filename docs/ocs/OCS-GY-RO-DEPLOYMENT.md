@@ -377,11 +377,43 @@ ocs:
 | `fui_grace_timeout` | 300 | FUI (Final-Unit-Indication) 后的宽限期（秒） |
 | `scan_interval` | 600 | 周期扫描间隔（秒），仅 periodic_scan=true 时生效 |
 | `allow_manual_cleanup` | false | 是否允许 CLI 手动清理单个 session（需配合 `ocs-session-cleanup.js`） |
-| `cleanup_apn_allowlist` | ["internet"] | 允许 cleanup 的 APN 列表（精确匹配，不支持通配符） |
+| `cleanup_apn_allowlist` | ["internet"] | 旧版统一 APN 白名单（所有决策共用，v1 回退） |
+| `session_only_apn_allowlist` | — | SESSION_ONLY 决策专用 APN 白名单（可选） |
+| `safe_cleanup_apn_allowlist` | — | SAFE 决策专用 APN 白名单（可选） |
+| `orphan_reconcile_apn_allowlist` | — | ORPHAN_RESERVATION_RECONCILE 决策专用 APN 白名单（可选） |
 
-### APN 执行门禁（cleanup_apn_allowlist）
+### APN 执行门禁（Decision-Level APN Policy）
 
-`cleanup_apn_allowlist` 控制哪些 APN 的 session 可以被 lifecycle cleanup（包括 SAFE、SESSION_ONLY、ORPHAN_RESERVATION_RECONCILE）。
+APN 门禁控制哪些 APN 的 session 可以被 lifecycle cleanup。支持两种策略版本：
+
+**v1（Legacy Unified）**：只配置 `cleanup_apn_allowlist`，所有决策共用同一列表。
+
+**v2（Decision-Level）**：为每种决策配置独立的 APN 白名单，未配置的决策回退到 `cleanup_apn_allowlist`。
+
+**回退规则**：
+1. 决策专用列表已配置（`_set=true`）→ 使用专用列表
+2. 决策专用列表未配置（`_set=false`）→ 回退到 `cleanup_apn_allowlist`
+3. `cleanup_apn_allowlist` 未配置 → 默认只允许 `internet`
+
+**显式空列表**：`session_only_apn_allowlist: []` 表示拒绝所有 APN（不回退）。
+
+**配置示例**：
+
+```yaml
+session_lifecycle:
+  # v1: 所有决策共用
+  cleanup_apn_allowlist:
+    - internet
+
+  # v2: 每种决策独立配置（可选）
+  session_only_apn_allowlist:
+    - internet
+  safe_cleanup_apn_allowlist:
+    - internet
+    - ims
+  orphan_reconcile_apn_allowlist:
+    - ims
+```
 
 **默认行为**：
 - 配置缺失时，默认只允许 `internet`。
@@ -391,21 +423,13 @@ ocs:
 - `ims` 默认不允许。
 - APN 字段缺失或空字符串必须拒绝。
 
-**配置示例**：
-
-```yaml
-session_lifecycle:
-  cleanup_apn_allowlist:
-    - internet
-    - enterprise
-```
-
 **安全约束**：
 - 最多允许 16 个 APN。
 - 单个 APN 最长 100 字节。
 - 超过限制会导致 OCS 启动失败。
 - APN 门禁同时覆盖 C scanner、JS Plan、JS Apply、恢复路径。
-- Claim 后会重新验证 APN 未变化。
+- Claim 后保存 frozen policy evidence（cleanup_apn_policy_name, cleanup_apn_policy_version）。
+- 恢复路径使用 frozen policy，不随配置变化。
 - Manual 和 auto cleanup 使用同一门禁。
 
 ### 手动单 Session 清理（allow_manual_cleanup）

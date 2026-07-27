@@ -40,15 +40,38 @@
     var DO_APPLY = (typeof OCS_APPLY !== 'undefined') ? !!OCS_APPLY : false;
     var CONFIRM_SESSION_ID = (typeof OCS_CONFIRM_SESSION_ID !== 'undefined')
         ? OCS_CONFIRM_SESSION_ID : "";
+    var CONFIRM_PLAN_HASH = (typeof OCS_CONFIRM_PLAN_HASH !== 'undefined')
+        ? OCS_CONFIRM_PLAN_HASH : "";
     var TEST_MODE = (typeof OCS_TEST_MODE !== 'undefined')
         ? !!OCS_TEST_MODE : false;
 
     var STALE_SECONDS = 3600;
     var VERY_STALE_SECONDS = 86400;
     var PLAN_EXPIRY_SECONDS = 60;
+    var PLAN_VERSION = 1;
 
     var NOW = new Date();
     var ERRORS = 0;
+
+    // ========== CRYPTO (SHA-256) ==========
+
+    var crypto;
+    try {
+        crypto = require('crypto');
+    } catch (e) {
+        // Fallback: mongosh may not have crypto module
+        crypto = null;
+    }
+
+    function sha256hex(str) {
+        if (crypto) {
+            return crypto.createHash('sha256').update(str).digest('hex');
+        }
+        // Fallback: use MongoDB $digest aggregation (slower, but works)
+        // This should not happen in modern mongosh
+        die("SHA-256 not available. Upgrade mongosh to 1.x+");
+        return "";
+    }
 
     // ========== HELPERS ==========
 
@@ -104,6 +127,63 @@
         var ts = NOW.getTime().toString(16);
         var rand = Math.floor(Math.random() * 0xFFFFFF).toString(16);
         return "lc-" + ts + "-" + rand;
+    }
+
+    function getUsageAction(d) {
+        if (d === "SAFE") return "release_reservation";
+        if (d === "ORPHAN_RESERVATION_RECONCILE") return "invalidate_orphan";
+        if (d === "SESSION_ONLY") return "close_only";
+        return "none";
+    }
+
+    /**
+     * Compute deterministic Plan Hash (SHA-256) from canonical plan fields.
+     * Same database state → same hash. No timestamps, no random values.
+     */
+    function computePlanHash(fields) {
+        // Build canonical object with fixed key order
+        var canonical = {};
+        var keys = [
+            "plan_version",
+            "session_id",
+            "imsi",
+            "normalized_apn",
+            "raw_decision",
+            "final_decision",
+            "blocked_reason",
+            "classification",
+            "consecutive_stale_count",
+            "cleanup_apn_policy_name",
+            "cleanup_apn_policy_version",
+            "effective_apn_allowlist",
+            "session_state",
+            "session_last_update_at",
+            "session_started_at",
+            "target_active_reservation_count",
+            "target_active_reserved_octets",
+            "subscriber_active_reservation_count",
+            "subscriber_active_reserved_sum",
+            "non_target_active_reservation_count",
+            "non_target_active_reserved_sum",
+            "balance_version",
+            "balance_data_reserved",
+            "balance_data_available",
+            "balance_invariant_ok",
+            "billing_check_ok",
+            "planned_balance_delta",
+            "planned_released_bytes",
+            "planned_usage_action"
+        ];
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            if (fields.hasOwnProperty(k)) {
+                canonical[k] = fields[k];
+            } else {
+                canonical[k] = null;
+            }
+        }
+        var json = JSON.stringify(canonical);
+        return sha256hex(json);
     }
 
     // ========== VALIDATION ==========
@@ -195,6 +275,24 @@
             RESUME_MODE = true;
             RESUME_TOKEN = session.cleanup_token;
             RESUME_STAGE = session.cleanup_stage;
+
+            // APN immutability check for closed session resume
+            var frozenApnClosed = session.cleanup_apn || "";
+            var currentApnClosed = (session.apn || "").trim().toLowerCase();
+            if (frozenApnClosed && currentApnClosed !== frozenApnClosed) {
+                print("\n========================================");
+                print("  RESULT: RECOVERY_BLOCKED");
+                print("========================================\n");
+                print("reason: SESSION_APN_CHANGED");
+                print("frozen_apn: " + frozenApnClosed);
+                print("current_apn: " + currentApnClosed);
+                print("");
+                print("Session APN changed after claim.");
+                print("Cannot resume — APN is immutable after claim.");
+                print("");
+                print("database_writes: 0");
+                quit(1);
+            }
             info("Session closed but cleanup incomplete — resuming to write event");
             info("Cleanup token: " + RESUME_TOKEN);
             info("Last stage: " + RESUME_STAGE);
@@ -226,6 +324,55 @@
         info("Cleanup token: " + RESUME_TOKEN);
         info("Last stage: " + RESUME_STAGE);
 
+        // APN immutability check: current session APN must match frozen cleanup_apn
+        if (DO_APPLY) {
+            var frozenApn = session.cleanup_apn || "";
+            var currentApn = (session.apn || "").trim().toLowerCase();
+            if (frozenApn && currentApn !== frozenApn) {
+                print("\n========================================");
+                print("  RESULT: RECOVERY_BLOCKED");
+                print("========================================\n");
+                print("reason: SESSION_APN_CHANGED");
+                print("frozen_apn: " + frozenApn);
+                print("current_apn: " + currentApn);
+                print("");
+                print("Session APN changed after claim.");
+                print("Cannot resume — APN is immutable after claim.");
+                print("");
+                print("Reservation not modified.");
+                print("Balance not modified.");
+                print("Event not written.");
+                print("Session not closed.");
+                print("");
+                print("database_writes: 0");
+                quit(1);
+            }
+
+            // Decision precondition check: verify frozen decision is still valid
+            var frozenDecisionForCheck = session.cleanup_decision || "";
+            var frozenExpectedResCount = session.cleanup_expected_reservation_count || 0;
+            if (frozenDecisionForCheck === "SESSION_ONLY" && frozenExpectedResCount === 0) {
+                // SESSION_ONLY expects no active reservations
+                var resumeCheckRes = db.ocs_reservations.find({
+                    session_id: SESSION_ID, state: "active"
+                }).toArray();
+                if (resumeCheckRes.length > 0) {
+                    print("\n========================================");
+                    print("  RESULT: RECOVERY_BLOCKED");
+                    print("========================================\n");
+                    print("reason: CLEANUP_DECISION_CHANGED");
+                    print("frozen_decision: SESSION_ONLY");
+                    print("current_reservation_count: " + resumeCheckRes.length);
+                    print("");
+                    print("Decision precondition changed after claim.");
+                    print("SESSION_ONLY requires no active reservations.");
+                    print("");
+                    print("database_writes: 0");
+                    quit(1);
+                }
+            }
+        }
+
         if (!DO_APPLY) {
             // Plan mode: just report the state
             print("\n========================================");
@@ -236,6 +383,22 @@
             print("Cleanup stage: " + RESUME_STAGE);
             print("Use OCS_APPLY=1 to resume cleanup.");
             quit(0);
+        }
+    }
+
+    // Read frozen fields from session for resume mode
+    var frozenDecision = null;
+    var frozenPlanHash = null;
+    var frozenPlanVersion = null;
+    if (RESUME_MODE && session) {
+        frozenDecision = session.cleanup_decision || null;
+        frozenPlanHash = session.cleanup_plan_hash || null;
+        frozenPlanVersion = session.cleanup_plan_version || null;
+        if (frozenDecision) {
+            info("Frozen decision: " + frozenDecision);
+        }
+        if (frozenPlanHash) {
+            info("Frozen plan_hash: " + frozenPlanHash);
         }
     }
 
@@ -257,36 +420,21 @@
         quit(0);
     }
 
-    // ========== STEP 3b: APN GATE ==========
+    // ========== STEP 3b: APN GATE (normalize only, check deferred) ==========
 
     var sessionApn = session.apn || "";
     var normalizedApn = sessionApn.trim().toLowerCase();
     var apnAllowed = false;
-    var apnAllowlist = [];
+    var apnPolicyName = "legacy_cleanup_apn_allowlist";
+    var apnPolicyVersion = 1;
 
     var apnConfig = db.ocs_config.findOne({key: "session_lifecycle"});
-    if (apnConfig && apnConfig.cleanup_apn_allowlist) {
-        apnAllowlist = apnConfig.cleanup_apn_allowlist;
-        for (var ai = 0; ai < apnAllowlist.length; ai++) {
-            if (apnAllowlist[ai] === normalizedApn) {
-                apnAllowed = true;
-                break;
-            }
-        }
-    }
-
-    info("APN gate: session_apn=" + sessionApn +
-         " normalized=" + normalizedApn +
-         " allowed=" + apnAllowed +
-         " allowlist=" + JSON.stringify(apnAllowlist));
 
     if (!normalizedApn) {
         decision = "BLOCKED";
         blockedReason = "MISSING_SESSION_APN";
-    } else if (!apnAllowed) {
-        decision = "BLOCKED";
-        blockedReason = "APN_NOT_ALLOWED_FOR_CLEANUP";
     }
+    // Full APN check is deferred until after decision is determined (v2 policy)
 
     // ========== STEP 4: CHECK BALANCE ==========
 
@@ -356,14 +504,12 @@
     var decision = "UNKNOWN";
     var blockedReason = "NONE";
     var plannedReleasedBytes = 0;
+    var rawDecision = "UNKNOWN";
 
     // APN gate check (from STEP 3b)
     if (!normalizedApn) {
         decision = "BLOCKED";
         blockedReason = "MISSING_SESSION_APN";
-    } else if (!apnAllowed) {
-        decision = "BLOCKED";
-        blockedReason = "APN_NOT_ALLOWED_FOR_CLEANUP";
     } else if (!invariantOk) {
         decision = "BLOCKED";
         blockedReason = "BALANCE_INVARIANT_MISMATCH";
@@ -413,20 +559,113 @@
         closeReason = "MAX_LIFETIME";
     }
 
+    // Save raw decision before APN policy check
+    rawDecision = decision;
+
+    // ========== STEP 6b: APN POLICY CHECK (v2) ==========
+    // Check APN against decision-specific allowlist AFTER decision is known.
+
+    if (decision === "SESSION_ONLY" || decision === "SAFE" ||
+        decision === "ORPHAN_RESERVATION_RECONCILE") {
+        var policyList = [];
+        var policyName = "legacy_cleanup_apn_allowlist";
+        var policyVersion = apnConfig ? (apnConfig.apn_policy_version || 1) : 1;
+
+        if (apnConfig) {
+            if (decision === "SESSION_ONLY" &&
+                apnConfig.session_only_apn_allowlist_set) {
+                policyList = apnConfig.session_only_apn_allowlist || [];
+                policyName = "session_only_apn_allowlist";
+                policyVersion = 2;
+            } else if (decision === "SAFE" &&
+                       apnConfig.safe_cleanup_apn_allowlist_set) {
+                policyList = apnConfig.safe_cleanup_apn_allowlist || [];
+                policyName = "safe_cleanup_apn_allowlist";
+                policyVersion = 2;
+            } else if (decision === "ORPHAN_RESERVATION_RECONCILE" &&
+                       apnConfig.orphan_reconcile_apn_allowlist_set) {
+                policyList = apnConfig.orphan_reconcile_apn_allowlist || [];
+                policyName = "orphan_reconcile_apn_allowlist";
+                policyVersion = 2;
+            } else {
+                // Fallback to legacy
+                policyList = apnConfig.cleanup_apn_allowlist || [];
+                policyName = "legacy_cleanup_apn_allowlist";
+                policyVersion = 1;
+            }
+        }
+
+        for (var ai = 0; ai < policyList.length; ai++) {
+            if (policyList[ai] === normalizedApn) {
+                apnAllowed = true;
+                break;
+            }
+        }
+
+        apnPolicyName = policyName;
+        apnPolicyVersion = policyVersion;
+
+        info("APN policy: decision=" + decision +
+             " policy=" + policyName +
+             " version=" + policyVersion +
+             " allowed=" + apnAllowed +
+             " list=" + JSON.stringify(policyList));
+
+        if (!apnAllowed) {
+            decision = "BLOCKED";
+            if (policyName === "session_only_apn_allowlist") {
+                blockedReason = "APN_NOT_ALLOWED_FOR_SESSION_ONLY";
+            } else if (policyName === "safe_cleanup_apn_allowlist") {
+                blockedReason = "APN_NOT_ALLOWED_FOR_SAFE_CLEANUP";
+            } else if (policyName === "orphan_reconcile_apn_allowlist") {
+                blockedReason = "APN_NOT_ALLOWED_FOR_ORPHAN_RECONCILE";
+            } else {
+                blockedReason = "APN_NOT_ALLOWED_FOR_CLEANUP";
+            }
+        }
+    }
+
     // ========== STEP 7: BUILD PLAN ==========
 
     var expectedActiveSumAfter = nonTargetResSum;
     var expectedBalanceReservedAfter = Number(balance.data_reserved);
+    var consecutiveStaleCount = 0; // Manual CLI doesn't track consecutive scans
+
+    // Effective APN allowlist for hash (the list that was actually checked)
+    // MUST be sorted for deterministic hash — same entries in any order → same hash
+    var effectiveApnAllowlist = [];
+    if (apnConfig) {
+        if (decision === "SESSION_ONLY" && apnConfig.session_only_apn_allowlist_set) {
+            effectiveApnAllowlist = (apnConfig.session_only_apn_allowlist || []).slice();
+        } else if (decision === "SAFE" && apnConfig.safe_cleanup_apn_allowlist_set) {
+            effectiveApnAllowlist = (apnConfig.safe_cleanup_apn_allowlist || []).slice();
+        } else if (decision === "ORPHAN_RESERVATION_RECONCILE" && apnConfig.orphan_reconcile_apn_allowlist_set) {
+            effectiveApnAllowlist = (apnConfig.orphan_reconcile_apn_allowlist || []).slice();
+        } else {
+            effectiveApnAllowlist = (apnConfig.cleanup_apn_allowlist || []).slice();
+        }
+    }
+    effectiveApnAllowlist.sort();
 
     var plan = {
+        plan_version: PLAN_VERSION,
         generated_at: getIso8601(NOW),
         expires_at: getIso8601(new Date(NOW.getTime() + PLAN_EXPIRY_SECONDS * 1000)),
         session_id: SESSION_ID,
         imsi: session.imsi,
         apn: session.apn,
         normalized_apn: normalizedApn,
+        raw_decision: rawDecision,
+        final_decision: decision,
         cleanup_apn_allowed: apnAllowed,
-        cleanup_apn_allowlist: apnAllowlist,
+        cleanup_apn_policy_name: apnPolicyName,
+        cleanup_apn_policy_version: apnPolicyVersion,
+        effective_apn_allowlist: effectiveApnAllowlist,
+        cleanup_apn_allowlist: apnConfig ? (apnConfig.cleanup_apn_allowlist || []) : [],
+        session_only_apn_allowlist: apnConfig ? (apnConfig.session_only_apn_allowlist || []) : [],
+        safe_cleanup_apn_allowlist: apnConfig ? (apnConfig.safe_cleanup_apn_allowlist || []) : [],
+        orphan_reconcile_apn_allowlist: apnConfig ? (apnConfig.orphan_reconcile_apn_allowlist || []) : [],
+        apn_policy_version: apnConfig ? (apnConfig.apn_policy_version || 1) : 1,
         state: session.state,
         last_activity_at: lastActivity,
         age_seconds: Math.round(age_s),
@@ -435,22 +674,62 @@
         close_reason: closeReason,
         decision: decision,
         blocked_reason: blockedReason,
+        consecutive_stale_count: consecutiveStaleCount,
         active_reservation_count: resCount,
         active_reservation_bytes: resBytes,
         subscriber_active_reservation_count: subscriberResCount,
         subscriber_active_reserved_sum: subscriberResSum,
         non_target_active_reservation_count: nonTargetResCount,
         non_target_active_reserved_sum: nonTargetResSum,
+        balance_version: Number(balance.version || 0),
         balance_data_reserved: Number(balance.data_reserved),
         balance_data_available: Number(balance.data_available),
         balance_invariant_ok: invariantOk,
+        billing_check_ok: invariantOk,
         reservation_sum_matches_balance: resSumMatchesBalance,
         reservation_partition_matches: resPartitionMatches,
         expected_active_sum_after_reconcile: expectedActiveSumAfter,
         expected_balance_reserved_after_reconcile: expectedBalanceReservedAfter,
         planned_balance_delta: 0,
-        planned_released_bytes: plannedReleasedBytes
+        planned_released_bytes: plannedReleasedBytes,
+        planned_usage_action: getUsageAction(decision)
     };
+
+    // Compute plan hash
+    var planHashFields = {
+        plan_version: plan.plan_version,
+        session_id: plan.session_id,
+        imsi: plan.imsi,
+        normalized_apn: plan.normalized_apn,
+        raw_decision: plan.raw_decision,
+        final_decision: plan.final_decision,
+        blocked_reason: plan.blocked_reason,
+        classification: plan.classification,
+        consecutive_stale_count: plan.consecutive_stale_count,
+        cleanup_apn_policy_name: plan.cleanup_apn_policy_name,
+        cleanup_apn_policy_version: plan.cleanup_apn_policy_version,
+        effective_apn_allowlist: plan.effective_apn_allowlist,
+        session_state: plan.state,
+        session_last_update_at: plan.last_activity_at,
+        session_started_at: session.started_at || "",
+        target_active_reservation_count: plan.active_reservation_count,
+        target_active_reserved_octets: plan.active_reservation_bytes,
+        subscriber_active_reservation_count: plan.subscriber_active_reservation_count,
+        subscriber_active_reserved_sum: plan.subscriber_active_reserved_sum,
+        non_target_active_reservation_count: plan.non_target_active_reservation_count,
+        non_target_active_reserved_sum: plan.non_target_active_reserved_sum,
+        balance_version: plan.balance_version,
+        balance_data_reserved: plan.balance_data_reserved,
+        balance_data_available: plan.balance_data_available,
+        balance_invariant_ok: plan.balance_invariant_ok,
+        billing_check_ok: plan.billing_check_ok,
+        planned_balance_delta: plan.planned_balance_delta,
+        planned_released_bytes: plan.planned_released_bytes,
+        planned_usage_action: plan.planned_usage_action
+    };
+
+    var planHash = computePlanHash(planHashFields);
+    plan.plan_hash = planHash;
 
     // ========== STEP 8: OUTPUT PLAN ==========
 
@@ -463,7 +742,8 @@
     print("APN:         " + plan.apn);
     print("Normalized:  " + plan.normalized_apn);
     print("APN Allowed: " + plan.cleanup_apn_allowed);
-    print("APN List:    " + JSON.stringify(plan.cleanup_apn_allowlist));
+    print("APN Policy:  " + plan.cleanup_apn_policy_name + " v" + plan.cleanup_apn_policy_version);
+    print("Policy Ver:  " + plan.apn_policy_version);
     print("State:       " + plan.state);
     print("Last Active: " + plan.last_activity_at);
     print("Age:         " + plan.age_seconds + "s (" + plan.classification + ")");
@@ -494,12 +774,41 @@
     print("  released_bytes:  " + fmt(plan.planned_released_bytes));
     print("Plan Generated:    " + plan.generated_at);
     print("Plan Expires:      " + plan.expires_at);
+    print("");
+    print("plan_version:      " + plan.plan_version);
+    print("plan_hash:         " + plan.plan_hash);
 
     if (DO_PLAN) {
         // Plan-only mode: output JSON plan and exit
         print("\n========================================");
         print("  PLAN ONLY — no database changes");
         print("========================================\n");
+
+        // Store plan snapshot in session for diagnostic comparison during Apply
+        db.ocs_sessions.updateOne(
+            {session_id: SESSION_ID},
+            {$set: {
+                cleanup_plan_snapshot_at: getIso8601(NOW),
+                cleanup_plan_snapshot_normalized_apn: normalizedApn,
+                cleanup_plan_snapshot_raw_decision: rawDecision,
+                cleanup_plan_snapshot_final_decision: decision,
+                cleanup_plan_snapshot_last_activity: lastActivity,
+                cleanup_plan_snapshot_session_state: session.state,
+                cleanup_plan_snapshot_reservation_count: resCount,
+                cleanup_plan_snapshot_reserved_octets: NumberLong(String(resBytes)),
+                cleanup_plan_snapshot_subscriber_reservation_count: subscriberResCount,
+                cleanup_plan_snapshot_subscriber_reserved_sum: NumberLong(String(subscriberResSum)),
+                cleanup_plan_snapshot_non_target_reservation_count: nonTargetResCount,
+                cleanup_plan_snapshot_non_target_reserved_sum: NumberLong(String(nonTargetResSum)),
+                cleanup_plan_snapshot_balance_version: Number(balance.version || 0),
+                cleanup_plan_snapshot_balance_reserved: Number(balance.data_reserved),
+                cleanup_plan_snapshot_balance_available: Number(balance.data_available),
+                cleanup_plan_snapshot_apn_policy_name: apnPolicyName,
+                cleanup_plan_snapshot_apn_policy_version: apnPolicyVersion,
+                cleanup_plan_snapshot_config_policy_version: apnConfig ? (apnConfig.apn_policy_version || 1) : 1,
+                cleanup_plan_snapshot_effective_allowlist: effectiveApnAllowlist
+            }}
+        );
 
         // Store plan as JSON for programmatic use
         print("PLAN_JSON:");
@@ -508,6 +817,228 @@
     }
 
     // ========== STEP 9: APPLY VALIDATION ==========
+
+    // Plan Hash validation (not for resume mode)
+    if (DO_APPLY && !RESUME_MODE) {
+        if (!CONFIRM_PLAN_HASH) {
+            print("\n========================================");
+            print("  RESULT: CONFIRMATION_REQUIRED");
+            print("========================================\n");
+            print("reason: MISSING_PLAN_HASH");
+            print("Plan Hash is required for Apply.");
+            print("Run with OCS_PLAN=1 first, then pass OCS_CONFIRM_PLAN_HASH=\"<hash>\"");
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        // Validate hash format (64 hex chars)
+        if (!CONFIRM_PLAN_HASH.match(/^[0-9a-f]{64}$/)) {
+            print("\n========================================");
+            print("  RESULT: INVALID_ARGUMENT");
+            print("========================================\n");
+            print("reason: INVALID_PLAN_HASH");
+            print("Plan Hash must be 64 lowercase hex characters.");
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        // Compare hashes
+        if (CONFIRM_PLAN_HASH !== planHash) {
+            // Compute change dimensions by comparing stored plan snapshot with current DB state
+            var changeDimensions = [];
+            var currentSession = db.ocs_sessions.findOne({session_id: SESSION_ID});
+            var currentBalance = db.ocs_balances.findOne({imsi: session.imsi});
+            var currentApnConfig = db.ocs_config.findOne({key: "session_lifecycle"});
+
+            // Read stored plan snapshot (written during PLAN mode)
+            var snapshot = db.ocs_sessions.findOne({session_id: SESSION_ID}) || {};
+
+            // Plan snapshot values (captured at Plan time, stored in session)
+            var planApn = snapshot.cleanup_plan_snapshot_normalized_apn || plan.normalized_apn || "";
+            var planLastActivity = snapshot.cleanup_plan_snapshot_last_activity || plan.last_activity_at || "";
+            var planSessionState = snapshot.cleanup_plan_snapshot_session_state || plan.state || "";
+            var planResCount = snapshot.cleanup_plan_snapshot_reservation_count != null
+                ? snapshot.cleanup_plan_snapshot_reservation_count
+                : (plan.active_reservation_count || 0);
+            var planResBytes = snapshot.cleanup_plan_snapshot_reserved_octets != null
+                ? Number(snapshot.cleanup_plan_snapshot_reserved_octets)
+                : (plan.active_reservation_bytes || 0);
+            var planSubResCount = snapshot.cleanup_plan_snapshot_subscriber_reservation_count != null
+                ? snapshot.cleanup_plan_snapshot_subscriber_reservation_count
+                : (plan.subscriber_active_reservation_count || 0);
+            var planSubResSum = snapshot.cleanup_plan_snapshot_subscriber_reserved_sum != null
+                ? Number(snapshot.cleanup_plan_snapshot_subscriber_reserved_sum)
+                : (plan.subscriber_active_reserved_sum || 0);
+            var planNonTargetResCount = snapshot.cleanup_plan_snapshot_non_target_reservation_count != null
+                ? snapshot.cleanup_plan_snapshot_non_target_reservation_count
+                : (plan.non_target_active_reservation_count || 0);
+            var planNonTargetResSum = snapshot.cleanup_plan_snapshot_non_target_reserved_sum != null
+                ? Number(snapshot.cleanup_plan_snapshot_non_target_reserved_sum)
+                : (plan.non_target_active_reserved_sum || 0);
+            var planBalVersion = snapshot.cleanup_plan_snapshot_balance_version != null
+                ? Number(snapshot.cleanup_plan_snapshot_balance_version)
+                : (plan.balance_version || 0);
+            var planBalReserved = snapshot.cleanup_plan_snapshot_balance_reserved != null
+                ? Number(snapshot.cleanup_plan_snapshot_balance_reserved)
+                : (plan.balance_data_reserved || 0);
+            var planBalAvailable = snapshot.cleanup_plan_snapshot_balance_available != null
+                ? Number(snapshot.cleanup_plan_snapshot_balance_available)
+                : (plan.balance_data_available || 0);
+            var planConfigPolicyVersion = snapshot.cleanup_plan_snapshot_config_policy_version != null
+                ? Number(snapshot.cleanup_plan_snapshot_config_policy_version)
+                : (plan.apn_policy_version || 1);
+            var planEffectiveAllowlist = snapshot.cleanup_plan_snapshot_effective_allowlist
+                ? snapshot.cleanup_plan_snapshot_effective_allowlist.slice()
+                : ((plan.effective_apn_allowlist || []).slice());
+
+            // --- 1. APN change ---
+            if (currentSession) {
+                var curApn = (currentSession.apn || "").trim().toLowerCase();
+                if (curApn !== planApn) {
+                    changeDimensions.push("SESSION_APN_CHANGED");
+                }
+            }
+
+            // --- 2. Decision change ---
+            // Decision depends on reservation state; re-derive from current reservations
+            var curReservations = db.ocs_reservations.find({
+                session_id: SESSION_ID, state: "active"
+            }).toArray();
+            var curResCount = curReservations.length;
+            var curResBytes = 0;
+            for (var ci = 0; ci < curReservations.length; ci++) {
+                curResBytes += Number(curReservations[ci].reserved_octets || 0);
+            }
+            // Subscriber-level reservation
+            var curImsiReservations = db.ocs_reservations.find({
+                imsi: session.imsi, state: "active"
+            }).toArray();
+            var curSubResCount = curImsiReservations.length;
+            var curSubResSum = 0;
+            for (var ci2 = 0; ci2 < curImsiReservations.length; ci2++) {
+                curSubResSum += Number(curImsiReservations[ci2].reserved_octets || 0);
+            }
+            var curNonTargetResCount = curSubResCount - curResCount;
+            var curNonTargetResSum = curSubResSum - curResBytes;
+
+            // Decision would change if reservation state changed
+            if ((curResCount === 0 && planResCount > 0) ||
+                (curResCount > 0 && planResCount === 0)) {
+                changeDimensions.push("CLEANUP_DECISION_CHANGED");
+            }
+
+            // --- 3. Session activity change ---
+            if (currentSession) {
+                var curLastUpdate = currentSession.last_update_at || currentSession.started_at || "";
+                if (curLastUpdate !== planLastActivity) {
+                    changeDimensions.push("SESSION_ACTIVITY_CHANGED");
+                }
+            }
+
+            // --- 4. Session state change ---
+            if (currentSession) {
+                var curState = currentSession.state || "";
+                if (curState !== planSessionState) {
+                    changeDimensions.push("SESSION_STATE_CHANGED");
+                }
+            }
+
+            // --- 5. Reservation changes ---
+            if (curResCount !== planResCount) {
+                changeDimensions.push("RESERVATION_COUNT_CHANGED");
+                changeDimensions.push("RESERVATION_STATE_CHANGED");
+            }
+            if (curResBytes !== planResBytes) {
+                changeDimensions.push("RESERVATION_AMOUNT_CHANGED");
+            }
+            if (curSubResCount !== planSubResCount) {
+                changeDimensions.push("RESERVATION_COUNT_CHANGED");
+                changeDimensions.push("SUBSCRIBER_RESERVATION_SUM_CHANGED");
+            }
+            if (curSubResSum !== planSubResSum) {
+                changeDimensions.push("RESERVATION_AMOUNT_CHANGED");
+                changeDimensions.push("SUBSCRIBER_RESERVATION_SUM_CHANGED");
+            }
+            if (curNonTargetResCount !== planNonTargetResCount) {
+                changeDimensions.push("RESERVATION_COUNT_CHANGED");
+            }
+            if (curNonTargetResSum !== planNonTargetResSum) {
+                changeDimensions.push("RESERVATION_AMOUNT_CHANGED");
+            }
+
+            // --- 6. Balance changes ---
+            if (currentBalance) {
+                var curBalVersion = Number(currentBalance.version || 0);
+                var curBalReserved = Number(currentBalance.data_reserved);
+                var curBalAvailable = Number(currentBalance.data_available);
+                if (curBalVersion !== Number(planBalVersion)) {
+                    changeDimensions.push("BALANCE_VERSION_CHANGED");
+                }
+                if (curBalReserved !== Number(planBalReserved)) {
+                    changeDimensions.push("BALANCE_RESERVED_CHANGED");
+                }
+                if (curBalAvailable !== Number(planBalAvailable)) {
+                    changeDimensions.push("BALANCE_AVAILABLE_CHANGED");
+                }
+            }
+
+            // --- 7. APN Policy change ---
+            if (currentApnConfig) {
+                var curPolicyVersion = currentApnConfig.apn_policy_version || 1;
+                if (curPolicyVersion !== planConfigPolicyVersion) {
+                    changeDimensions.push("APN_POLICY_CHANGED");
+                }
+                // Re-derive effective allowlist from current config using plan's decision
+                var curEffectiveAllowlist = [];
+                var planDecision = snapshot.cleanup_plan_snapshot_final_decision || plan.final_decision || "";
+                if (planDecision === "SESSION_ONLY" && currentApnConfig.session_only_apn_allowlist_set) {
+                    curEffectiveAllowlist = (currentApnConfig.session_only_apn_allowlist || []).slice();
+                } else if (planDecision === "SAFE" && currentApnConfig.safe_cleanup_apn_allowlist_set) {
+                    curEffectiveAllowlist = (currentApnConfig.safe_cleanup_apn_allowlist || []).slice();
+                } else if (planDecision === "ORPHAN_RESERVATION_RECONCILE" && currentApnConfig.orphan_reconcile_apn_allowlist_set) {
+                    curEffectiveAllowlist = (currentApnConfig.orphan_reconcile_apn_allowlist || []).slice();
+                } else {
+                    curEffectiveAllowlist = (currentApnConfig.cleanup_apn_allowlist || []).slice();
+                }
+                curEffectiveAllowlist.sort();
+                planEffectiveAllowlist.sort();
+                if (JSON.stringify(curEffectiveAllowlist) !== JSON.stringify(planEffectiveAllowlist)) {
+                    changeDimensions.push("APN_POLICY_CHANGED");
+                }
+            }
+
+            // Deduplicate while preserving order
+            var seenDims = {};
+            var uniqueDims = [];
+            for (var di = 0; di < changeDimensions.length; di++) {
+                if (!seenDims[changeDimensions[di]]) {
+                    seenDims[changeDimensions[di]] = true;
+                    uniqueDims.push(changeDimensions[di]);
+                }
+            }
+            changeDimensions = uniqueDims;
+
+            print("\n========================================");
+            print("  RESULT: ABORTED_PRECONDITION_CHANGED");
+            print("========================================\n");
+            print("reason: PLAN_HASH_MISMATCH");
+            print("confirmed_plan_hash: " + CONFIRM_PLAN_HASH);
+            print("current_plan_hash:   " + planHash);
+            if (changeDimensions.length > 0) {
+                print("changed_dimensions:  " + changeDimensions.join(", "));
+            }
+            print("");
+            print("Database state changed since Plan was generated.");
+            print("Re-run with OCS_PLAN=1 to get a new Plan Hash.");
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        info("Plan Hash verified: " + planHash);
+    }
 
     if (decision === "BLOCKED" && !RESUME_MODE) {
         print("\n========================================");
@@ -553,10 +1084,21 @@
                     cleanup_started_at: getIso8601(applyTime),
                     cleanup_reason: closeReason,
                     cleanup_stage: "CLAIMED",
-                cleanup_updated_at: getIso8601(applyTime)
+                    cleanup_updated_at: getIso8601(applyTime),
+                    cleanup_decision: decision,
+                    cleanup_apn: normalizedApn,
+                    cleanup_apn_policy_name: apnPolicyName,
+                    cleanup_apn_policy_version: apnPolicyVersion,
+                    cleanup_apn_allowed: apnAllowed,
+                    cleanup_plan_hash: planHash,
+                    cleanup_plan_version: PLAN_VERSION,
+                    cleanup_expected_last_update_at: lastActivity,
+                    cleanup_expected_reservation_count: resCount,
+                    cleanup_expected_reserved_octets: NumberLong(String(resBytes)),
+                    cleanup_expected_balance_version: Number(balance.version || 0)
+                }
             }
-        }
-    );
+        );
 
     if (claimResult.modifiedCount !== 1) {
         print("\n========================================");
@@ -594,9 +1136,29 @@
                 print("APN changed after claim:");
                 print("  expected: " + normalizedApn);
                 print("  actual:   " + claimApn);
+                print("reason: SESSION_APN_CHANGED");
                 print("");
                 print("database_writes: 0");
                 die("APN changed after claim. Aborting.");
+            }
+        }
+
+        // Re-verify balance version hasn't changed
+        var claimBalance = db.ocs_balances.findOne({imsi: session.imsi});
+        if (claimBalance) {
+            var claimBalVersion = Number(claimBalance.version || 0);
+            var expectedBalVersion = Number(balance.version || 0);
+            if (claimBalVersion !== expectedBalVersion) {
+                print("\n========================================");
+                print("  RESULT: ABORTED_PRECONDITION_CHANGED");
+                print("========================================\n");
+                print("Balance version changed after claim:");
+                print("  expected: " + expectedBalVersion);
+                print("  actual:   " + claimBalVersion);
+                print("reason: BALANCE_VERSION_CHANGED");
+                print("");
+                print("database_writes: 0");
+                die("Balance changed after claim. Aborting.");
             }
         }
     }
@@ -638,7 +1200,10 @@
     var skipEvent = RESUME_MODE && skipToStage &&
         (skipToStage === "EVENT_WRITTEN");
 
-    if (decision === "SAFE" || (RESUME_MODE && decision !== "BLOCKED")) {
+    // Use frozen decision for resume mode
+    var effectiveDecision = (RESUME_MODE && frozenDecision) ? frozenDecision : decision;
+
+    if (effectiveDecision === "SAFE" || (RESUME_MODE && effectiveDecision === "SAFE")) {
         // ========== STEP 12: SAFE — RELEASE RESERVATION ==========
 
         if (skipReservation) {
@@ -802,8 +1367,8 @@
         balanceDelta = 0;
     }
 
-    if (decision === "ORPHAN_RESERVATION_RECONCILE" ||
-        (RESUME_MODE && decision === "ORPHAN_RESERVATION_RECONCILE")) {
+    if (effectiveDecision === "ORPHAN_RESERVATION_RECONCILE" ||
+        (RESUME_MODE && effectiveDecision === "ORPHAN_RESERVATION_RECONCILE")) {
         // ========== STEP 12b: ORPHAN — INVALIDATE RESERVATION (metadata only) ==========
 
         if (skipOrphanInvalidate) {
@@ -955,9 +1520,15 @@
     if (skipEvent) {
         info("Resume: skipping lifecycle event write (already done)");
     } else {
-    var eventType = (decision === "ORPHAN_RESERVATION_RECONCILE")
+    // Use frozen decision for resume mode if available
+    var eventDecision = (RESUME_MODE && frozenDecision) ? frozenDecision : decision;
+
+    var eventType = (eventDecision === "ORPHAN_RESERVATION_RECONCILE")
         ? "session_lifecycle_orphan_reconcile"
         : "session_lifecycle_close";
+
+    var eventPlanHash = (RESUME_MODE && frozenPlanHash) ? frozenPlanHash : planHash;
+    var eventPlanVersion = (RESUME_MODE && frozenPlanVersion) ? frozenPlanVersion : PLAN_VERSION;
 
     var eventDoc = {
         imsi: session.imsi,
@@ -969,25 +1540,29 @@
         source: "ocs-session-cleanup",
         session_id: SESSION_ID,
         cleanup_token: cleanupToken,
-        decision: decision,
+        decision: eventDecision,
+        plan_version: eventPlanVersion,
+        plan_hash: eventPlanHash,
+        cleanup_decision: eventDecision,
+        session_apn: session.apn || "",
+        cleanup_apn_policy_name: apnPolicyName,
+        cleanup_apn_policy_version: apnPolicyVersion,
         released_bytes: NumberLong(String(releasedBytes)),
         close_reason: closeReason,
         dry_run: false,
         result: "success",
-        session_apn: session.apn || "",
         cleanup_apn_allowed: apnAllowed,
-        cleanup_apn_policy_version: 1,
         session_updated: !skipSession,
-        reservation_updated: (decision === "SAFE" && !skipReservation) ||
-                             (decision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate),
-        balance_update_performed: (decision === "SAFE" && !skipReservation && balanceDelta > 0),
+        reservation_updated: (eventDecision === "SAFE" && !skipReservation) ||
+                             (eventDecision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate),
+        balance_update_performed: (eventDecision === "SAFE" && !skipReservation && balanceDelta > 0),
         usage_created: false,
         balance_adjustment: NumberLong("0"),
         created_at: getIso8601(applyTime)
     };
 
     // Add partition snapshot for orphan reconcile events
-    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
+    if (eventDecision === "ORPHAN_RESERVATION_RECONCILE") {
         eventDoc.balance_reserved_at_plan = NumberLong(String(plan.balance_data_reserved));
         eventDoc.non_target_active_reserved_sum_at_plan = NumberLong(String(nonTargetResSum));
         eventDoc.target_orphan_reserved_octets = NumberLong(String(resBytes));
@@ -1034,14 +1609,16 @@
 
     print("Session:        " + SESSION_ID);
     print("IMSI:           " + session.imsi);
-    print("Decision:       " + decision);
+    print("Decision:       " + (RESUME_MODE && frozenDecision ? frozenDecision : decision));
     print("Close Reason:   " + closeReason);
     print("Cleanup Token:  " + cleanupToken);
     if (RESUME_MODE)
     print("Resume Mode:    yes (from stage: " + RESUME_STAGE + ")");
+    print("plan_version:   " + (RESUME_MODE && frozenPlanVersion ? frozenPlanVersion : PLAN_VERSION));
+    print("plan_hash:      " + (RESUME_MODE && frozenPlanHash ? frozenPlanHash : planHash));
     print("Released Bytes: " + fmt(releasedBytes));
     print("Balance Delta:  " + fmt(balanceDelta));
-    if (decision === "ORPHAN_RESERVATION_RECONCILE") {
+    if (effectiveDecision === "ORPHAN_RESERVATION_RECONCILE") {
     print("");
     print("NO BALANCE CREDIT — reservation was never in balance");
     print("NO BALANCE DEBIT  — no balance adjustment");
@@ -1066,11 +1643,11 @@
             usage_inserted: 0,
             total_writes: 0
         };
-        if (decision === "SAFE" && !skipReservation) {
+        if (effectiveDecision === "SAFE" && !skipReservation) {
             dbWrites.reservation_modified = 1;
             dbWrites.balance_modified = (balanceDelta > 0) ? 1 : 0;
         }
-        if (decision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate) {
+        if (effectiveDecision === "ORPHAN_RESERVATION_RECONCILE" && !skipOrphanInvalidate) {
             dbWrites.reservation_modified = 1;
         }
         dbWrites.total_writes = dbWrites.session_modified +

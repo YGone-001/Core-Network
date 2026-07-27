@@ -509,6 +509,25 @@ int ocs_db_write_lifecycle_event(const char *imsi,
         const char *error);
 
 /*
+ * Write lifecycle event with APN policy fields (v2).
+ */
+int ocs_db_write_lifecycle_event_v2(const char *imsi,
+        const char *session_id, const char *cleanup_token,
+        const char *event_type, const char *trigger,
+        const char *decision, const char *close_reason,
+        int64_t released_bytes, const char *result,
+        const char *error,
+        const char *session_apn,
+        bool cleanup_apn_allowed,
+        const char *cleanup_apn_policy_name,
+        int cleanup_apn_policy_version,
+        bool session_updated,
+        bool reservation_updated,
+        bool balance_update_performed,
+        bool usage_created,
+        int64_t balance_adjustment);
+
+/*
  * Find auto-cleanup candidates: active Gy sessions with inactivity > threshold.
  * Only returns sessions that are old enough to be candidates.
  * Sorted by last_update_at ascending (oldest first).
@@ -529,6 +548,19 @@ int ocs_db_write_lifecycle_config_with_apn(bool enabled, bool dry_run,
         bool periodic_scan, bool allow_manual_cleanup,
         bool allow_orphan_reconciliation,
         const char apn_allowlist[][100], int apn_count);
+
+/*
+ * Write lifecycle config marker with decision-level APN allowlists (v2).
+ */
+int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
+        bool periodic_scan, bool allow_manual_cleanup,
+        bool allow_orphan_reconciliation,
+        const char legacy_apn_allowlist[][100], int legacy_count,
+        const char session_only_apn[][100], int session_only_count,
+        bool session_only_set,
+        const char safe_apn[][100], int safe_count, bool safe_set,
+        const char orphan_apn[][100], int orphan_count, bool orphan_set,
+        int apn_policy_version);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

@@ -36,6 +36,12 @@ ocs:
     allow_orphan_reconciliation: false
     cleanup_apn_allowlist:
       - internet
+    session_only_apn_allowlist:
+      - internet
+    safe_cleanup_apn_allowlist:
+      - internet
+    orphan_reconcile_apn_allowlist:
+      - internet
 
   metrics:
     server:

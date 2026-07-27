@@ -365,6 +365,17 @@ print("invariant_ok:", sum == b.data_total);
 | `cleanup_stage` | string | | 清理进度，用于崩溃恢复。Values: `"CLAIMED"` / `"RESERVATION_CLOSED"` / `"BALANCE_UPDATED"` / `"SESSION_CLOSED"` / `"EVENT_WRITTEN"` / `"RECOVERY_BLOCKED"` / `"ORPHAN_RESERVATION_INVALIDATED"` | `"CLAIMED"` |
 | `cleanup_updated_at` | string | | `cleanup_stage` 最后更新时间（ISO-8601）。Used to detect stale closing sessions for recovery. | `"2026-07-13T10:05:00Z"` |
 | `close_reason` | string | | 生命周期关闭原因。Values: `"INACTIVITY_TIMEOUT"` / `"MAX_LIFETIME"` / `"FUI_GRACE_TIMEOUT"` / `"ORPHAN_RESERVATION_RECONCILE"` | `"INACTIVITY_TIMEOUT"` |
+| `cleanup_decision` | string | | 冻结的清理决策（Claim 时写入）。Resume 时使用此值而非重新计算。 | `"SESSION_ONLY"` / `"SAFE"` / `"ORPHAN_RESERVATION_RECONCILE"` |
+| `cleanup_apn` | string | | 冻结的规范化 APN（Claim 时写入）。Resume 时验证当前 APN 必须与此一致。 | `"internet"` |
+| `cleanup_apn_policy_name` | string | | 冻结的 APN 策略名（Claim 时写入）。 | `"session_only_apn_allowlist"` |
+| `cleanup_apn_policy_version` | int32 | | 冻结的 APN 策略版本（Claim 时写入）。 | `2` |
+| `cleanup_apn_allowed` | bool | | 冻结的 APN 允许状态（Claim 时写入）。 | `true` |
+| `cleanup_plan_hash` | string | | 冻结的 Plan SHA-256 Hash（Claim 时写入）。用于 Resume 时验证。 | `"a400a313..."` |
+| `cleanup_plan_version` | int32 | | 冻结的 Plan 版本号（Claim 时写入）。 | `1` |
+| `cleanup_expected_last_update_at` | string | | 冻结的预期 last_update_at（Claim 时写入）。 | `"2026-07-25T00:00:00Z"` |
+| `cleanup_expected_reservation_count` | int32 | | 冻结的预期 active reservation 数量（Claim 时写入）。 | `0` |
+| `cleanup_expected_reserved_octets` | int64 | | 冻结的预期 reserved_octets（Claim 时写入）。 | `0` |
+| `cleanup_expected_balance_version` | int64 | | 冻结的预期 balance version（Claim 时写入）。 | `1` |
 
 ### 生命周期
 
@@ -748,7 +759,11 @@ db.ocs_tariff_plans.aggregate([
 | `balance_released` | int64 | 释放回 available 的字节数 |
 | `session_apn` | string | Session 的 APN（规范化前） |
 | `cleanup_apn_allowed` | bool | APN 是否在 allowlist 中 |
-| `cleanup_apn_policy_version` | int32 | APN 策略版本（当前为 1） |
+| `cleanup_apn_policy_name` | string | 命中的 APN 策略名（`session_only_apn_allowlist` / `safe_cleanup_apn_allowlist` / `orphan_reconcile_apn_allowlist` / `legacy_cleanup_apn_allowlist`） |
+| `cleanup_apn_policy_version` | int32 | APN 策略版本（1=legacy unified, 2=decision-level） |
+| `plan_version` | int32 | Plan 版本号（当前为 1） |
+| `plan_hash` | string | Plan 的 SHA-256 Hash（64 字符十六进制） |
+| `cleanup_decision` | string | 最终清理决策（`SESSION_ONLY` / `SAFE` / `ORPHAN_RESERVATION_RECONCILE`） |
 | `session_updated` | bool | 是否修改了 session 状态 |
 | `reservation_updated` | bool | 是否修改了 reservation |
 | `balance_update_performed` | bool | 是否执行了 balance 更新 |
@@ -859,6 +874,14 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 | `blocked_backoff` | int32 | ✓ | 遇到 RECOVERY_BLOCKED 状态时的退避间隔（秒） | `120` |
 | `closing_recovery_timeout` | int32 | ✓ | closing 状态超时阈值（秒），超过此时间的 stale closing session 将被强制回收 | `600` |
 | `allow_orphan_reconciliation` | bool | ✓ | 是否允许 orphan reservation reconciliation | `false` |
+| `cleanup_apn_allowlist` | array | | 旧版统一 APN 白名单（所有决策共用） | `["internet"]` |
+| `session_only_apn_allowlist` | array | | SESSION_ONLY 决策专用 APN 白名单 | `["internet"]` |
+| `session_only_apn_allowlist_set` | bool | | SESSION_ONLY 列表是否显式配置（空列表=true 表示拒绝所有） | `true` |
+| `safe_cleanup_apn_allowlist` | array | | SAFE 决策专用 APN 白名单 | `["internet", "ims"]` |
+| `safe_cleanup_apn_allowlist_set` | bool | | SAFE 列表是否显式配置 | `false` |
+| `orphan_reconcile_apn_allowlist` | array | | ORPHAN_RESERVATION_RECONCILE 决策专用 APN 白名单 | `["ims"]` |
+| `orphan_reconcile_apn_allowlist_set` | bool | | ORPHAN 列表是否显式配置 | `false` |
+| `apn_policy_version` | int32 | | APN 策略版本（1=legacy unified, 2=decision-level） | `2` |
 | `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-13T10:00:00Z"` |
 
 ### Mongosh 查询示例
@@ -1019,5 +1042,5 @@ else if (!strcmp(key, "validity_time") &&
 ---
 
 *文档生成时间：2026-07-13*
-*最后更新：2026-07-13（补充 Phase 33.3 周期自动清理字段 + ocs_config collection）*
+*最后更新：2026-07-27（补充 Phase 33.11 决策级 APN 策略字段 + ocs_config v2 字段）*
 *基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/ocs-db.h`*
