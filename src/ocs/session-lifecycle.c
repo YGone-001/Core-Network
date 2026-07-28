@@ -764,16 +764,9 @@ static void build_cleanup_plan(
         goto check_apn;
     }
 
-    if (res_count == 0 && bal.data_reserved > 0) {
-        /* Balance shows reserved but no active reservation for any session
-         * could mean another session's reservation is orphaned.
-         * We can't safely release what we can't attribute. */
-        plan->decision = OCS_CLEANUP_BLOCKED;
-        plan->blocked_reason = OCS_BLOCKED_BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION;
-        goto check_apn;
-    }
-
     if (res_count == 0) {
+        /* No active reservation for this session — SESSION_ONLY is safe.
+         * Balance reserved from OTHER sessions/APNs is irrelevant. */
         plan->decision = OCS_CLEANUP_SESSION_ONLY;
         plan->planned_released_bytes = 0;
         goto check_apn;
@@ -859,6 +852,7 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
 
     /* Step 1: Atomic claim (active → closing) */
     if (ocs_db_claim_session_cleanup(plan->session_id, token,
+            trigger ? trigger : "unknown",
             pre_state, sizeof(pre_state)) != OGS_OK) {
         ogs_warn("[ocs] lifecycle claim failed: session=%s pre_state=%s",
                 plan->session_id, pre_state);
@@ -868,6 +862,7 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
 
     /* Step 1b: Write frozen decision fields for recovery */
     ocs_db_write_claim_frozen_fields(plan->session_id, token,
+            trigger ? trigger : "unknown",
             decision_str(plan->decision),
             plan->normalized_apn,
             plan->cleanup_apn_policy_name,
@@ -1338,11 +1333,10 @@ static void recover_closing_sessions(void)
         ocs_db_session_t *s = &sessions[i];
         char cleanup_stage[32] = "";
         char cleanup_token[64] = "";
+        char recovery_trigger[32] = "";
         time_t updated_at;
 
-        /* Read cleanup_stage and cleanup_token from session */
-        /* We need to read the full session doc to get these fields */
-        /* For now, use the session's last_update_at as proxy for cleanup_updated_at */
+        /* Read cleanup_stage, cleanup_token, and cleanup_trigger from session */
         updated_at = parse_iso8601(s->last_update_at);
         if (updated_at == 0) continue;
 
@@ -1354,7 +1348,7 @@ static void recover_closing_sessions(void)
                  "stale closing, attempting resume",
                 s->session_id, s->imsi);
 
-        /* Read the full session to get cleanup_token and cleanup_stage */
+        /* Read the full session to get cleanup_token, cleanup_stage, cleanup_trigger */
         {
             ocs_context_t *ctx = ocs_self();
             bson_t *query = BCON_NEW("session_id", BCON_UTF8(s->session_id));
@@ -1376,6 +1370,10 @@ static void recover_closing_sessions(void)
                     BSON_ITER_HOLDS_UTF8(&iter))
                     ogs_cpystrn(cleanup_stage, bson_iter_utf8(&iter, NULL),
                             sizeof(cleanup_stage));
+                if (bson_iter_init_find(&iter, doc, "cleanup_trigger") &&
+                    BSON_ITER_HOLDS_UTF8(&iter))
+                    ogs_cpystrn(recovery_trigger, bson_iter_utf8(&iter, NULL),
+                            sizeof(recovery_trigger));
             }
             mongoc_cursor_destroy(cursor);
             ogs_thread_mutex_unlock(&ctx->db_lock);
@@ -1564,7 +1562,8 @@ static void recover_closing_sessions(void)
                             "RECOVERY_BLOCKED");
                     ocs_db_write_lifecycle_event(s->imsi, s->session_id,
                             cleanup_token,
-                            "session_lifecycle_cleanup_failed", "recovery",
+                            "session_lifecycle_cleanup_failed",
+                            recovery_trigger[0] ? recovery_trigger : "recovery",
                             "BLOCKED", "INACTIVITY_TIMEOUT",
                             0, "failed",
                             "SESSION_CLOSED_BEFORE_RESERVATION_RELEASE");
@@ -1589,7 +1588,8 @@ static void recover_closing_sessions(void)
                     if (!event_already_written) {
                         ocs_db_write_lifecycle_event(s->imsi, s->session_id,
                                 cleanup_token,
-                                "session_lifecycle_close", "recovery",
+                                "session_lifecycle_close",
+                                recovery_trigger[0] ? recovery_trigger : "recovery",
                                 recovery_decision, "INACTIVITY_TIMEOUT",
                                 res_bytes, "success", NULL);
                     }
@@ -1599,8 +1599,9 @@ static void recover_closing_sessions(void)
                     ocs_metrics_inst_global_inc(
                             OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                     ogs_info("[ocs] lifecycle recovery: session=%s "
-                             "resumed from CLAIMED decision=%s",
-                            s->session_id, recovery_decision);
+                             "resumed from CLAIMED decision=%s trigger=%s",
+                            s->session_id, recovery_decision,
+                            recovery_trigger[0] ? recovery_trigger : "recovery");
                 }
 
             } else if (strcmp(cleanup_stage, "RESERVATION_CLOSED") == 0) {
@@ -1614,7 +1615,8 @@ static void recover_closing_sessions(void)
                 if (!event_already_written) {
                     ocs_db_write_lifecycle_event(s->imsi, s->session_id,
                             cleanup_token,
-                            "session_lifecycle_close", "recovery",
+                            "session_lifecycle_close",
+                            recovery_trigger[0] ? recovery_trigger : "recovery",
                             recovery_decision, "INACTIVITY_TIMEOUT",
                             0, "success", NULL);
                 }
@@ -1623,8 +1625,9 @@ static void recover_closing_sessions(void)
                 ocs_metrics_inst_global_inc(
                         OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                 ogs_info("[ocs] lifecycle recovery: session=%s "
-                         "resumed from RESERVATION_CLOSED decision=%s",
-                        s->session_id, recovery_decision);
+                         "resumed from RESERVATION_CLOSED decision=%s trigger=%s",
+                        s->session_id, recovery_decision,
+                        recovery_trigger[0] ? recovery_trigger : "recovery");
 
             } else if (strcmp(cleanup_stage, "BALANCE_UPDATED") == 0) {
                 if (!session_already_closed) {
@@ -1635,7 +1638,8 @@ static void recover_closing_sessions(void)
                 if (!event_already_written) {
                     ocs_db_write_lifecycle_event(s->imsi, s->session_id,
                             cleanup_token,
-                            "session_lifecycle_close", "recovery",
+                            "session_lifecycle_close",
+                            recovery_trigger[0] ? recovery_trigger : "recovery",
                             recovery_decision, "INACTIVITY_TIMEOUT",
                             0, "success", NULL);
                 }
@@ -1644,8 +1648,9 @@ static void recover_closing_sessions(void)
                 ocs_metrics_inst_global_inc(
                         OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                 ogs_info("[ocs] lifecycle recovery: session=%s "
-                         "resumed from BALANCE_UPDATED decision=%s",
-                        s->session_id, recovery_decision);
+                         "resumed from BALANCE_UPDATED decision=%s trigger=%s",
+                        s->session_id, recovery_decision,
+                        recovery_trigger[0] ? recovery_trigger : "recovery");
 
             } else if (strcmp(cleanup_stage, "SESSION_CLOSED") == 0) {
                 /* SESSION_CLOSED but event not written — idempotent event write */
@@ -1861,7 +1866,8 @@ void ocs_session_lifecycle_init(void)
                 lc_config.orphan_reconcile_apn_allowlist,
                 lc_config.orphan_reconcile_apn_allowlist_count,
                 lc_config.orphan_reconcile_apn_allowlist_set,
-                lc_config.apn_policy_version);
+                lc_config.apn_policy_version,
+                lc_config.scan_interval);
     } else {
         ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
                 lc_config.dry_run, lc_config.periodic_scan,
@@ -1925,14 +1931,17 @@ void ocs_session_lifecycle_startup_scan(void)
 void ocs_session_lifecycle_parse_config(void *iter)
 {
     ogs_yaml_iter_t *lc_iter = (ogs_yaml_iter_t *)iter;
-
     while (ogs_yaml_iter_next(lc_iter)) {
         const char *key = ogs_yaml_iter_key(lc_iter);
         ogs_assert(key);
-        /* Only read value for scalar nodes; sequences are handled separately */
+        /* Read scalar values; sequences are handled by dedicated parsers below */
         const char *value = NULL;
-        if (lc_iter->node && lc_iter->node->type == YAML_SCALAR_NODE)
-            value = ogs_yaml_iter_value(lc_iter);
+        if (lc_iter->pair) {
+            yaml_node_t *val_node = yaml_document_get_node(
+                    lc_iter->document, lc_iter->pair->value);
+            if (val_node && val_node->type == YAML_SCALAR_NODE)
+                value = ogs_yaml_iter_value(lc_iter);
+        }
 
         if (!strcmp(key, "enabled")) {
             lc_config.enabled = ogs_yaml_iter_bool(lc_iter);

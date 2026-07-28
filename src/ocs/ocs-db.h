@@ -475,7 +475,8 @@ int ocs_db_count_active_sessions(int64_t *count);
  * Caller must provide pre_state buffer to receive the pre-update state.
  */
 int ocs_db_claim_session_cleanup(const char *session_id,
-        const char *cleanup_token, char *pre_state, size_t pre_state_len);
+        const char *cleanup_token, const char *cleanup_trigger,
+        char *pre_state, size_t pre_state_len);
 
 /*
  * Update cleanup_stage on a session.
@@ -492,6 +493,7 @@ int ocs_db_update_cleanup_stage(const char *session_id,
  */
 int ocs_db_write_claim_frozen_fields(const char *session_id,
         const char *cleanup_token,
+        const char *cleanup_trigger,
         const char *cleanup_decision,
         const char *cleanup_apn,
         const char *cleanup_apn_policy_name,
@@ -576,7 +578,7 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         bool session_only_set,
         const char safe_apn[][100], int safe_count, bool safe_set,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
-        int apn_policy_version);
+        int apn_policy_version, int scan_interval);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

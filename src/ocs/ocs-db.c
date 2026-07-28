@@ -1238,7 +1238,6 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
             "{",
                 "state", BCON_UTF8("closed"),
                 "closed_at", BCON_UTF8(timestamp),
-                "last_update_at", BCON_UTF8(timestamp),
             "}",
             "$inc",
             "{",
@@ -1405,7 +1404,7 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         bool session_only_set,
         const char safe_apn[][100], int safe_count, bool safe_set,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
-        int apn_policy_version)
+        int apn_policy_version, int scan_interval)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query = NULL;
@@ -1443,6 +1442,7 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
                 "orphan_reconcile_apn_allowlist", BCON_ARRAY(orphan_arr),
                 "orphan_reconcile_apn_allowlist_set", BCON_BOOL(orphan_set),
                 "apn_policy_version", BCON_INT32(apn_policy_version),
+                "scan_interval", BCON_INT32(scan_interval),
                 "updated_at", BCON_UTF8(timestamp),
             "}",
             "$setOnInsert",
@@ -4132,7 +4132,8 @@ int64_t ocs_db_sum_active_reservations_for_imsi(const char *imsi)
  * If session is not "active", returns OGS_ERROR.
  */
 int ocs_db_claim_session_cleanup(const char *session_id,
-        const char *cleanup_token, char *pre_state, size_t pre_state_len)
+        const char *cleanup_token, const char *cleanup_trigger,
+        char *pre_state, size_t pre_state_len)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query = NULL;
@@ -4187,9 +4188,9 @@ int ocs_db_claim_session_cleanup(const char *session_id,
             "{",
                 "state", BCON_UTF8("closing"),
                 "cleanup_token", BCON_UTF8(cleanup_token),
+                "cleanup_trigger", BCON_UTF8(cleanup_trigger ? cleanup_trigger : "unknown"),
                 "cleanup_stage", BCON_UTF8("CLAIMED"),
                 "cleanup_updated_at", BCON_UTF8(timestamp),
-                "last_update_at", BCON_UTF8(timestamp),
             "}");
 
     if (!mongoc_collection_update(
@@ -4297,6 +4298,7 @@ int ocs_db_update_cleanup_stage(const char *session_id,
  */
 int ocs_db_write_claim_frozen_fields(const char *session_id,
         const char *cleanup_token,
+        const char *cleanup_trigger,
         const char *cleanup_decision,
         const char *cleanup_apn,
         const char *cleanup_apn_policy_name,
@@ -4320,6 +4322,8 @@ int ocs_db_write_claim_frozen_fields(const char *session_id,
 
     bson_t set_doc;
     bson_init(&set_doc);
+    if (cleanup_trigger)
+        BSON_APPEND_UTF8(&set_doc, "cleanup_trigger", cleanup_trigger);
     if (cleanup_decision)
         BSON_APPEND_UTF8(&set_doc, "cleanup_decision", cleanup_decision);
     if (cleanup_apn)
