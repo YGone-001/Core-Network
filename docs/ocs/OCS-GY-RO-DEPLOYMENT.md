@@ -436,15 +436,71 @@ session_lifecycle:
 
 当 `allow_manual_cleanup: true` 时，可使用 `misc/tools/ocs-session-cleanup.js` 对单个 session 执行手动安全清理。该工具采用 plan/apply 两阶段流程：
 
-1. **Plan 阶段**：分析 session 状态，输出清理计划（不修改数据库），计划有效期 60 秒。
-2. **Apply 阶段**：执行清理操作（关闭 reservation、更新余额、关闭 session、写审计事件）。
+1. **Plan 阶段**：严格只读（零数据库写入），分析 session 状态，输出 `plan_hash`（SHA-256）和 `plan_token`（无状态快照 Token）。
+2. **Apply 阶段**：携带 `plan_hash` 和 `plan_token`，验证数据库状态未变化后执行清理操作（关闭 reservation、更新余额、关闭 session、写审计事件）。
+
+Plan Token 特性：
+- Token 包含 Plan 时刻的完整快照（Base64URL 编码），用于 Apply 时变化检测
+- Token 不存储到数据库，仅由操作员保管
+- Token 有效期由数据库状态自然决定：状态变化 → Hash 变化 → Token 自动失效
+- Token 仅用于人工 cleanup，C periodic worker 不使用 Token
 
 工具限制：
 - 默认 `allow_manual_cleanup: false`，需显式启用。
-- 执行时必须设置 `OCS_ALLOW_MANUAL_OVERRIDE=1`。
 - BLOCKED 状态的 session 不可清理（无 `--force` 覆盖）。
 - 每次仅处理一个 session。
 - 使用 `cleanup_token` 保证原子所有权，`cleanup_stage` 跟踪进度。
+- Claim 成功后才写入冻结字段（`cleanup_decision`、`cleanup_apn`、`cleanup_plan_hash` 等）。
+- C periodic worker 和 JS CLI 均在 Claim 后写入冻结字段，供恢复时校验。
+
+### Cleanup 写入矩阵
+
+三种 Decision 的实际 MongoDB 文档写入如下：
+
+| Decision | session_modified | reservation_modified | balance_modified | event_inserted | usage_inserted | total_writes |
+|----------|:---:|:---:|:---:|:---:|:---:|:---:|
+| SESSION_ONLY | 1 | 0 | 0 | 1 | 0 | **2** |
+| SAFE | 1 | 1 | 1 | 1 | 0 | **4** |
+| ORPHAN_RESERVATION_RECONCILE | 1 | 1 | 0 | 1 | 0 | **3** |
+
+说明：
+- `session_modified`：Session 文档发生修改（state、cleanup_stage 等）。同一 Session 多次更新按 1 计。
+- `reservation_modified`：至少一个 Reservation 文档被修改。
+- `balance_modified`：Balance 文档被修改。
+- `event_inserted`：成功插入新的 lifecycle Event。
+- `usage_inserted`：成功插入 Usage Record。
+- `total_writes` = 以上五个字段之和。
+
+SESSION_ONLY 不修改 Reservation 或 Balance，仅关闭 Session 并写 Event。
+
+### Claim 后 Decision 重校验
+
+Claim 成功后，Resume 路径会重新读取当前 Reservation/Balance 条件，重新计算业务原始 Decision，与冻结 `cleanup_decision` 比较：
+
+- SESSION_ONLY → 新增 active Reservation → `RECOVERY_BLOCKED (CLEANUP_DECISION_CHANGED)`
+- SAFE → Reservation 消失 → 降级为 SESSION_ONLY 继续
+- 配置变化（如 APN allowlist 删除）→ 使用冻结策略恢复，不阻塞
+
+业务状态变化（Reservation 增减、Balance 变化）必须阻塞。运行配置变化可使用冻结策略恢复。
+
+### SESSION_CLOSED Event 恢复
+
+如果 cleanup 执行到 `SESSION_CLOSED` 阶段后中断（Event 未写入），恢复路径会：
+
+1. 检查 Event 是否已存在（幂等）
+2. 如不存在，使用冻结 Decision 写入 Event
+3. 更新 `cleanup_stage` 为 `EVENT_WRITTEN`
+
+```text
+state=closed, cleanup_stage=SESSION_CLOSED, Event 缺失
+→ 写入 Event → cleanup_stage=EVENT_WRITTEN
+
+state=closed, cleanup_stage=SESSION_CLOSED, Event 已存在
+→ 仅更新 cleanup_stage → EVENT_WRITTEN
+
+state=closed, cleanup_stage=EVENT_WRITTEN
+→ ALREADY_CLOSED, total_writes=0
+```
 
 配置示例：
 

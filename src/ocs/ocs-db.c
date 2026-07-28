@@ -4291,6 +4291,69 @@ int ocs_db_update_cleanup_stage(const char *session_id,
 }
 
 /*
+ * Write frozen decision fields on a claimed session.
+ * Called after claim to persist decision evidence for recovery.
+ * Filters by session_id and cleanup_token for concurrency safety.
+ */
+int ocs_db_write_claim_frozen_fields(const char *session_id,
+        const char *cleanup_token,
+        const char *cleanup_decision,
+        const char *cleanup_apn,
+        const char *cleanup_apn_policy_name,
+        int cleanup_apn_policy_version,
+        bool cleanup_apn_allowed,
+        int expected_reservation_count,
+        int64_t expected_reserved_octets,
+        int64_t expected_balance_version)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !cleanup_token) return OGS_ERROR;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "cleanup_token", BCON_UTF8(cleanup_token));
+
+    bson_t set_doc;
+    bson_init(&set_doc);
+    if (cleanup_decision)
+        BSON_APPEND_UTF8(&set_doc, "cleanup_decision", cleanup_decision);
+    if (cleanup_apn)
+        BSON_APPEND_UTF8(&set_doc, "cleanup_apn", cleanup_apn);
+    if (cleanup_apn_policy_name)
+        BSON_APPEND_UTF8(&set_doc, "cleanup_apn_policy_name", cleanup_apn_policy_name);
+    BSON_APPEND_INT32(&set_doc, "cleanup_apn_policy_version", cleanup_apn_policy_version);
+    BSON_APPEND_BOOL(&set_doc, "cleanup_apn_allowed", cleanup_apn_allowed);
+    BSON_APPEND_INT32(&set_doc, "cleanup_expected_reservation_count", expected_reservation_count);
+    BSON_APPEND_INT64(&set_doc, "cleanup_expected_reserved_octets", expected_reserved_octets);
+    BSON_APPEND_INT64(&set_doc, "cleanup_expected_balance_version", expected_balance_version);
+
+    update = BCON_NEW("$set", BCON_DOCUMENT(&set_doc));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] write_claim_frozen_fields failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        bson_destroy(&set_doc);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    bson_destroy(&set_doc);
+    return OGS_OK;
+}
+
+/*
  * Find sessions in "closing" state (for recovery of interrupted cleanups).
  */
 int ocs_db_find_closing_sessions(ocs_db_session_t *out,

@@ -2,29 +2,34 @@
 //
 // Two-phase operation: plan (read-only) then apply (execute).
 //
-// Usage — PLAN (read-only):
+// Usage — PLAN (read-only, no database writes):
 //   mongosh open5gs misc/tools/ocs-session-cleanup.js \
 //     --eval 'var OCS_SESSION_ID="session-id-here"; var OCS_PLAN=1'
 //
 // Usage — APPLY (execute):
 //   mongosh open5gs misc/tools/ocs-session-cleanup.js \
-//     --eval 'var OCS_SESSION_ID="session-id-here"; var OCS_APPLY=1; var OCS_CONFIRM_SESSION_ID="session-id-here"'
+//     --eval 'var OCS_SESSION_ID="session-id-here"; var OCS_APPLY=1; var OCS_CONFIRM_SESSION_ID="session-id-here"; var OCS_CONFIRM_PLAN_HASH="<hash>"; var OCS_CONFIRM_PLAN_TOKEN="<token>"'
 //
 // Environment variables (alternative to --eval):
 //   OCS_SESSION_ID           — target session_id (required)
 //   OCS_PLAN=1               — generate plan only (default if neither plan nor apply)
 //   OCS_APPLY=1              — execute cleanup
 //   OCS_CONFIRM_SESSION_ID   — must match OCS_SESSION_ID exactly for apply
+//   OCS_CONFIRM_PLAN_HASH    — SHA-256 hash from plan output (required for apply)
+//   OCS_CONFIRM_PLAN_TOKEN   — stateless plan token from plan output (required for apply)
 //   OCS_TEST_MODE=1          — testing mode: only allows lifecycle-test-* sessions
 //                              (requires allow_manual_cleanup=true in OCS config)
 //
 // Safety:
-//   - Default mode is PLAN (read-only)
-//   - Apply requires --apply + --confirm-session-id exact match
+//   - PLAN is strictly read-only (zero database writes)
+//   - PLAN generates a stateless Plan Token (Base64URL encoded canonical plan)
+//   - Apply requires Plan Hash AND Plan Token
+//   - Token contains the confirmed plan snapshot for change detection
+//   - Apply compares token's plan with current DB state
 //   - One session per invocation only
 //   - No --all, no wildcard
 //   - BLOCKED sessions cannot be cleaned up
-//   - Plan expires after 60 seconds
+//   - Plan expires after 60 seconds (natural invalidation via state change)
 //   - Idempotent: repeated apply on closed session returns ALREADY_CLOSED
 //   - Uses cleanup_token for atomic ownership
 //   - Tracks cleanup_stage for MongoDB standalone failure recovery
@@ -71,6 +76,149 @@
         // This should not happen in modern mongosh
         die("SHA-256 not available. Upgrade mongosh to 1.x+");
         return "";
+    }
+
+    // ========== PLAN TOKEN (Base64URL) ==========
+
+    var PLAN_TOKEN_MAX_LEN = 16384;
+    var PLAN_JSON_MAX_LEN = 12288;
+
+    function base64urlEncode(str) {
+        // Standard Base64 → Base64URL: +→-, /→_, =→(strip)
+        var b64;
+        if (typeof Buffer !== 'undefined') {
+            b64 = Buffer.from(str, 'utf8').toString('base64');
+        } else {
+            // mongosh fallback
+            b64 = btoa(unescape(encodeURIComponent(str)));
+        }
+        return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function base64urlDecode(b64url) {
+        // Base64URL → Standard Base64
+        var b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+        // Pad to multiple of 4
+        while (b64.length % 4 !== 0) { b64 += '='; }
+        if (typeof Buffer !== 'undefined') {
+            return Buffer.from(b64, 'base64').toString('utf8');
+        }
+        return decodeURIComponent(escape(atob(b64)));
+    }
+
+    function buildCanonicalPlanForToken(plan, session) {
+        // Build canonical plan object with fixed key order
+        // Includes plan_hash for verification
+        // Maps plan object fields to canonical field names
+        var canonical = {};
+        var mapping = {
+            "plan_version": plan.plan_version,
+            "plan_hash": plan.plan_hash,
+            "session_id": plan.session_id,
+            "imsi": plan.imsi,
+            "normalized_apn": plan.normalized_apn,
+            "raw_decision": plan.raw_decision,
+            "final_decision": plan.final_decision,
+            "blocked_reason": plan.blocked_reason,
+            "classification": plan.classification,
+            "consecutive_stale_count": plan.consecutive_stale_count,
+            "cleanup_apn_policy_name": plan.cleanup_apn_policy_name,
+            "cleanup_apn_policy_version": plan.cleanup_apn_policy_version,
+            "effective_apn_allowlist": plan.effective_apn_allowlist,
+            "session_state": plan.state,
+            "session_started_at": session ? (session.started_at || "") : "",
+            "session_last_update_at": plan.last_activity_at,
+            "target_active_reservation_count": plan.active_reservation_count,
+            "target_active_reserved_octets": plan.active_reservation_bytes,
+            "subscriber_active_reservation_count": plan.subscriber_active_reservation_count,
+            "subscriber_active_reserved_sum": plan.subscriber_active_reserved_sum,
+            "non_target_active_reservation_count": plan.non_target_active_reservation_count,
+            "non_target_active_reserved_sum": plan.non_target_active_reserved_sum,
+            "balance_version": plan.balance_version,
+            "balance_data_reserved": plan.balance_data_reserved,
+            "balance_data_available": plan.balance_data_available,
+            "balance_invariant_ok": plan.balance_invariant_ok,
+            "billing_check_ok": plan.billing_check_ok,
+            "planned_balance_delta": plan.planned_balance_delta,
+            "planned_released_bytes": plan.planned_released_bytes,
+            "planned_usage_action": plan.planned_usage_action
+        };
+        var keys = [
+            "plan_version", "plan_hash",
+            "session_id", "imsi", "normalized_apn",
+            "raw_decision", "final_decision", "blocked_reason",
+            "classification", "consecutive_stale_count",
+            "cleanup_apn_policy_name", "cleanup_apn_policy_version",
+            "effective_apn_allowlist",
+            "session_state", "session_started_at", "session_last_update_at",
+            "target_active_reservation_count", "target_active_reserved_octets",
+            "subscriber_active_reservation_count", "subscriber_active_reserved_sum",
+            "non_target_active_reservation_count", "non_target_active_reserved_sum",
+            "balance_version", "balance_data_reserved", "balance_data_available",
+            "balance_invariant_ok", "billing_check_ok",
+            "planned_balance_delta", "planned_released_bytes", "planned_usage_action"
+        ];
+        for (var i = 0; i < keys.length; i++) {
+            canonical[keys[i]] = mapping.hasOwnProperty(keys[i]) ? mapping[keys[i]] : null;
+        }
+        return canonical;
+    }
+
+    function generatePlanToken(plan, session) {
+        var canonical = buildCanonicalPlanForToken(plan, session);
+        var json = JSON.stringify(canonical);
+        var b64url = base64urlEncode(json);
+        var integrityHash = sha256hex(json);
+        return b64url + "." + integrityHash;
+    }
+
+    function parsePlanToken(token) {
+        // Returns {ok, plan, tokenHash, error}
+        if (!token || typeof token !== 'string') {
+            return {ok: false, error: "MISSING_PLAN_TOKEN"};
+        }
+        if (token.length > PLAN_TOKEN_MAX_LEN) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: token too long"};
+        }
+        var dotIdx = token.indexOf('.');
+        if (dotIdx < 0) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: missing separator"};
+        }
+        if (token.indexOf('.', dotIdx + 1) >= 0) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: extra separators"};
+        }
+        var b64part = token.substring(0, dotIdx);
+        var hashPart = token.substring(dotIdx + 1);
+        if (!hashPart.match(/^[0-9a-f]{64}$/)) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: invalid hash format"};
+        }
+        var json;
+        try {
+            json = base64urlDecode(b64part);
+        } catch (e) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: base64 decode failed"};
+        }
+        if (json.length > PLAN_JSON_MAX_LEN) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: decoded JSON too long"};
+        }
+        var plan;
+        try {
+            plan = JSON.parse(json);
+        } catch (e) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: JSON parse failed"};
+        }
+        if (!plan || typeof plan !== 'object') {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: not an object"};
+        }
+        if (plan.plan_version !== 1) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: unknown plan_version"};
+        }
+        // Verify internal hash: SHA-256 of canonical JSON must match token's hash part
+        var computedHash = sha256hex(json);
+        if (computedHash !== hashPart) {
+            return {ok: false, error: "INVALID_PLAN_TOKEN: hash mismatch"};
+        }
+        return {ok: true, plan: plan, tokenHash: hashPart};
     }
 
     // ========== HELPERS ==========
@@ -296,6 +444,14 @@
             info("Session closed but cleanup incomplete — resuming to write event");
             info("Cleanup token: " + RESUME_TOKEN);
             info("Last stage: " + RESUME_STAGE);
+
+            // Initialize variables needed for event write from frozen fields
+            if (!closeReason) closeReason = session.close_reason || "INACTIVITY_TIMEOUT";
+            if (!apnPolicyName) apnPolicyName = session.cleanup_apn_policy_name || "legacy_cleanup_apn_allowlist";
+            if (!apnPolicyVersion) apnPolicyVersion = session.cleanup_apn_policy_version || 1;
+            if (typeof apnAllowed === 'undefined') apnAllowed = session.cleanup_apn_allowed || false;
+            if (!normalizedApn) normalizedApn = session.cleanup_apn || (session.apn || "").trim().toLowerCase();
+
             // Fall through to resume logic below
         } else {
             print("\n========================================");
@@ -351,21 +507,46 @@
             // Decision precondition check: verify frozen decision is still valid
             var frozenDecisionForCheck = session.cleanup_decision || "";
             var frozenExpectedResCount = session.cleanup_expected_reservation_count || 0;
+
+            // Re-read current reservation state for decision re-validation
+            var resumeCheckRes = db.ocs_reservations.find({
+                session_id: SESSION_ID, state: "active"
+            }).toArray();
+            var resumeCheckResCount = resumeCheckRes.length;
+
             if (frozenDecisionForCheck === "SESSION_ONLY" && frozenExpectedResCount === 0) {
                 // SESSION_ONLY expects no active reservations
-                var resumeCheckRes = db.ocs_reservations.find({
-                    session_id: SESSION_ID, state: "active"
-                }).toArray();
-                if (resumeCheckRes.length > 0) {
+                if (resumeCheckResCount > 0) {
                     print("\n========================================");
                     print("  RESULT: RECOVERY_BLOCKED");
                     print("========================================\n");
                     print("reason: CLEANUP_DECISION_CHANGED");
                     print("frozen_decision: SESSION_ONLY");
-                    print("current_reservation_count: " + resumeCheckRes.length);
+                    print("current_decision: SAFE");
+                    print("current_reservation_count: " + resumeCheckResCount);
                     print("");
                     print("Decision precondition changed after claim.");
                     print("SESSION_ONLY requires no active reservations.");
+                    print("");
+                    print("database_writes: 0");
+                    quit(1);
+                }
+            }
+            if (frozenDecisionForCheck === "SAFE" && frozenExpectedResCount > 0) {
+                // SAFE expects active reservation(s)
+                if (resumeCheckResCount === 0) {
+                    // Reservation disappeared — decision changed
+                    print("\n========================================");
+                    print("  RESULT: RECOVERY_BLOCKED");
+                    print("========================================\n");
+                    print("reason: CLEANUP_DECISION_CHANGED");
+                    print("frozen_decision: SAFE");
+                    print("current_decision: SESSION_ONLY");
+                    print("frozen_reservation_count: " + frozenExpectedResCount);
+                    print("current_reservation_count: 0");
+                    print("");
+                    print("Decision precondition changed after claim.");
+                    print("SAFE requires active reservation(s).");
                     print("");
                     print("database_writes: 0");
                     quit(1);
@@ -779,47 +960,41 @@
     print("plan_hash:         " + plan.plan_hash);
 
     if (DO_PLAN) {
-        // Plan-only mode: output JSON plan and exit
+        // Plan-only mode: output plan token and exit (STRICTLY READ-ONLY)
+        var planToken = generatePlanToken(plan, session);
+
         print("\n========================================");
         print("  PLAN ONLY — no database changes");
         print("========================================\n");
-
-        // Store plan snapshot in session for diagnostic comparison during Apply
-        db.ocs_sessions.updateOne(
-            {session_id: SESSION_ID},
-            {$set: {
-                cleanup_plan_snapshot_at: getIso8601(NOW),
-                cleanup_plan_snapshot_normalized_apn: normalizedApn,
-                cleanup_plan_snapshot_raw_decision: rawDecision,
-                cleanup_plan_snapshot_final_decision: decision,
-                cleanup_plan_snapshot_last_activity: lastActivity,
-                cleanup_plan_snapshot_session_state: session.state,
-                cleanup_plan_snapshot_reservation_count: resCount,
-                cleanup_plan_snapshot_reserved_octets: NumberLong(String(resBytes)),
-                cleanup_plan_snapshot_subscriber_reservation_count: subscriberResCount,
-                cleanup_plan_snapshot_subscriber_reserved_sum: NumberLong(String(subscriberResSum)),
-                cleanup_plan_snapshot_non_target_reservation_count: nonTargetResCount,
-                cleanup_plan_snapshot_non_target_reserved_sum: NumberLong(String(nonTargetResSum)),
-                cleanup_plan_snapshot_balance_version: Number(balance.version || 0),
-                cleanup_plan_snapshot_balance_reserved: Number(balance.data_reserved),
-                cleanup_plan_snapshot_balance_available: Number(balance.data_available),
-                cleanup_plan_snapshot_apn_policy_name: apnPolicyName,
-                cleanup_plan_snapshot_apn_policy_version: apnPolicyVersion,
-                cleanup_plan_snapshot_config_policy_version: apnConfig ? (apnConfig.apn_policy_version || 1) : 1,
-                cleanup_plan_snapshot_effective_allowlist: effectiveApnAllowlist
-            }}
-        );
-
-        // Store plan as JSON for programmatic use
-        print("PLAN_JSON:");
-        printjson(plan);
+        print("plan_version:  " + plan.plan_version);
+        print("plan_hash:     " + plan.plan_hash);
+        print("plan_token:    " + planToken);
+        print("");
+        print("Copy plan_hash and plan_token for Apply.");
+        print("");
+        print("database_writes: { session_modified: 0, reservation_modified: 0, balance_modified: 0, event_inserted: 0, usage_inserted: 0, total_writes: 0 }");
         quit(0);
     }
 
-    // ========== STEP 9: APPLY VALIDATION ==========
+    // ========== STEP 9: APPLY VALIDATION (Plan Token) ==========
 
-    // Plan Hash validation (not for resume mode)
     if (DO_APPLY && !RESUME_MODE) {
+        // --- 9a. Validate Plan Token ---
+        var CONFIRM_PLAN_TOKEN = (typeof OCS_CONFIRM_PLAN_TOKEN !== 'undefined')
+            ? OCS_CONFIRM_PLAN_TOKEN : "";
+
+        if (!CONFIRM_PLAN_TOKEN) {
+            print("\n========================================");
+            print("  RESULT: CONFIRMATION_REQUIRED");
+            print("========================================\n");
+            print("reason: MISSING_PLAN_TOKEN");
+            print("Plan Token is required for Apply.");
+            print("Run with OCS_PLAN=1 first, then pass OCS_CONFIRM_PLAN_TOKEN=\"<token>\"");
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
         if (!CONFIRM_PLAN_HASH) {
             print("\n========================================");
             print("  RESULT: CONFIRMATION_REQUIRED");
@@ -832,7 +1007,6 @@
             quit(1);
         }
 
-        // Validate hash format (64 hex chars)
         if (!CONFIRM_PLAN_HASH.match(/^[0-9a-f]{64}$/)) {
             print("\n========================================");
             print("  RESULT: INVALID_ARGUMENT");
@@ -844,54 +1018,89 @@
             quit(1);
         }
 
-        // Compare hashes
+        // Parse Plan Token
+        var tokenResult = parsePlanToken(CONFIRM_PLAN_TOKEN);
+        if (!tokenResult.ok) {
+            print("\n========================================");
+            print("  RESULT: INVALID_PLAN_TOKEN");
+            print("========================================\n");
+            print("reason: " + tokenResult.error);
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        var confirmedPlan = tokenResult.plan;
+
+        // Validate token's session_id and imsi match
+        if (confirmedPlan.session_id !== SESSION_ID) {
+            print("\n========================================");
+            print("  RESULT: PLAN_SESSION_MISMATCH");
+            print("========================================\n");
+            print("reason: PLAN_SESSION_MISMATCH");
+            print("Token session_id: " + confirmedPlan.session_id);
+            print("Expected:         " + SESSION_ID);
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+        if (confirmedPlan.imsi !== session.imsi) {
+            print("\n========================================");
+            print("  RESULT: PLAN_SESSION_MISMATCH");
+            print("========================================\n");
+            print("reason: PLAN_IMSI_MISMATCH");
+            print("Token imsi: " + confirmedPlan.imsi);
+            print("Expected:   " + session.imsi);
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        // Verify OCS_CONFIRM_PLAN_HASH matches plan_hash inside the token
+        if (!confirmedPlan.plan_hash || typeof confirmedPlan.plan_hash !== 'string' ||
+            !confirmedPlan.plan_hash.match(/^[0-9a-f]{64}$/)) {
+            print("\n========================================");
+            print("  RESULT: INVALID_PLAN_TOKEN");
+            print("========================================\n");
+            print("reason: INVALID_PLAN_TOKEN: missing or invalid plan_hash in token");
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+        if (CONFIRM_PLAN_HASH !== confirmedPlan.plan_hash) {
+            print("\n========================================");
+            print("  RESULT: INVALID_PLAN_TOKEN");
+            print("========================================\n");
+            print("reason: PLAN_HASH_MISMATCH");
+            print("confirmed_plan_hash: " + CONFIRM_PLAN_HASH);
+            print("token_plan_hash:     " + confirmedPlan.plan_hash);
+            print("");
+            print("database_writes: 0");
+            quit(1);
+        }
+
+        // --- 9b. Compare confirmed plan with current plan ---
         if (CONFIRM_PLAN_HASH !== planHash) {
-            // Compute change dimensions by comparing stored plan snapshot with current DB state
             var changeDimensions = [];
             var currentSession = db.ocs_sessions.findOne({session_id: SESSION_ID});
             var currentBalance = db.ocs_balances.findOne({imsi: session.imsi});
             var currentApnConfig = db.ocs_config.findOne({key: "session_lifecycle"});
 
-            // Read stored plan snapshot (written during PLAN mode)
-            var snapshot = db.ocs_sessions.findOne({session_id: SESSION_ID}) || {};
-
-            // Plan snapshot values (captured at Plan time, stored in session)
-            var planApn = snapshot.cleanup_plan_snapshot_normalized_apn || plan.normalized_apn || "";
-            var planLastActivity = snapshot.cleanup_plan_snapshot_last_activity || plan.last_activity_at || "";
-            var planSessionState = snapshot.cleanup_plan_snapshot_session_state || plan.state || "";
-            var planResCount = snapshot.cleanup_plan_snapshot_reservation_count != null
-                ? snapshot.cleanup_plan_snapshot_reservation_count
-                : (plan.active_reservation_count || 0);
-            var planResBytes = snapshot.cleanup_plan_snapshot_reserved_octets != null
-                ? Number(snapshot.cleanup_plan_snapshot_reserved_octets)
-                : (plan.active_reservation_bytes || 0);
-            var planSubResCount = snapshot.cleanup_plan_snapshot_subscriber_reservation_count != null
-                ? snapshot.cleanup_plan_snapshot_subscriber_reservation_count
-                : (plan.subscriber_active_reservation_count || 0);
-            var planSubResSum = snapshot.cleanup_plan_snapshot_subscriber_reserved_sum != null
-                ? Number(snapshot.cleanup_plan_snapshot_subscriber_reserved_sum)
-                : (plan.subscriber_active_reserved_sum || 0);
-            var planNonTargetResCount = snapshot.cleanup_plan_snapshot_non_target_reservation_count != null
-                ? snapshot.cleanup_plan_snapshot_non_target_reservation_count
-                : (plan.non_target_active_reservation_count || 0);
-            var planNonTargetResSum = snapshot.cleanup_plan_snapshot_non_target_reserved_sum != null
-                ? Number(snapshot.cleanup_plan_snapshot_non_target_reserved_sum)
-                : (plan.non_target_active_reserved_sum || 0);
-            var planBalVersion = snapshot.cleanup_plan_snapshot_balance_version != null
-                ? Number(snapshot.cleanup_plan_snapshot_balance_version)
-                : (plan.balance_version || 0);
-            var planBalReserved = snapshot.cleanup_plan_snapshot_balance_reserved != null
-                ? Number(snapshot.cleanup_plan_snapshot_balance_reserved)
-                : (plan.balance_data_reserved || 0);
-            var planBalAvailable = snapshot.cleanup_plan_snapshot_balance_available != null
-                ? Number(snapshot.cleanup_plan_snapshot_balance_available)
-                : (plan.balance_data_available || 0);
-            var planConfigPolicyVersion = snapshot.cleanup_plan_snapshot_config_policy_version != null
-                ? Number(snapshot.cleanup_plan_snapshot_config_policy_version)
-                : (plan.apn_policy_version || 1);
-            var planEffectiveAllowlist = snapshot.cleanup_plan_snapshot_effective_allowlist
-                ? snapshot.cleanup_plan_snapshot_effective_allowlist.slice()
-                : ((plan.effective_apn_allowlist || []).slice());
+            // Use confirmed plan from token as the snapshot
+            var planApn = confirmedPlan.normalized_apn || "";
+            var planLastActivity = confirmedPlan.session_last_update_at || "";
+            var planSessionState = confirmedPlan.session_state || "";
+            var planResCount = confirmedPlan.target_active_reservation_count || 0;
+            var planResBytes = confirmedPlan.target_active_reserved_octets || 0;
+            var planSubResCount = confirmedPlan.subscriber_active_reservation_count || 0;
+            var planSubResSum = confirmedPlan.subscriber_active_reserved_sum || 0;
+            var planNonTargetResCount = confirmedPlan.non_target_active_reservation_count || 0;
+            var planNonTargetResSum = confirmedPlan.non_target_active_reserved_sum || 0;
+            var planBalVersion = confirmedPlan.balance_version || 0;
+            var planBalReserved = confirmedPlan.balance_data_reserved || 0;
+            var planBalAvailable = confirmedPlan.balance_data_available || 0;
+            var planConfigPolicyVersion = confirmedPlan.cleanup_apn_policy_version || 1;
+            var planEffectiveAllowlist = (confirmedPlan.effective_apn_allowlist || []).slice();
 
             // --- 1. APN change ---
             if (currentSession) {
@@ -902,7 +1111,6 @@
             }
 
             // --- 2. Decision change ---
-            // Decision depends on reservation state; re-derive from current reservations
             var curReservations = db.ocs_reservations.find({
                 session_id: SESSION_ID, state: "active"
             }).toArray();
@@ -911,7 +1119,6 @@
             for (var ci = 0; ci < curReservations.length; ci++) {
                 curResBytes += Number(curReservations[ci].reserved_octets || 0);
             }
-            // Subscriber-level reservation
             var curImsiReservations = db.ocs_reservations.find({
                 imsi: session.imsi, state: "active"
             }).toArray();
@@ -923,7 +1130,6 @@
             var curNonTargetResCount = curSubResCount - curResCount;
             var curNonTargetResSum = curSubResSum - curResBytes;
 
-            // Decision would change if reservation state changed
             if ((curResCount === 0 && planResCount > 0) ||
                 (curResCount > 0 && planResCount === 0)) {
                 changeDimensions.push("CLEANUP_DECISION_CHANGED");
@@ -990,9 +1196,8 @@
                 if (curPolicyVersion !== planConfigPolicyVersion) {
                     changeDimensions.push("APN_POLICY_CHANGED");
                 }
-                // Re-derive effective allowlist from current config using plan's decision
                 var curEffectiveAllowlist = [];
-                var planDecision = snapshot.cleanup_plan_snapshot_final_decision || plan.final_decision || "";
+                var planDecision = confirmedPlan.final_decision || "";
                 if (planDecision === "SESSION_ONLY" && currentApnConfig.session_only_apn_allowlist_set) {
                     curEffectiveAllowlist = (currentApnConfig.session_only_apn_allowlist || []).slice();
                 } else if (planDecision === "SAFE" && currentApnConfig.safe_cleanup_apn_allowlist_set) {
@@ -1031,7 +1236,7 @@
             }
             print("");
             print("Database state changed since Plan was generated.");
-            print("Re-run with OCS_PLAN=1 to get a new Plan Hash.");
+            print("Re-run with OCS_PLAN=1 to get a new Plan Hash and Token.");
             print("");
             print("database_writes: 0");
             quit(1);
@@ -1199,6 +1404,7 @@
          skipToStage === "EVENT_WRITTEN");
     var skipEvent = RESUME_MODE && skipToStage &&
         (skipToStage === "EVENT_WRITTEN");
+    var stageUpdatedToEventWritten = false;
 
     // Use frozen decision for resume mode
     var effectiveDecision = (RESUME_MODE && frozenDecision) ? frozenDecision : decision;
@@ -1517,8 +1723,30 @@
 
     // ========== STEP 14: WRITE LIFECYCLE EVENT ==========
 
-    if (skipEvent) {
-        info("Resume: skipping lifecycle event write (already done)");
+    // Event idempotency: check if event already exists for this session+token
+    var existingEvent = db.ocs_events.findOne({
+        session_id: SESSION_ID,
+        cleanup_token: cleanupToken,
+        event_type: "session_lifecycle_close"
+    });
+
+    if (skipEvent || existingEvent) {
+        if (existingEvent) {
+            info("Resume: lifecycle event already exists (idempotent skip)");
+            // Still update stage if it's not yet EVENT_WRITTEN
+            if (skipToStage !== "EVENT_WRITTEN") {
+                db.ocs_sessions.updateOne(
+                    {session_id: SESSION_ID, cleanup_token: cleanupToken},
+                    {$set: {
+                        cleanup_stage: "EVENT_WRITTEN",
+                        cleanup_updated_at: getIso8601(applyTime)
+                    }}
+                );
+                stageUpdatedToEventWritten = true;
+            }
+        } else {
+            info("Resume: skipping lifecycle event write (already done)");
+        }
     } else {
     // Use frozen decision for resume mode if available
     var eventDecision = (RESUME_MODE && frozenDecision) ? frozenDecision : decision;
@@ -1585,6 +1813,7 @@
             cleanup_updated_at: getIso8601(applyTime)
         }}
     );
+    stageUpdatedToEventWritten = true;
     } // end of !skipEvent else
 
     // ========== STEP 15: VERIFY INVARIANT ==========
@@ -1636,10 +1865,10 @@
     print("result: success");
     {
         var dbWrites = {
-            session_modified: (skipSession ? 0 : 1),
+            session_modified: (skipSession && !stageUpdatedToEventWritten ? 0 : 1),
             reservation_modified: 0,
             balance_modified: 0,
-            event_inserted: (skipEvent ? 0 : 1),
+            event_inserted: ((skipEvent || existingEvent) ? 0 : 1),
             usage_inserted: 0,
             total_writes: 0
         };

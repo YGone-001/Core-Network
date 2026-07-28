@@ -866,6 +866,17 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
         return false;
     }
 
+    /* Step 1b: Write frozen decision fields for recovery */
+    ocs_db_write_claim_frozen_fields(plan->session_id, token,
+            decision_str(plan->decision),
+            plan->normalized_apn,
+            plan->cleanup_apn_policy_name,
+            plan->cleanup_apn_policy_version,
+            plan->cleanup_apn_allowed,
+            plan->active_reservation_count,
+            plan->active_reservation_bytes,
+            0 /* balance_version: not tracked in plan */);
+
     /* Step 2: Re-verify APN hasn't changed after claim */
     {
         /* Read current session APN from MongoDB to verify it hasn't changed */
@@ -1438,15 +1449,101 @@ static void recover_closing_sessions(void)
             }
         }
 
-        /* Check if session was already closed (e.g. by CCR-T) */
+        /* Read frozen decision fields for recovery */
         {
+            char frozen_decision[32] = "";
             char current_state[16] = "";
             int session_already_closed;
+            bool event_already_written = false;
+
+            {
+                ocs_context_t *ctx = ocs_self();
+                bson_t *query = BCON_NEW("session_id", BCON_UTF8(s->session_id));
+                bson_t *opts = BCON_NEW("limit", BCON_INT64(1));
+                mongoc_cursor_t *cursor;
+                const bson_t *doc = NULL;
+                bson_iter_t iter;
+
+                ogs_thread_mutex_lock(&ctx->db_lock);
+                cursor = mongoc_collection_find_with_opts(
+                        (mongoc_collection_t *)ocs_db_get_session_coll(),
+                        query, opts, NULL);
+                if (mongoc_cursor_next(cursor, &doc)) {
+                    if (bson_iter_init_find(&iter, doc, "cleanup_decision") &&
+                        BSON_ITER_HOLDS_UTF8(&iter))
+                        ogs_cpystrn(frozen_decision, bson_iter_utf8(&iter, NULL),
+                                sizeof(frozen_decision));
+                }
+                mongoc_cursor_destroy(cursor);
+                ogs_thread_mutex_unlock(&ctx->db_lock);
+                bson_destroy(query);
+                bson_destroy(opts);
+            }
+
+            /* Use frozen decision if available, fallback to SAFE */
+            const char *recovery_decision = frozen_decision[0] ? frozen_decision : "SAFE";
 
             ocs_db_get_session_state(s->session_id,
                     current_state, sizeof(current_state));
             session_already_closed =
                     (strcmp(current_state, "closed") == 0) ? 1 : 0;
+
+            /* Check if event already exists (idempotency) */
+            {
+                ocs_context_t *ctx = ocs_self();
+                bson_t *query = BCON_NEW(
+                        "session_id", BCON_UTF8(s->session_id),
+                        "cleanup_token", BCON_UTF8(cleanup_token),
+                        "event_type", BCON_UTF8("session_lifecycle_close"));
+                mongoc_cursor_t *cursor;
+                const bson_t *doc = NULL;
+
+                ogs_thread_mutex_lock(&ctx->db_lock);
+                cursor = mongoc_collection_find_with_opts(
+                        (mongoc_collection_t *)ocs_db_get_event_coll(),
+                        query, NULL, NULL);
+                if (mongoc_cursor_next(cursor, &doc))
+                    event_already_written = true;
+                mongoc_cursor_destroy(cursor);
+                ogs_thread_mutex_unlock(&ctx->db_lock);
+                bson_destroy(query);
+            }
+
+            /* Decision re-validation for CLAIMED stage:
+             * Re-check current reservation conditions against frozen decision.
+             * Only for sessions still in "closing" state (not already closed). */
+            if (strcmp(cleanup_stage, "CLAIMED") == 0 && !session_already_closed) {
+                int cur_res_count = 0;
+                int64_t cur_res_bytes = 0;
+
+                ocs_db_count_active_reservations_for_session(
+                        s->session_id, &cur_res_count, &cur_res_bytes);
+
+                if (strcmp(recovery_decision, "SESSION_ONLY") == 0 &&
+                    cur_res_count > 0) {
+                    /* Frozen SESSION_ONLY but reservation appeared */
+                    ogs_warn("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
+                             "session=%s frozen_decision=SESSION_ONLY "
+                             "current_reservations=%d "
+                             "reason=CLEANUP_DECISION_CHANGED",
+                            s->session_id, cur_res_count);
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "RECOVERY_BLOCKED");
+                    continue;
+                }
+                if (strcmp(recovery_decision, "SAFE") == 0 &&
+                    cur_res_count == 0) {
+                    /* Frozen SAFE but reservation disappeared — decision changed */
+                    ogs_warn("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
+                             "session=%s frozen_decision=SAFE "
+                             "current_reservations=%d "
+                             "reason=CLEANUP_DECISION_CHANGED",
+                            s->session_id, cur_res_count);
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "RECOVERY_BLOCKED");
+                    continue;
+                }
+            }
 
             /* Resume based on cleanup_stage */
             if (strcmp(cleanup_stage, "CLAIMED") == 0) {
@@ -1458,9 +1555,6 @@ static void recover_closing_sessions(void)
                         s->session_id, &res_count, &res_bytes);
 
                 if (session_already_closed && res_count > 0) {
-                    /* Session closed by CCR-T but reservation still active.
-                     * This is a recovery block — can't safely release
-                     * reservation without lifecycle ownership. */
                     ogs_error("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
                               "session=%s state=closed stage=CLAIMED "
                               "active_reservations=%d "
@@ -1475,7 +1569,8 @@ static void recover_closing_sessions(void)
                             0, "failed",
                             "SESSION_CLOSED_BEFORE_RESERVATION_RELEASE");
                 } else {
-                    if (res_count > 0) {
+                    if (res_count > 0 &&
+                        strcmp(recovery_decision, "SESSION_ONLY") != 0) {
                         ocs_db_release_active_reservation(
                                 s->imsi, s->session_id, s->apn);
                         ocs_db_close_reservations_by_session(s->session_id);
@@ -1491,18 +1586,21 @@ static void recover_closing_sessions(void)
                     ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                             "SESSION_CLOSED");
 
-                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
-                            cleanup_token,
-                            "session_lifecycle_close", "recovery",
-                            "SAFE", "INACTIVITY_TIMEOUT",
-                            res_bytes, "success", NULL);
+                    if (!event_already_written) {
+                        ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                                cleanup_token,
+                                "session_lifecycle_close", "recovery",
+                                recovery_decision, "INACTIVITY_TIMEOUT",
+                                res_bytes, "success", NULL);
+                    }
                     ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                             "EVENT_WRITTEN");
 
                     ocs_metrics_inst_global_inc(
                             OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                     ogs_info("[ocs] lifecycle recovery: session=%s "
-                             "resumed from CLAIMED", s->session_id);
+                             "resumed from CLAIMED decision=%s",
+                            s->session_id, recovery_decision);
                 }
 
             } else if (strcmp(cleanup_stage, "RESERVATION_CLOSED") == 0) {
@@ -1513,17 +1611,20 @@ static void recover_closing_sessions(void)
                 }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "SESSION_CLOSED");
-                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
-                        cleanup_token,
-                        "session_lifecycle_close", "recovery",
-                        "SAFE", "INACTIVITY_TIMEOUT",
-                        0, "success", NULL);
+                if (!event_already_written) {
+                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                            cleanup_token,
+                            "session_lifecycle_close", "recovery",
+                            recovery_decision, "INACTIVITY_TIMEOUT",
+                            0, "success", NULL);
+                }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "EVENT_WRITTEN");
                 ocs_metrics_inst_global_inc(
                         OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                 ogs_info("[ocs] lifecycle recovery: session=%s "
-                         "resumed from RESERVATION_CLOSED", s->session_id);
+                         "resumed from RESERVATION_CLOSED decision=%s",
+                        s->session_id, recovery_decision);
 
             } else if (strcmp(cleanup_stage, "BALANCE_UPDATED") == 0) {
                 if (!session_already_closed) {
@@ -1531,30 +1632,37 @@ static void recover_closing_sessions(void)
                 }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "SESSION_CLOSED");
-                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
-                        cleanup_token,
-                        "session_lifecycle_close", "recovery",
-                        "SAFE", "INACTIVITY_TIMEOUT",
-                        0, "success", NULL);
+                if (!event_already_written) {
+                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                            cleanup_token,
+                            "session_lifecycle_close", "recovery",
+                            recovery_decision, "INACTIVITY_TIMEOUT",
+                            0, "success", NULL);
+                }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "EVENT_WRITTEN");
                 ocs_metrics_inst_global_inc(
                         OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                 ogs_info("[ocs] lifecycle recovery: session=%s "
-                         "resumed from BALANCE_UPDATED", s->session_id);
+                         "resumed from BALANCE_UPDATED decision=%s",
+                        s->session_id, recovery_decision);
 
             } else if (strcmp(cleanup_stage, "SESSION_CLOSED") == 0) {
-                ocs_db_write_lifecycle_event(s->imsi, s->session_id,
-                        cleanup_token,
-                        "session_lifecycle_close", "recovery",
-                        "SAFE", "INACTIVITY_TIMEOUT",
-                        0, "success", NULL);
+                /* SESSION_CLOSED but event not written — idempotent event write */
+                if (!event_already_written) {
+                    ocs_db_write_lifecycle_event(s->imsi, s->session_id,
+                            cleanup_token,
+                            "session_lifecycle_close", "recovery",
+                            recovery_decision, "INACTIVITY_TIMEOUT",
+                            0, "success", NULL);
+                }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "EVENT_WRITTEN");
                 ocs_metrics_inst_global_inc(
                         OCS_METR_GLOB_CTR_LIFECYCLE_RECOVERED);
                 ogs_info("[ocs] lifecycle recovery: session=%s "
-                         "resumed from SESSION_CLOSED", s->session_id);
+                         "resumed from SESSION_CLOSED decision=%s",
+                        s->session_id, recovery_decision);
 
             } else if (strcmp(cleanup_stage, "EVENT_WRITTEN") == 0) {
                 if (!session_already_closed) {

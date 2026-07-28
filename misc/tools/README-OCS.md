@@ -453,34 +453,48 @@ check_rules 输出 JSON：
 ### 命令
 
 ```bash
-# Plan 模式（只读，预览清理计划，获取 plan_hash）
+# Plan 模式（严格只读，零数据库写入，获取 plan_hash 和 plan_token）
 OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_PLAN=1 OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 
-# 复制输出的 plan_hash，然后 Apply
+# 复制输出的 plan_hash 和 plan_token，然后 Apply
 OCS_SESSION_ID="pgw.localdomain;123456;789" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="pgw.localdomain;123456;789" \
   OCS_CONFIRM_PLAN_HASH="<plan 输出的 SHA-256>" \
+  OCS_CONFIRM_PLAN_TOKEN="<plan 输出的 token>" \
   OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 ```
 
+### Plan Token
+
+Plan 模式生成无状态 `plan_token`（Base64URL 编码的 canonical plan JSON + SHA-256 完整性校验）。
+
+- PLAN 严格只读，不写入任何数据库字段
+- Token 包含 Plan 时刻的完整快照，用于 Apply 时变化检测
+- Token 不存储到数据库，仅由操作员保管
+- Token 有效期由数据库状态自然决定：状态变化 → Hash 变化 → Token 自动失效
+- Token 仅用于人工 cleanup，C periodic worker 不使用 Token
+
 ### Plan Binding
 
-Apply 必须携带 Plan 输出的 `plan_hash`（SHA-256）。工具会重新计算当前 Plan Hash 并比较：
-- Hash 不一致时数据库零写入，输出 `PLAN_HASH_MISMATCH` 和 `changed_dimensions`
-- 任何数据库状态变化（APN、decision、reservation、balance、policy）都会导致 Hash 变化
-- 必须重新 Plan 获取新 Hash 后才能 Apply
+Apply 必须同时携带 `plan_hash` 和 `plan_token`。工具会：
+1. 解析 Token，验证格式和完整性
+2. 比较 Token 中的 `plan_hash` 与 `OCS_CONFIRM_PLAN_HASH`
+3. 从 Token 提取 confirmed_plan 快照
+4. 重新计算当前 Plan 并与 confirmed_plan 比较
+5. Hash 不一致时零写入，输出 `PLAN_HASH_MISMATCH` 和 `changed_dimensions`
 
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `OCS_SESSION_ID` | (无) | 目标 session_id（必填） |
-| `OCS_PLAN` | (无) | 设为 `1` 进入 plan 模式（只读） |
+| `OCS_PLAN` | (无) | 设为 `1` 进入 plan 模式（严格只读） |
 | `OCS_APPLY` | (无) | 设为 `1` 进入 apply 模式（执行） |
 | `OCS_CONFIRM_SESSION_ID` | (无) | apply 模式时必须与 `OCS_SESSION_ID` 一致 |
 | `OCS_CONFIRM_PLAN_HASH` | (无) | apply 模式时必须提供 plan 输出的 SHA-256 Hash |
+| `OCS_CONFIRM_PLAN_TOKEN` | (无) | apply 模式时必须提供 plan 输出的 token |
 | `OCS_TEST_MODE` | (无) | 设为 `1` 允许 `lifecycle-test-*` 前缀的 session |
 
 ### 状态机
@@ -504,10 +518,39 @@ cleanup_stage:  CLAIMED → RESERVATION_CLOSED → BALANCE_UPDATED → SESSION_C
 | SESSION_CLOSED | session state=closed | 关闭会话 |
 | EVENT_WRITTEN | 写入 ocs_events | 审计记录 `session_lifecycle_close` |
 
+### 写入矩阵（database_writes）
+
+三种 Decision 的实际 MongoDB 文档写入：
+
+| Decision | session | reservation | balance | event | usage | total |
+|----------|:---:|:---:|:---:|:---:|:---:|:---:|
+| SESSION_ONLY | 1 | 0 | 0 | 1 | 0 | **2** |
+| SAFE | 1 | 1 | 1 | 1 | 0 | **4** |
+| ORPHAN | 1 | 1 | 0 | 1 | 0 | **3** |
+
+`total_writes` = 五个布尔字段之和。SESSION_ONLY 不修改 Reservation 或 Balance。
+
+### Claim 后 Decision 重校验
+
+Resume 路径会重新读取当前条件，重新计算业务 Decision，与冻结 `cleanup_decision` 比较：
+
+- SESSION_ONLY → 新增 active Reservation → `RECOVERY_BLOCKED (CLEANUP_DECISION_CHANGED)`
+- SAFE → Reservation 消失 → 降级为 SESSION_ONLY 继续
+- 配置变化（APN allowlist 删除）→ 使用冻结策略恢复
+
+### SESSION_CLOSED Event 恢复
+
+`state=closed, cleanup_stage=SESSION_CLOSED` 时，Resume 会：
+
+1. 检查 Event 是否已存在（幂等）
+2. 如不存在，使用冻结 Decision 写入 Event
+3. 更新 `cleanup_stage` 为 `EVENT_WRITTEN`
+
 ### 幂等性
 
 - 已 closed 的 session 重复 apply 返回 `ALREADY_CLOSED`，不修改数据库
 - cleanup_stage 卡在中间状态时，重新 apply 会从断点继续
+- Event 写入使用 session_id + cleanup_token 幂等检查，不产生重复 Event
 
 ### 安全规则
 

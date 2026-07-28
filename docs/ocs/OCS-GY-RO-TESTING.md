@@ -713,27 +713,35 @@ mongosh open5gs --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"
 
 ### 12.7 Plan Binding 测试
 
-Plan Hash 强制 Apply 必须使用 Plan 输出的 SHA-256 Hash。任何数据库状态变化都会导致 Hash 不匹配。
+Plan 严格只读（零数据库写入），生成无状态 `plan_token`。Apply 必须同时携带 `plan_hash` 和 `plan_token`。
 
 ```bash
 # Test 1: 正常 Plan + Apply
-HASH=$(OCS_SESSION_ID="lifecycle-test-xxx" OCS_PLAN=1 OCS_TEST_MODE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js 2>&1 | grep '^plan_hash:' | awk '{print $2}')
+PLAN_OUT=$(OCS_SESSION_ID="lifecycle-test-xxx" OCS_PLAN=1 OCS_TEST_MODE=1 \
+  mongosh open5gs misc/tools/ocs-session-cleanup.js 2>&1)
+HASH=$(echo "$PLAN_OUT" | grep '^plan_hash:' | awk '{print $2}')
+TOKEN=$(echo "$PLAN_OUT" | grep '^plan_token:' | awk '{print $2}')
 
 OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
-  OCS_CONFIRM_PLAN_HASH="$HASH" OCS_TEST_MODE=1 \
+  OCS_CONFIRM_PLAN_HASH="$HASH" \
+  OCS_CONFIRM_PLAN_TOKEN="$TOKEN" \
+  OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 
-# Test 2: 缺少 Plan Hash（预期 MISSING_PLAN_HASH）
+# Test 2: 缺少 Token（预期 MISSING_PLAN_TOKEN）
 OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
-  OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" OCS_TEST_MODE=1 \
+  OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
+  OCS_CONFIRM_PLAN_HASH="$HASH" \
+  OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 
 # Test 3: 错误 Hash（预期 PLAN_HASH_MISMATCH）
 OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
-  OCS_CONFIRM_PLAN_HASH="0000...0000" OCS_TEST_MODE=1 \
+  OCS_CONFIRM_PLAN_HASH="0000...0000" \
+  OCS_CONFIRM_PLAN_TOKEN="$TOKEN" \
+  OCS_TEST_MODE=1 \
   mongosh open5gs misc/tools/ocs-session-cleanup.js
 
 # Test 4: Claim 后 APN 变化（预期 RECOVERY_BLOCKED / SESSION_APN_CHANGED）
@@ -744,9 +752,63 @@ OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
 
 预期：
 - Test 1: `result: success`, `database_writes > 0`
-- Test 2: `reason: MISSING_PLAN_HASH`, `database_writes: 0`
+- Test 2: `reason: MISSING_PLAN_TOKEN`, `database_writes: 0`
 - Test 3: `reason: PLAN_HASH_MISMATCH`, `database_writes: 0`
 - Test 4: `reason: SESSION_APN_CHANGED`, `database_writes: 0`
+
+### 12.8 Claim 后 Decision 重校验测试
+
+```bash
+# Test 5: Claim SESSION_ONLY → 新增 Reservation → Resume（预期 RECOVERY_BLOCKED）
+# 1. 创建 SESSION_ONLY 条件（resCount=0, reserved=0）
+# 2. Plan + Apply（Claim 成功，SESSION_ONLY 写入 total_writes=2）
+# 3. 重置 session 到 state=closing, cleanup_stage=CLAIMED
+# 4. 插入新 active Reservation
+# 5. 再次 Apply（Resume）
+# 预期: RECOVERY_BLOCKED, CLEANUP_DECISION_CHANGED
+# frozen_decision=SESSION_ONLY, current_decision=SAFE, database_writes=0
+
+# Test 6: Claim SAFE → Reservation 消失 → Resume（降级 SESSION_ONLY）
+# 1. 创建 SAFE 条件（resCount=1, reserved 匹配 balance）
+# 2. Plan + Apply（Claim 成功）
+# 3. 重置 session 到 CLAIMED
+# 4. 删除 Reservation
+# 5. Resume
+# 预期: 降级为 SESSION_ONLY 继续执行
+```
+
+### 12.9 SESSION_CLOSED Event 恢复测试
+
+```bash
+# Test 7: SESSION_CLOSED 缺 Event → 写入 Event
+# 1. 插入 session: state=closed, cleanup_stage=SESSION_CLOSED, cleanup_token 存在
+# 2. 不插入 Event
+# 3. Apply（Resume）
+# 预期: 写入 Event, cleanup_stage=EVENT_WRITTEN
+# database_writes: session_modified=1, event_inserted=1, total_writes=2
+
+# Test 8: SESSION_CLOSED Event 已存在 → 仅更新 stage
+# 1. 插入 session: state=closed, cleanup_stage=SESSION_CLOSED
+# 2. 预插入 Event
+# 3. Apply（Resume）
+# 预期: 仅更新 cleanup_stage=EVENT_WRITTEN
+# database_writes: session_modified=1, event_inserted=0, total_writes=1
+
+# Test 9: EVENT_WRITTEN 重复恢复
+# 1. session: state=closed, cleanup_stage=EVENT_WRITTEN
+# 2. Apply
+# 预期: ALREADY_CLOSED, database_writes=0
+```
+
+### 12.10 写入矩阵验证
+
+三种 Decision 的 `database_writes` 必须精确匹配：
+
+| Decision | session | reservation | balance | event | usage | total |
+|----------|:---:|:---:|:---:|:---:|:---:|:---:|
+| SESSION_ONLY | 1 | 0 | 0 | 1 | 0 | 2 |
+| SAFE | 1 | 1 | 1 | 1 | 0 | 4 |
+| ORPHAN | 1 | 1 | 0 | 1 | 0 | 3 |
 
 ---
 

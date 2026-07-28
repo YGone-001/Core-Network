@@ -377,6 +377,8 @@ print("invariant_ok:", sum == b.data_total);
 | `cleanup_expected_reserved_octets` | int64 | | 冻结的预期 reserved_octets（Claim 时写入）。 | `0` |
 | `cleanup_expected_balance_version` | int64 | | 冻结的预期 balance version（Claim 时写入）。 | `1` |
 
+注：C periodic worker 和 JS CLI 均在 Claim 成功后写入上述冻结字段。恢复路径使用 `cleanup_decision` 而非重新计算。
+
 ### 生命周期
 
 ```

@@ -1193,16 +1193,37 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 - 清理恢复过程中发现 balance 不一致
 - 恢复操作无法安全继续
 - `SESSION_APN_CHANGED`：Claim 后 session APN 发生变化
+- `CLEANUP_DECISION_CHANGED`：Claim 后业务条件变化导致 Decision 改变
+  - 例：Claim 时 SESSION_ONLY（无 Reservation），恢复时新增了 active Reservation → 当前应为 SAFE
+  - 例：Claim 时 SAFE，恢复时 Reservation 消失 → 降级为 SESSION_ONLY
 
 **修复方向**：
 - 检查 balance invariant
 - 使用 `ocs-adjust-balance.js` 修正余额
 - 重新执行 apply 尝试恢复
 - 如果是 `SESSION_APN_CHANGED`，APN 在 Claim 后不可变，必须人工干预
+- 如果是 `CLEANUP_DECISION_CHANGED`，说明 Claim 后有新的业务活动（CCR-U/CCR-T 或外部操作）
+- 重新运行 Plan 获取新 Token，再执行 Apply
+
+**注意**：
+- 运行配置变化（如 APN allowlist 删除）可使用冻结策略恢复，不触发 RECOVERY_BLOCKED
+- 业务状态变化（Reservation 增减、Balance 变化）必须阻塞
 
 ---
 
-## 39. MISSING_PLAN_HASH
+## 39. MISSING_PLAN_TOKEN
+
+**现象**：`ocs-session-cleanup.js` apply 返回 `CONFIRMATION_REQUIRED` / `MISSING_PLAN_TOKEN`。
+
+**原因**：Apply 模式未提供 `OCS_CONFIRM_PLAN_TOKEN`。
+
+**修复方向**：
+- 先执行 `OCS_PLAN=1` 获取 `plan_hash` 和 `plan_token`
+- 将 `plan_token` 传入 `OCS_CONFIRM_PLAN_TOKEN`
+
+---
+
+## 40. MISSING_PLAN_HASH
 
 **现象**：`ocs-session-cleanup.js` apply 返回 `CONFIRMATION_REQUIRED` / `MISSING_PLAN_HASH`。
 
@@ -1214,7 +1235,7 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 
 ---
 
-## 40. PLAN_HASH_MISMATCH
+## 41. PLAN_HASH_MISMATCH
 
 **现象**：`ocs-session-cleanup.js` apply 返回 `PLAN_HASH_MISMATCH`。
 
@@ -1222,8 +1243,8 @@ curl -s "http://127.0.0.17:9090/reservation-info?session_id=<SESSION_ID>" | jq .
 
 **修复方向**：
 - 检查 `changed_dimensions` 输出确定变化原因
-- 重新执行 `OCS_PLAN=1` 获取新 Hash
-- 使用新 Hash 重新 Apply
+- 重新执行 `OCS_PLAN=1` 获取新 Hash 和 Token
+- 使用新 Hash 和 Token 重新 Apply
 
 ---
 

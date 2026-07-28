@@ -486,6 +486,22 @@ int ocs_db_update_cleanup_stage(const char *session_id,
         const char *cleanup_token, const char *stage);
 
 /*
+ * Write frozen decision fields on a claimed session.
+ * Called after claim to persist decision evidence for recovery.
+ * Filters by session_id and cleanup_token for concurrency safety.
+ */
+int ocs_db_write_claim_frozen_fields(const char *session_id,
+        const char *cleanup_token,
+        const char *cleanup_decision,
+        const char *cleanup_apn,
+        const char *cleanup_apn_policy_name,
+        int cleanup_apn_policy_version,
+        bool cleanup_apn_allowed,
+        int expected_reservation_count,
+        int64_t expected_reserved_octets,
+        int64_t expected_balance_version);
+
+/*
  * Find sessions in "closing" state (for recovery of interrupted cleanups).
  * Returns sessions that have cleanup_token set and state="closing".
  */
