@@ -450,6 +450,42 @@ check_rules 输出 JSON：
 - APN 规范化：去除首尾空格，转小写，精确比较
 - 不支持通配符或子串匹配
 
+### Lifecycle Marker 与 Schema Version
+
+`ocs-session-cleanup.js` **不直接读取 `ocs.yaml`**。它读取 MongoDB `ocs_config` collection 中的 **effective lifecycle marker**。
+
+Marker 由 OCS 进程启动时写入，包含：
+
+| 字段 | 说明 |
+|------|------|
+| `schema_version` | 配置 schema 版本（1=v1 legacy, 2=v2） |
+| `config_source` | 配置来源（`"v1_legacy"` 或 `"v2"`） |
+| `enabled` | lifecycle 总开关 |
+| `dry_run` | 只读模式 |
+| `allow_manual_cleanup` | 手动清理开关 |
+| `session_only_apn_allowlist` | SESSION_ONLY APN 列表 |
+| `safe_cleanup_apn_allowlist` | SAFE APN 列表 |
+| `orphan_reconcile_apn_allowlist` | ORPHAN APN 列表 |
+
+**v1 和 v2 对 JS 工具透明**：无论 `ocs.yaml` 使用 v1 flat 还是 v2 nested schema，marker 中的 effective 值格式相同。
+
+**fail closed**：marker 缺失或 `allow_manual_cleanup=false` 时，JS 工具拒绝执行。
+
+**v2 推荐配置**：
+
+```yaml
+session_lifecycle:
+  schema_version: 2
+  enabled: true
+  execution:
+    manual_enabled: true   # 允许 JS CLI 手动清理
+  policies:
+    session_only:
+      apns: [internet]
+```
+
+**v1 已 deprecated**：启动时输出警告，建议迁移到 v2。
+
 ### 命令
 
 ```bash

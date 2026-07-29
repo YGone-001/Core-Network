@@ -578,7 +578,8 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         bool session_only_set,
         const char safe_apn[][100], int safe_count, bool safe_set,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
-        int apn_policy_version, int scan_interval);
+        int apn_policy_version, int scan_interval,
+        int schema_version, const char *config_source);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

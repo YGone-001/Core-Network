@@ -341,79 +341,132 @@ OCS 内置一个 session lifecycle scanner，可在启动时扫描 active sessio
 
 ### ocs.yaml 配置
 
-在 `ocs.gy` 下添加 `session_lifecycle` 段：
-
-```yaml
-ocs:
-  gy:
-    enabled: true
-    quota_per_grant: 10485760
-    validity_time: 300
-    volume_threshold: 8388608
-
-    session_lifecycle:
-      enabled: true
-      dry_run: true
-      startup_scan: true
-      periodic_scan: false
-      inactivity_timeout: 3600
-      very_stale_timeout: 86400
-      max_lifetime: 86400
-      fui_grace_timeout: 300
-      scan_interval: 600
-```
-
-### 参数说明
-
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `enabled` | false | 是否启用 session lifecycle scanner |
-| `dry_run` | true | dry-run 模式下不写入数据库，仅记录扫描结果 |
-| `startup_scan` | true | OCS 启动时执行一次扫描 |
-| `periodic_scan` | false | 是否启用周期扫描（当前建议保持 false） |
-| `inactivity_timeout` | 3600 | 超过此秒数无活动的 session 标记为 suspect |
-| `very_stale_timeout` | 86400 | 超过此秒数无活动的 session 标记为 very_stale |
-| `max_lifetime` | 86400 | session 最大生存时间（秒） |
-| `fui_grace_timeout` | 300 | FUI (Final-Unit-Indication) 后的宽限期（秒） |
-| `scan_interval` | 600 | 周期扫描间隔（秒），仅 periodic_scan=true 时生效 |
-| `allow_manual_cleanup` | false | 是否允许 CLI 手动清理单个 session（需配合 `ocs-session-cleanup.js`） |
-| `cleanup_apn_allowlist` | ["internet"] | 旧版统一 APN 白名单（所有决策共用，v1 回退） |
-| `session_only_apn_allowlist` | — | SESSION_ONLY 决策专用 APN 白名单（可选） |
-| `safe_cleanup_apn_allowlist` | — | SAFE 决策专用 APN 白名单（可选） |
-| `orphan_reconcile_apn_allowlist` | — | ORPHAN_RESERVATION_RECONCILE 决策专用 APN 白名单（可选） |
-
-### APN 执行门禁（Decision-Level APN Policy）
-
-APN 门禁控制哪些 APN 的 session 可以被 lifecycle cleanup。支持两种策略版本：
-
-**v1（Legacy Unified）**：只配置 `cleanup_apn_allowlist`，所有决策共用同一列表。
-
-**v2（Decision-Level）**：为每种决策配置独立的 APN 白名单，未配置的决策回退到 `cleanup_apn_allowlist`。
-
-**回退规则**：
-1. 决策专用列表已配置（`_set=true`）→ 使用专用列表
-2. 决策专用列表未配置（`_set=false`）→ 回退到 `cleanup_apn_allowlist`
-3. `cleanup_apn_allowlist` 未配置 → 默认只允许 `internet`
-
-**显式空列表**：`session_only_apn_allowlist: []` 表示拒绝所有 APN（不回退）。
-
-**配置示例**：
+#### v2 Schema（推荐）
 
 ```yaml
 session_lifecycle:
-  # v1: 所有决策共用
+  schema_version: 2
+  enabled: true
+
+  scan:
+    startup: true
+    interval: 0
+
+  execution:
+    dry_run: true
+    manual_enabled: false
+    automatic_enabled: false
+    max_per_scan: 1
+
+  thresholds:
+    inactivity: 3600
+    very_stale: 86400
+    max_lifetime: 86400
+    confirmation_scans: 2
+
+  recovery:
+    closing_timeout: 300
+
+  policies:
+    session_only:
+      enabled: true
+      automatic: false
+      apns:
+        - internet
+
+    safe:
+      enabled: true
+      automatic: false
+      apns:
+        - internet
+
+    orphan_reconcile:
+      enabled: false
+      automatic: false
+      apns:
+        - internet
+
+#  advanced:
+#    fui_grace_timeout: 300
+#    cleanup_cooldown: 30
+#    blocked_backoff: 3600
+```
+
+#### v1 Legacy（仍然兼容，已废弃）
+
+```yaml
+session_lifecycle:
+  enabled: true
+  dry_run: true
+  startup_scan: true
+  periodic_scan: false
+  scan_interval: 600
+  allow_manual_cleanup: false
+  auto_cleanup_enabled: false
+  auto_cleanup_safe: true
+  auto_cleanup_session_only: true
+  startup_cleanup: false
+  startup_grace_period: 300
+  inactivity_timeout: 3600
+  very_stale_timeout: 86400
+  max_lifetime: 86400
+  fui_grace_timeout: 300
+  max_cleanup_per_scan: 1
+  cleanup_cooldown: 30
+  blocked_backoff: 3600
+  closing_recovery_timeout: 300
+  consecutive_stale_scans_required: 2
+  allow_orphan_reconciliation: false
   cleanup_apn_allowlist:
     - internet
-
-  # v2: 每种决策独立配置（可选）
-  session_only_apn_allowlist:
-    - internet
-  safe_cleanup_apn_allowlist:
-    - internet
-    - ims
-  orphan_reconcile_apn_allowlist:
-    - ims
 ```
+
+> **注意**：v1 legacy schema 已废弃，启动时会输出警告。建议迁移到 v2。
+
+### v2 参数说明
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `schema_version` | — | 必须为 `2`（v2 嵌套 schema） |
+| `enabled` | true | lifecycle 总开关 |
+| `scan.startup` | true | OCS 启动时执行一次只读扫描 |
+| `scan.interval` | 0 | 周期扫描间隔（秒），0=关闭周期扫描 |
+| `execution.dry_run` | true | 只读模式，不写数据库 |
+| `execution.manual_enabled` | false | 允许 CLI 手动清理 |
+| `execution.automatic_enabled` | false | 允许周期自动清理 |
+| `execution.max_per_scan` | 1 | 每次扫描最多清理 session 数 |
+| `thresholds.inactivity` | 3600 | 无活动超时（秒） |
+| `thresholds.very_stale` | 86400 | 极度过期超时（秒） |
+| `thresholds.max_lifetime` | 86400 | session 最大生存时间（秒） |
+| `thresholds.confirmation_scans` | 2 | 连续 stale 扫描次数要求 |
+| `recovery.closing_timeout` | 300 | closing 状态恢复超时（秒） |
+| `policies.*.enabled` | true | 该决策是否允许执行 |
+| `policies.*.automatic` | false | 该决策是否允许自动执行 |
+| `policies.*.apns` | ["internet"] | 允许的 APN 列表 |
+
+### 自动执行完整门禁
+
+自动 worker 实际写入必须**同时满足**：
+
+```
+session_lifecycle.enabled == true
+AND scan.interval > 0
+AND execution.dry_run == false
+AND execution.automatic_enabled == true
+AND policy.enabled == true
+AND policy.automatic == true
+AND APN allowed == true
+AND stale confirmation satisfied
+AND max_per_scan not exceeded
+```
+
+任一条件不满足 → 只扫描或 BLOCKED，数据库零写入。
+
+### APN 执行门禁（Decision-Level APN Policy）
+
+APN 门禁控制哪些 APN 的 session 可以被 lifecycle cleanup。v2 为每种决策配置独立的 APN 白名单。
+
+**显式空列表**：`apns: []` 表示拒绝所有 APN（不回退）。
 
 **默认行为**：
 - 配置缺失时，默认只允许 `internet`。

@@ -171,6 +171,8 @@ typedef struct ocs_lifecycle_summary_s {
  * Lifecycle configuration.
  */
 typedef struct ocs_lifecycle_config_s {
+    int schema_version;             /* 0=unspecified(v1), 2=v2 */
+    char config_source[16];         /* "v1_legacy" or "v2" */
     bool enabled;
     bool dry_run;
     bool startup_scan;
@@ -192,6 +194,8 @@ typedef struct ocs_lifecycle_config_s {
     int closing_recovery_timeout; /* seconds, default 300 */
     int consecutive_stale_scans_required; /* default 2; consecutive stale scans before auto-cleanup */
     bool allow_orphan_reconciliation; /* default false; allow orphan reservation reconcile */
+    bool session_only_enabled;      /* v2: policy.enabled for SESSION_ONLY */
+    bool safe_enabled;              /* v2: policy.enabled for SAFE */
     char auto_cleanup_test_prefix[64]; /* test prefix for isolation */
     char cleanup_apn_allowlist[16][100]; /* max 16 APNs, each max 100 bytes */
     int cleanup_apn_allowlist_count;    /* number of entries in allowlist */

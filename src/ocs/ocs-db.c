@@ -1280,6 +1280,8 @@ int ocs_db_write_lifecycle_config(bool enabled, bool dry_run,
     update = BCON_NEW(
             "$set",
             "{",
+                "schema_version", BCON_INT32(1),
+                "config_source", BCON_UTF8("v1_legacy"),
                 "enabled", BCON_BOOL(enabled),
                 "dry_run", BCON_BOOL(dry_run),
                 "periodic_scan", BCON_BOOL(periodic_scan),
@@ -1346,6 +1348,8 @@ int ocs_db_write_lifecycle_config_with_apn(bool enabled, bool dry_run,
     update = BCON_NEW(
             "$set",
             "{",
+                "schema_version", BCON_INT32(1),
+                "config_source", BCON_UTF8("v1_legacy"),
                 "enabled", BCON_BOOL(enabled),
                 "dry_run", BCON_BOOL(dry_run),
                 "periodic_scan", BCON_BOOL(periodic_scan),
@@ -1404,7 +1408,8 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         bool session_only_set,
         const char safe_apn[][100], int safe_count, bool safe_set,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
-        int apn_policy_version, int scan_interval)
+        int apn_policy_version, int scan_interval,
+        int schema_version, const char *config_source)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query = NULL;
@@ -1429,6 +1434,8 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
     update = BCON_NEW(
             "$set",
             "{",
+                "schema_version", BCON_INT32(schema_version),
+                "config_source", BCON_UTF8(config_source ? config_source : "unknown"),
                 "enabled", BCON_BOOL(enabled),
                 "dry_run", BCON_BOOL(dry_run),
                 "periodic_scan", BCON_BOOL(periodic_scan),
@@ -1468,10 +1475,10 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
     bson_destroy(orphan_arr);
 
     ogs_info("[ocs] lifecycle config v2 written to MongoDB: "
-             "enabled=%d dry_run=%d policy_version=%d "
-             "session_only_set=%d safe_set=%d orphan_set=%d",
-            enabled, dry_run, apn_policy_version,
-            session_only_set, safe_set, orphan_set);
+             "schema=%d source=%s enabled=%d dry_run=%d policy_version=%d",
+            schema_version,
+            config_source ? config_source : "unknown",
+            enabled, dry_run, apn_policy_version);
 
     return OGS_OK;
 }

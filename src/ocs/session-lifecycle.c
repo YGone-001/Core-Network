@@ -62,6 +62,8 @@
 #define MAX_SCAN_SESSIONS 1024
 
 static ocs_lifecycle_config_t lc_config = {
+    .schema_version = 0,
+    .config_source = "v1_legacy",
     .enabled = true,
     .dry_run = true,
     .startup_scan = true,
@@ -70,6 +72,8 @@ static ocs_lifecycle_config_t lc_config = {
     .auto_cleanup_enabled = false,
     .auto_cleanup_safe = true,
     .auto_cleanup_session_only = true,
+    .session_only_enabled = true,
+    .safe_enabled = true,
     .startup_cleanup = false,
     .startup_grace_period = DEFAULT_STARTUP_GRACE_PERIOD,
     .inactivity_timeout = DEFAULT_INACTIVITY_TIMEOUT,
@@ -314,6 +318,12 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
 
     switch (decision) {
     case OCS_CLEANUP_SESSION_ONLY:
+        if (!lc_config.session_only_enabled) {
+            policy_name = "session_only_disabled";
+            policy_version = 2;
+            allowed = false;
+            break;
+        }
         if (lc_config.session_only_apn_allowlist_set) {
             policy_name = "session_only_apn_allowlist";
             policy_version = 2;
@@ -330,6 +340,12 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
         break;
 
     case OCS_CLEANUP_SAFE:
+        if (!lc_config.safe_enabled) {
+            policy_name = "safe_disabled";
+            policy_version = 2;
+            allowed = false;
+            break;
+        }
         if (lc_config.safe_cleanup_apn_allowlist_set) {
             policy_name = "safe_cleanup_apn_allowlist";
             policy_version = 2;
@@ -346,6 +362,12 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
         break;
 
     case OCS_CLEANUP_ORPHAN_RECONCILE:
+        if (!lc_config.allow_orphan_reconciliation) {
+            policy_name = "orphan_disabled";
+            policy_version = 2;
+            allowed = false;
+            break;
+        }
         if (lc_config.orphan_reconcile_apn_allowlist_set) {
             policy_name = "orphan_reconcile_apn_allowlist";
             policy_version = 2;
@@ -1867,7 +1889,9 @@ void ocs_session_lifecycle_init(void)
                 lc_config.orphan_reconcile_apn_allowlist_count,
                 lc_config.orphan_reconcile_apn_allowlist_set,
                 lc_config.apn_policy_version,
-                lc_config.scan_interval);
+                lc_config.scan_interval,
+                lc_config.schema_version,
+                lc_config.config_source);
     } else {
         ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
                 lc_config.dry_run, lc_config.periodic_scan,
@@ -1925,16 +1949,48 @@ void ocs_session_lifecycle_startup_scan(void)
 }
 
 /*
- * Parse session_lifecycle config block from YAML.
- * Called from ocs_context_parse_config.
+ * Helper: parse a YAML sequence of APN strings into a 2D char array.
+ * Returns the number of APNs parsed. Sets *apn_set_flag if non-NULL.
  */
-void ocs_session_lifecycle_parse_config(void *iter)
+static int parse_apn_sequence(ogs_yaml_iter_t *parent_iter,
+        char apn_list[][100], int max_count, bool *apn_set_flag)
 {
-    ogs_yaml_iter_t *lc_iter = (ogs_yaml_iter_t *)iter;
+    ogs_yaml_iter_t apn_iter;
+    int count = 0;
+
+    ogs_yaml_iter_recurse(parent_iter, &apn_iter);
+    while (ogs_yaml_iter_next(&apn_iter)) {
+        const char *apn_val = ogs_yaml_iter_value(&apn_iter);
+        if (apn_val && count < max_count) {
+            char normalized[100];
+            if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
+                if (strlen(normalized) > 100) {
+                    ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
+                            apn_val);
+                    continue;
+                }
+                ogs_cpystrn(apn_list[count], normalized, 100);
+                count++;
+            }
+        }
+    }
+    if (count > 16) {
+        ogs_error("[ocs] lifecycle: too many APNs (max 16)");
+        count = 16;
+    }
+    if (apn_set_flag) *apn_set_flag = (count > 0 || true);
+    return count;
+}
+
+/*
+ * Legacy v1 flat config parser.
+ * All keys are at the same level under session_lifecycle:.
+ */
+static void parse_lifecycle_v1(ogs_yaml_iter_t *lc_iter)
+{
     while (ogs_yaml_iter_next(lc_iter)) {
         const char *key = ogs_yaml_iter_key(lc_iter);
         ogs_assert(key);
-        /* Read scalar values; sequences are handled by dedicated parsers below */
         const char *value = NULL;
         if (lc_iter->pair) {
             yaml_node_t *val_node = yaml_document_get_node(
@@ -1961,8 +2017,14 @@ void ocs_session_lifecycle_parse_config(void *iter)
             lc_config.auto_cleanup_session_only = ogs_yaml_iter_bool(lc_iter);
         } else if (!strcmp(key, "startup_cleanup")) {
             lc_config.startup_cleanup = ogs_yaml_iter_bool(lc_iter);
+            if (lc_config.startup_cleanup) {
+                ogs_error("[ocs] lifecycle: startup_cleanup=true is no longer "
+                          "supported; startup scan is permanently read-only");
+                ogs_assert(!"startup_cleanup is disabled");
+            }
         } else if (!strcmp(key, "startup_grace_period")) {
             if (value) lc_config.startup_grace_period = atoi(value);
+            ogs_warn("[ocs] lifecycle: startup_grace_period is deprecated");
         } else if (!strcmp(key, "inactivity_timeout")) {
             if (value) lc_config.inactivity_timeout = atoi(value);
         } else if (!strcmp(key, "very_stale_timeout")) {
@@ -1990,118 +2052,424 @@ void ocs_session_lifecycle_parse_config(void *iter)
                 ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
                         sizeof(lc_config.auto_cleanup_test_prefix));
         } else if (!strcmp(key, "cleanup_apn_allowlist")) {
-            /* Parse YAML sequence of APN strings */
-            ogs_yaml_iter_t apn_iter;
-            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
-            lc_config.cleanup_apn_allowlist_count = 0;
-            while (ogs_yaml_iter_next(&apn_iter)) {
-                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
-                if (apn_val && lc_config.cleanup_apn_allowlist_count < 16) {
-                    char normalized[100];
-                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
-                        if (strlen(normalized) > 100) {
-                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
-                                    apn_val);
-                            continue;
-                        }
-                        ogs_cpystrn(lc_config.cleanup_apn_allowlist[
-                                lc_config.cleanup_apn_allowlist_count],
-                                normalized, 100);
-                        lc_config.cleanup_apn_allowlist_count++;
-                    }
-                }
-            }
-            if (lc_config.cleanup_apn_allowlist_count > 16) {
-                ogs_error("[ocs] lifecycle: too many APNs in allowlist (max 16)");
-                lc_config.cleanup_apn_allowlist_count = 16;
-            }
+            lc_config.cleanup_apn_allowlist_count = parse_apn_sequence(
+                    lc_iter, lc_config.cleanup_apn_allowlist, 16, NULL);
         } else if (!strcmp(key, "session_only_apn_allowlist")) {
-            /* Parse decision-level APN allowlist for SESSION_ONLY */
-            ogs_yaml_iter_t apn_iter;
-            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
-            lc_config.session_only_apn_allowlist_count = 0;
-            lc_config.session_only_apn_allowlist_set = true;
+            lc_config.session_only_apn_allowlist_count = parse_apn_sequence(
+                    lc_iter, lc_config.session_only_apn_allowlist, 16,
+                    &lc_config.session_only_apn_allowlist_set);
             lc_config.apn_policy_version = 2;
-            while (ogs_yaml_iter_next(&apn_iter)) {
-                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
-                if (apn_val && lc_config.session_only_apn_allowlist_count < 16) {
-                    char normalized[100];
-                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
-                        if (strlen(normalized) > 100) {
-                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
-                                    apn_val);
-                            continue;
-                        }
-                        ogs_cpystrn(lc_config.session_only_apn_allowlist[
-                                lc_config.session_only_apn_allowlist_count],
-                                normalized, 100);
-                        lc_config.session_only_apn_allowlist_count++;
-                    }
-                }
-            }
-            if (lc_config.session_only_apn_allowlist_count > 16) {
-                ogs_error("[ocs] lifecycle: too many APNs in session_only_apn_allowlist (max 16)");
-                lc_config.session_only_apn_allowlist_count = 16;
-            }
         } else if (!strcmp(key, "safe_cleanup_apn_allowlist")) {
-            /* Parse decision-level APN allowlist for SAFE */
-            ogs_yaml_iter_t apn_iter;
-            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
-            lc_config.safe_cleanup_apn_allowlist_count = 0;
-            lc_config.safe_cleanup_apn_allowlist_set = true;
+            lc_config.safe_cleanup_apn_allowlist_count = parse_apn_sequence(
+                    lc_iter, lc_config.safe_cleanup_apn_allowlist, 16,
+                    &lc_config.safe_cleanup_apn_allowlist_set);
             lc_config.apn_policy_version = 2;
-            while (ogs_yaml_iter_next(&apn_iter)) {
-                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
-                if (apn_val && lc_config.safe_cleanup_apn_allowlist_count < 16) {
-                    char normalized[100];
-                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
-                        if (strlen(normalized) > 100) {
-                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
-                                    apn_val);
-                            continue;
-                        }
-                        ogs_cpystrn(lc_config.safe_cleanup_apn_allowlist[
-                                lc_config.safe_cleanup_apn_allowlist_count],
-                                normalized, 100);
-                        lc_config.safe_cleanup_apn_allowlist_count++;
-                    }
-                }
-            }
-            if (lc_config.safe_cleanup_apn_allowlist_count > 16) {
-                ogs_error("[ocs] lifecycle: too many APNs in safe_cleanup_apn_allowlist (max 16)");
-                lc_config.safe_cleanup_apn_allowlist_count = 16;
-            }
         } else if (!strcmp(key, "orphan_reconcile_apn_allowlist")) {
-            /* Parse decision-level APN allowlist for ORPHAN_RECONCILE */
-            ogs_yaml_iter_t apn_iter;
-            ogs_yaml_iter_recurse(lc_iter, &apn_iter);
-            lc_config.orphan_reconcile_apn_allowlist_count = 0;
-            lc_config.orphan_reconcile_apn_allowlist_set = true;
+            lc_config.orphan_reconcile_apn_allowlist_count = parse_apn_sequence(
+                    lc_iter, lc_config.orphan_reconcile_apn_allowlist, 16,
+                    &lc_config.orphan_reconcile_apn_allowlist_set);
             lc_config.apn_policy_version = 2;
-            while (ogs_yaml_iter_next(&apn_iter)) {
-                const char *apn_val = ogs_yaml_iter_value(&apn_iter);
-                if (apn_val && lc_config.orphan_reconcile_apn_allowlist_count < 16) {
-                    char normalized[100];
-                    if (normalize_apn(apn_val, normalized, sizeof(normalized))) {
-                        if (strlen(normalized) > 100) {
-                            ogs_error("[ocs] lifecycle: APN too long (max 100): %s",
-                                    apn_val);
-                            continue;
-                        }
-                        ogs_cpystrn(lc_config.orphan_reconcile_apn_allowlist[
-                                lc_config.orphan_reconcile_apn_allowlist_count],
-                                normalized, 100);
-                        lc_config.orphan_reconcile_apn_allowlist_count++;
+        } else if (!strcmp(key, "schema_version")) {
+            /* Handled in pre-scan; skip */
+        } else {
+            ogs_error("[ocs] lifecycle: unknown v1 key `%s`", key);
+            ogs_assert(!"unknown session_lifecycle key");
+        }
+    }
+
+    /* Derive periodic_scan from scan_interval if not explicitly set */
+    /* periodic_scan=false + scan_interval=600 → effective interval=0 */
+    if (!lc_config.periodic_scan)
+        lc_config.scan_interval = 0;
+
+    /* Deprecation warning */
+    ogs_warn("[ocs] lifecycle: legacy session_lifecycle schema is deprecated; "
+             "migrate to schema_version: 2");
+}
+
+/*
+ * Helper: parse a policy block under policies:
+ * Handles: enabled, automatic, apns
+ */
+static void parse_policy_block(ogs_yaml_iter_t *policy_iter,
+        const char *policy_name,
+        bool *enabled, bool *automatic,
+        char apn_list[][100], int *apn_count, bool *apn_set)
+{
+    /* Defaults */
+    *enabled = true;
+    *automatic = false;
+    *apn_count = 0;
+    *apn_set = false;
+
+    while (ogs_yaml_iter_next(policy_iter)) {
+        const char *key = ogs_yaml_iter_key(policy_iter);
+        ogs_assert(key);
+
+        if (!strcmp(key, "enabled")) {
+            *enabled = ogs_yaml_iter_bool(policy_iter);
+        } else if (!strcmp(key, "automatic")) {
+            *automatic = ogs_yaml_iter_bool(policy_iter);
+        } else if (!strcmp(key, "apns")) {
+            *apn_count = parse_apn_sequence(policy_iter, apn_list, 16, apn_set);
+        } else {
+            ogs_error("[ocs] lifecycle: unknown policy key '%s.%s'",
+                    policy_name, key);
+            ogs_assert(!"unknown policy key");
+        }
+    }
+}
+
+/*
+ * v2 nested config parser.
+ * Handles schema_version: 2 with nested blocks.
+ */
+static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
+{
+    ogs_yaml_iter_t scan_iter, exec_iter, thresh_iter;
+    ogs_yaml_iter_t recovery_iter, policies_iter, advanced_iter;
+
+    lc_config.schema_version = 2;
+    ogs_cpystrn(lc_config.config_source, "v2", sizeof(lc_config.config_source));
+    lc_config.apn_policy_version = 2;
+
+    /* Top-level: enabled + nested blocks */
+    while (ogs_yaml_iter_next(lc_iter)) {
+        const char *key = ogs_yaml_iter_key(lc_iter);
+        ogs_assert(key);
+
+        if (!strcmp(key, "schema_version")) {
+            /* Already handled */
+            continue;
+        }
+
+        if (!strcmp(key, "enabled")) {
+            lc_config.enabled = ogs_yaml_iter_bool(lc_iter);
+            continue;
+        }
+
+        /* --- scan --- */
+        if (!strcmp(key, "scan")) {
+            ogs_yaml_iter_recurse(lc_iter, &scan_iter);
+            while (ogs_yaml_iter_next(&scan_iter)) {
+                const char *sk = ogs_yaml_iter_key(&scan_iter);
+                ogs_assert(sk);
+                const char *sv = NULL;
+                if (scan_iter.pair) {
+                    yaml_node_t *vn = yaml_document_get_node(
+                            scan_iter.document, scan_iter.pair->value);
+                    if (vn && vn->type == YAML_SCALAR_NODE)
+                        sv = ogs_yaml_iter_value(&scan_iter);
+                }
+
+                if (!strcmp(sk, "startup")) {
+                    lc_config.startup_scan = ogs_yaml_iter_bool(&scan_iter);
+                } else if (!strcmp(sk, "interval")) {
+                    if (sv) lc_config.scan_interval = atoi(sv);
+                    if (lc_config.scan_interval < 0) {
+                        ogs_error("[ocs] lifecycle: scan.interval must be >= 0");
+                        ogs_assert(!"invalid scan.interval");
                     }
+                    lc_config.periodic_scan = (lc_config.scan_interval > 0);
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown scan key '%s'", sk);
+                    ogs_assert(!"unknown scan key");
                 }
             }
-            if (lc_config.orphan_reconcile_apn_allowlist_count > 16) {
-                ogs_error("[ocs] lifecycle: too many APNs in orphan_reconcile_apn_allowlist (max 16)");
-                lc_config.orphan_reconcile_apn_allowlist_count = 16;
-            }
-        } else {
-            ogs_warn("unknown session_lifecycle key `%s`", key);
+            continue;
         }
+
+        /* --- execution --- */
+        if (!strcmp(key, "execution")) {
+            ogs_yaml_iter_recurse(lc_iter, &exec_iter);
+            while (ogs_yaml_iter_next(&exec_iter)) {
+                const char *ek = ogs_yaml_iter_key(&exec_iter);
+                ogs_assert(ek);
+                const char *ev = NULL;
+                if (exec_iter.pair) {
+                    yaml_node_t *vn = yaml_document_get_node(
+                            exec_iter.document, exec_iter.pair->value);
+                    if (vn && vn->type == YAML_SCALAR_NODE)
+                        ev = ogs_yaml_iter_value(&exec_iter);
+                }
+
+                if (!strcmp(ek, "dry_run")) {
+                    lc_config.dry_run = ogs_yaml_iter_bool(&exec_iter);
+                } else if (!strcmp(ek, "manual_enabled")) {
+                    lc_config.allow_manual_cleanup =
+                            ogs_yaml_iter_bool(&exec_iter);
+                } else if (!strcmp(ek, "automatic_enabled")) {
+                    lc_config.auto_cleanup_enabled =
+                            ogs_yaml_iter_bool(&exec_iter);
+                } else if (!strcmp(ek, "max_per_scan")) {
+                    if (ev) lc_config.max_cleanup_per_scan = atoi(ev);
+                    if (lc_config.max_cleanup_per_scan < 1) {
+                        ogs_error("[ocs] lifecycle: execution.max_per_scan must be >= 1");
+                        ogs_assert(!"invalid max_per_scan");
+                    }
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown execution key '%s'", ek);
+                    ogs_assert(!"unknown execution key");
+                }
+            }
+            continue;
+        }
+
+        /* --- thresholds --- */
+        if (!strcmp(key, "thresholds")) {
+            ogs_yaml_iter_recurse(lc_iter, &thresh_iter);
+            while (ogs_yaml_iter_next(&thresh_iter)) {
+                const char *tk = ogs_yaml_iter_key(&thresh_iter);
+                ogs_assert(tk);
+                const char *tv = NULL;
+                if (thresh_iter.pair) {
+                    yaml_node_t *vn = yaml_document_get_node(
+                            thresh_iter.document, thresh_iter.pair->value);
+                    if (vn && vn->type == YAML_SCALAR_NODE)
+                        tv = ogs_yaml_iter_value(&thresh_iter);
+                }
+
+                if (!strcmp(tk, "inactivity")) {
+                    if (tv) lc_config.inactivity_timeout = atoi(tv);
+                } else if (!strcmp(tk, "very_stale")) {
+                    if (tv) lc_config.very_stale_timeout = atoi(tv);
+                } else if (!strcmp(tk, "max_lifetime")) {
+                    if (tv) lc_config.max_lifetime = atoi(tv);
+                } else if (!strcmp(tk, "confirmation_scans")) {
+                    if (tv) lc_config.consecutive_stale_scans_required = atoi(tv);
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown thresholds key '%s'", tk);
+                    ogs_assert(!"unknown thresholds key");
+                }
+            }
+            continue;
+        }
+
+        /* --- recovery --- */
+        if (!strcmp(key, "recovery")) {
+            ogs_yaml_iter_recurse(lc_iter, &recovery_iter);
+            while (ogs_yaml_iter_next(&recovery_iter)) {
+                const char *rk = ogs_yaml_iter_key(&recovery_iter);
+                ogs_assert(rk);
+                const char *rv = NULL;
+                if (recovery_iter.pair) {
+                    yaml_node_t *vn = yaml_document_get_node(
+                            recovery_iter.document, recovery_iter.pair->value);
+                    if (vn && vn->type == YAML_SCALAR_NODE)
+                        rv = ogs_yaml_iter_value(&recovery_iter);
+                }
+
+                if (!strcmp(rk, "closing_timeout")) {
+                    if (rv) lc_config.closing_recovery_timeout = atoi(rv);
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown recovery key '%s'", rk);
+                    ogs_assert(!"unknown recovery key");
+                }
+            }
+            continue;
+        }
+
+        /* --- policies --- */
+        if (!strcmp(key, "policies")) {
+            ogs_yaml_iter_recurse(lc_iter, &policies_iter);
+            while (ogs_yaml_iter_next(&policies_iter)) {
+                const char *pk = ogs_yaml_iter_key(&policies_iter);
+                ogs_assert(pk);
+
+                if (!strcmp(pk, "session_only")) {
+                    ogs_yaml_iter_t pol_iter;
+                    ogs_yaml_iter_recurse(&policies_iter, &pol_iter);
+                    /* session_only defaults: enabled=true, automatic=false */
+                    lc_config.session_only_enabled = true;
+                    lc_config.auto_cleanup_session_only = false;
+                    parse_policy_block(&pol_iter, "session_only",
+                            &lc_config.session_only_enabled,
+                            &lc_config.auto_cleanup_session_only,
+                            lc_config.session_only_apn_allowlist,
+                            &lc_config.session_only_apn_allowlist_count,
+                            &lc_config.session_only_apn_allowlist_set);
+                } else if (!strcmp(pk, "safe")) {
+                    ogs_yaml_iter_t pol_iter;
+                    ogs_yaml_iter_recurse(&policies_iter, &pol_iter);
+                    lc_config.safe_enabled = true;
+                    lc_config.auto_cleanup_safe = false;
+                    parse_policy_block(&pol_iter, "safe",
+                            &lc_config.safe_enabled,
+                            &lc_config.auto_cleanup_safe,
+                            lc_config.safe_cleanup_apn_allowlist,
+                            &lc_config.safe_cleanup_apn_allowlist_count,
+                            &lc_config.safe_cleanup_apn_allowlist_set);
+                } else if (!strcmp(pk, "orphan_reconcile")) {
+                    bool orphan_enabled = false;
+                    ogs_yaml_iter_t pol_iter;
+                    ogs_yaml_iter_recurse(&policies_iter, &pol_iter);
+                    parse_policy_block(&pol_iter, "orphan_reconcile",
+                            &orphan_enabled,
+                            &lc_config.allow_orphan_reconciliation,
+                            lc_config.orphan_reconcile_apn_allowlist,
+                            &lc_config.orphan_reconcile_apn_allowlist_count,
+                            &lc_config.orphan_reconcile_apn_allowlist_set);
+                    /* enabled=false overrides automatic */
+                    if (!orphan_enabled)
+                        lc_config.allow_orphan_reconciliation = false;
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown policy '%s'", pk);
+                    ogs_assert(!"unknown policy name");
+                }
+            }
+            continue;
+        }
+
+        /* --- advanced (optional) --- */
+        if (!strcmp(key, "advanced")) {
+            ogs_yaml_iter_recurse(lc_iter, &advanced_iter);
+            while (ogs_yaml_iter_next(&advanced_iter)) {
+                const char *ak = ogs_yaml_iter_key(&advanced_iter);
+                ogs_assert(ak);
+                const char *av = NULL;
+                if (advanced_iter.pair) {
+                    yaml_node_t *vn = yaml_document_get_node(
+                            advanced_iter.document, advanced_iter.pair->value);
+                    if (vn && vn->type == YAML_SCALAR_NODE)
+                        av = ogs_yaml_iter_value(&advanced_iter);
+                }
+
+                if (!strcmp(ak, "fui_grace_timeout")) {
+                    if (av) lc_config.fui_grace_timeout = atoi(av);
+                } else if (!strcmp(ak, "cleanup_cooldown")) {
+                    if (av) lc_config.cleanup_cooldown = atoi(av);
+                } else if (!strcmp(ak, "blocked_backoff")) {
+                    if (av) lc_config.blocked_backoff = atoi(av);
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown advanced key '%s'", ak);
+                    ogs_assert(!"unknown advanced key");
+                }
+            }
+            continue;
+        }
+
+        /* Unknown top-level key in v2 */
+        ogs_error("[ocs] lifecycle: unknown v2 key '%s'", key);
+        ogs_assert(!"unknown v2 session_lifecycle key");
+    }
+}
+
+/*
+ * Parse session_lifecycle config block from YAML.
+ * Called from ocs_context_parse_config.
+ *
+ * Supports two schemas:
+ *   v1 (legacy): flat keys, no schema_version
+ *   v2: nested blocks with schema_version: 2
+ *
+ * Mixed v1/v2 keys are rejected (fail-fast).
+ */
+void ocs_session_lifecycle_parse_config(void *iter)
+{
+    ogs_yaml_iter_t *lc_iter = (ogs_yaml_iter_t *)iter;
+    int detected_schema_version = 0;
+    bool has_v1_keys = false;
+    bool has_v2_keys = false;
+
+    /*
+     * Pre-scan: detect schema_version and check for mixed keys.
+     * We need to peek at all keys without consuming the iterator,
+     * so we use the YAML document directly.
+     */
+    {
+        /* Re-iterate to detect schema version and key categories */
+        ogs_yaml_iter_t pre_iter = *lc_iter;
+        while (ogs_yaml_iter_next(&pre_iter)) {
+            const char *key = ogs_yaml_iter_key(&pre_iter);
+            ogs_assert(key);
+
+            if (!strcmp(key, "schema_version")) {
+                const char *val = ogs_yaml_iter_value(&pre_iter);
+                if (val) detected_schema_version = atoi(val);
+            } else if (!strcmp(key, "scan") || !strcmp(key, "execution") ||
+                       !strcmp(key, "thresholds") || !strcmp(key, "recovery") ||
+                       !strcmp(key, "policies") || !strcmp(key, "advanced")) {
+                has_v2_keys = true;
+            } else if (!strcmp(key, "enabled")) {
+                /* shared between v1 and v2 — not a discriminator */
+            } else {
+                /* Any other key is a v1 legacy key */
+                has_v1_keys = true;
+            }
+        }
+    }
+
+    /* Validate schema_version */
+    if (detected_schema_version != 0 && detected_schema_version != 2) {
+        ogs_error("[ocs] lifecycle: unsupported schema_version: %d",
+                detected_schema_version);
+        ogs_assert(!"unsupported session_lifecycle schema_version");
+    }
+
+    /* Check for mixed v1/v2 keys */
+    if (detected_schema_version == 2 && has_v1_keys) {
+        ogs_error("[ocs] lifecycle: mixed session_lifecycle v1 and v2 "
+                  "configuration is not allowed");
+        ogs_assert(!"mixed v1/v2 session_lifecycle config");
+    }
+    if (detected_schema_version != 2 && has_v2_keys) {
+        ogs_error("[ocs] lifecycle: v2 keys (scan/execution/thresholds/etc) "
+                  "found without schema_version: 2");
+        ogs_assert(!"v2 keys without schema_version");
+    }
+
+    /* Dispatch to appropriate parser */
+    if (detected_schema_version == 2) {
+        parse_lifecycle_v2(lc_iter);
+    } else {
+        /* v1 legacy (or no schema_version) */
+        lc_config.schema_version = 1;
+        ogs_cpystrn(lc_config.config_source, "v1_legacy",
+                sizeof(lc_config.config_source));
+        parse_lifecycle_v1(lc_iter);
+    }
+
+    /*
+     * Post-parse validation (applies to both v1 and v2).
+     */
+
+    /* Threshold range validation */
+    if (lc_config.inactivity_timeout <= 0) {
+        ogs_error("[ocs] lifecycle: inactivity_timeout must be > 0");
+        ogs_assert(!"invalid inactivity_timeout");
+    }
+    if (lc_config.very_stale_timeout < lc_config.inactivity_timeout) {
+        ogs_error("[ocs] lifecycle: very_stale_timeout (%d) must be >= "
+                  "inactivity_timeout (%d)",
+                lc_config.very_stale_timeout, lc_config.inactivity_timeout);
+        ogs_assert(!"very_stale_timeout < inactivity_timeout");
+    }
+    if (lc_config.max_lifetime != 0 &&
+        lc_config.max_lifetime < lc_config.inactivity_timeout) {
+        ogs_error("[ocs] lifecycle: max_lifetime (%d) must be 0 or >= "
+                  "inactivity_timeout (%d)",
+                lc_config.max_lifetime, lc_config.inactivity_timeout);
+        ogs_assert(!"invalid max_lifetime");
+    }
+    if (lc_config.consecutive_stale_scans_required < 1) {
+        ogs_error("[ocs] lifecycle: confirmation_scans must be >= 1");
+        ogs_assert(!"invalid confirmation_scans");
+    }
+    if (lc_config.closing_recovery_timeout <= 0) {
+        ogs_error("[ocs] lifecycle: closing_timeout must be > 0");
+        ogs_assert(!"invalid closing_timeout");
+    }
+    if (lc_config.max_cleanup_per_scan < 1) {
+        lc_config.max_cleanup_per_scan = 1;
+    }
+    if (lc_config.fui_grace_timeout < 0) {
+        lc_config.fui_grace_timeout = DEFAULT_FUI_GRACE_TIMEOUT;
+    }
+    if (lc_config.cleanup_cooldown < 0) {
+        lc_config.cleanup_cooldown = DEFAULT_CLEANUP_COOLDOWN;
+    }
+    if (lc_config.blocked_backoff < 0) {
+        lc_config.blocked_backoff = DEFAULT_BLOCKED_BACKOFF;
     }
 
     /*
@@ -2117,17 +2485,13 @@ void ocs_session_lifecycle_parse_config(void *iter)
                 lc_config.periodic_scan ? "true" : "false");
     }
 
-    /* Clamp safety minimums */
-    if (lc_config.max_cleanup_per_scan < 1)
-        lc_config.max_cleanup_per_scan = 1;
-    if (lc_config.cleanup_cooldown < 10)
-        lc_config.cleanup_cooldown = 10;
-    if (lc_config.startup_grace_period < 0)
-        lc_config.startup_grace_period = 0;
-    if (lc_config.consecutive_stale_scans_required < 1)
-        lc_config.consecutive_stale_scans_required = 1;
-    if (lc_config.consecutive_stale_scans_required > 10)
-        lc_config.consecutive_stale_scans_required = 10;
+    /* Security warning: automatic database writes enabled */
+    if (lc_config.auto_cleanup_enabled &&
+        !lc_config.dry_run && lc_config.periodic_scan) {
+        ogs_warn("[ocs] lifecycle: WARNING: automatic database writes are "
+                 "enabled — scan_interval=%d max_per_scan=%d",
+                lc_config.scan_interval, lc_config.max_cleanup_per_scan);
+    }
 
     lc_summary.enabled = lc_config.enabled;
     lc_summary.dry_run = lc_config.dry_run;
@@ -2151,6 +2515,38 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
 
     root = cJSON_CreateObject();
     if (!root) goto end;
+
+    /* Schema version and source */
+    cJSON_AddNumberToObject(root, "schema_version", lc_config.schema_version);
+    cJSON_AddStringToObject(root, "config_source", lc_config.config_source);
+
+    /* Computed effective fields */
+    cJSON_AddBoolToObject(root, "scan_enabled", lc_config.periodic_scan);
+    {
+        bool manual_effective = lc_config.enabled &&
+                lc_config.allow_manual_cleanup;
+        bool automatic_effective = lc_config.enabled &&
+                lc_config.periodic_scan &&
+                !lc_config.dry_run &&
+                lc_config.auto_cleanup_enabled;
+        cJSON_AddBoolToObject(root, "manual_cleanup_effective",
+                manual_effective);
+        cJSON_AddBoolToObject(root, "automatic_cleanup_effective",
+                automatic_effective);
+
+        /* Per-policy automatic effective (global gate AND policy gate) */
+        cJSON_AddBoolToObject(root, "session_only_automatic_effective",
+                automatic_effective &&
+                lc_config.session_only_enabled &&
+                lc_config.auto_cleanup_session_only);
+        cJSON_AddBoolToObject(root, "safe_automatic_effective",
+                automatic_effective &&
+                lc_config.safe_enabled &&
+                lc_config.auto_cleanup_safe);
+        cJSON_AddBoolToObject(root, "orphan_automatic_effective",
+                automatic_effective &&
+                lc_config.allow_orphan_reconciliation);
+    }
 
     cJSON_AddBoolToObject(root, "enabled", s->enabled);
     cJSON_AddBoolToObject(root, "dry_run", s->dry_run);

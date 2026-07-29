@@ -868,23 +868,25 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 | 字段 | BSON 类型 | 必填 | 含义 | 示例 |
 |---|---|---|---|---|
 | `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
-| `auto_cleanup_enabled` | bool | ✓ | 是否启用周期自动清理 | `true` |
-| `startup_cleanup` | bool | ✓ | 启动时是否执行 stale session 清理 | `true` |
-| `startup_grace_period` | int32 | ✓ | 启动清理的宽限期（秒），closing 在此时间内不回收 | `300` |
-| `max_cleanup_per_scan` | int32 | ✓ | 每次扫描最多清理的 session 数 | `100` |
-| `cleanup_cooldown` | int32 | ✓ | 两次清理扫描之间的冷却间隔（秒） | `60` |
-| `blocked_backoff` | int32 | ✓ | 遇到 RECOVERY_BLOCKED 状态时的退避间隔（秒） | `120` |
-| `closing_recovery_timeout` | int32 | ✓ | closing 状态超时阈值（秒），超过此时间的 stale closing session 将被强制回收 | `600` |
+| `key` | string | ✓ | 固定值 `"session_lifecycle"` | `"session_lifecycle"` |
+| `schema_version` | int32 | ✓ | 配置 schema 版本（0=v1 legacy, 2=v2 nested） | `2` |
+| `config_source` | string | ✓ | 配置来源（`"v1_legacy"` 或 `"v2"`） | `"v2"` |
+| `enabled` | bool | ✓ | lifecycle 总开关 | `true` |
+| `dry_run` | bool | ✓ | 是否只读模式（不写数据库） | `true` |
+| `periodic_scan` | bool | ✓ | 是否启用周期扫描 | `false` |
+| `scan_interval` | int32 | ✓ | 周期扫描间隔（秒），0=关闭 | `0` |
+| `allow_manual_cleanup` | bool | ✓ | 是否允许手动 CLI 清理 | `false` |
+| `auto_cleanup_enabled` | bool | ✓ | 是否启用周期自动清理 | `false` |
 | `allow_orphan_reconciliation` | bool | ✓ | 是否允许 orphan reservation reconciliation | `false` |
 | `cleanup_apn_allowlist` | array | | 旧版统一 APN 白名单（所有决策共用） | `["internet"]` |
 | `session_only_apn_allowlist` | array | | SESSION_ONLY 决策专用 APN 白名单 | `["internet"]` |
 | `session_only_apn_allowlist_set` | bool | | SESSION_ONLY 列表是否显式配置（空列表=true 表示拒绝所有） | `true` |
-| `safe_cleanup_apn_allowlist` | array | | SAFE 决策专用 APN 白名单 | `["internet", "ims"]` |
-| `safe_cleanup_apn_allowlist_set` | bool | | SAFE 列表是否显式配置 | `false` |
-| `orphan_reconcile_apn_allowlist` | array | | ORPHAN_RESERVATION_RECONCILE 决策专用 APN 白名单 | `["ims"]` |
-| `orphan_reconcile_apn_allowlist_set` | bool | | ORPHAN 列表是否显式配置 | `false` |
+| `safe_cleanup_apn_allowlist` | array | | SAFE 决策专用 APN 白名单 | `["internet"]` |
+| `safe_cleanup_apn_allowlist_set` | bool | | SAFE 列表是否显式配置 | `true` |
+| `orphan_reconcile_apn_allowlist` | array | | ORPHAN 决策专用 APN 白名单 | `["internet"]` |
+| `orphan_reconcile_apn_allowlist_set` | bool | | ORPHAN 列表是否显式配置 | `true` |
 | `apn_policy_version` | int32 | | APN 策略版本（1=legacy unified, 2=decision-level） | `2` |
-| `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-13T10:00:00Z"` |
+| `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-29T03:36:44Z"` |
 
 ### Mongosh 查询示例
 
@@ -892,12 +894,13 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 // 查看当前 OCS 配置
 db.ocs_config.findOne()
 
-// 检查自动清理是否启用
+// 检查 schema 版本和来源
 var cfg = db.ocs_config.findOne();
+print("schema_version:", cfg.schema_version);
+print("config_source:", cfg.config_source);
+print("dry_run:", cfg.dry_run);
+print("periodic_scan:", cfg.periodic_scan);
 print("auto_cleanup:", cfg.auto_cleanup_enabled);
-print("startup_cleanup:", cfg.startup_cleanup);
-print("grace_period:", cfg.startup_grace_period, "seconds");
-print("max_per_scan:", cfg.max_cleanup_per_scan);
 ```
 
 ---

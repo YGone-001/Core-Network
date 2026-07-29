@@ -1632,4 +1632,164 @@ OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000002" OCS_APPLY=1 ...
 | IMSI 012 Apply | event_inserted=1, balance 不变 |
 | IMSI 001 幂等重试 | already_recorded=true, database_writes=0 |
 | IMSI 012 幂等重试 | already_recorded=true, database_writes=0 |
+
+---
+
+## 17. Lifecycle Configuration Schema v2 测试
+
+### 17.1 v2 默认安全配置
+
+使用 v2 observe-only 配置启动 OCS：
+
+```yaml
+session_lifecycle:
+  schema_version: 2
+  enabled: true
+  scan:
+    startup: true
+    interval: 0
+  execution:
+    dry_run: true
+    manual_enabled: false
+    automatic_enabled: false
+    max_per_scan: 1
+  thresholds:
+    inactivity: 3600
+    very_stale: 86400
+    max_lifetime: 86400
+    confirmation_scans: 2
+  recovery:
+    closing_timeout: 300
+  policies:
+    session_only:
+      enabled: true
+      automatic: false
+      apns: [internet]
+    safe:
+      enabled: true
+      automatic: false
+      apns: [internet]
+    orphan_reconcile:
+      enabled: false
+      automatic: false
+      apns: [internet]
+```
+
+确认：
+
+```bash
+# Endpoint
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep schema_version
+# → schema_version: 2
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_source
+# → config_source: "v2"
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep scan_enabled
+# → scan_enabled: false
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep manual_cleanup_effective
+# → manual_cleanup_effective: false
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep automatic_cleanup_effective
+# → automatic_cleanup_effective: false
+```
+
+### 17.2 v1 Legacy 兼容
+
+使用 v1 flat 配置启动 OCS：
+
+```yaml
+session_lifecycle:
+  enabled: true
+  dry_run: true
+  startup_scan: true
+  periodic_scan: false
+  scan_interval: 600
+  inactivity_timeout: 3600
+  very_stale_timeout: 86400
+  max_lifetime: 86400
+  consecutive_stale_scans_required: 2
+  allow_orphan_reconciliation: false
+  cleanup_apn_allowlist:
+    - internet
+```
+
+确认：
+
+```bash
+# 日志
+grep 'deprecated' /var/log/open5gs/ocs.log
+# → WARNING: legacy session_lifecycle schema is deprecated; migrate to schema_version: 2
+
+# Endpoint
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep schema_version
+# → schema_version: 1
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_source
+# → config_source: "v1_legacy"
+```
+
+### 17.3 混用配置失败
+
+```yaml
+session_lifecycle:
+  schema_version: 2
+  dry_run: true          # ← v1 flat key
+  execution:
+    dry_run: true
+```
+
+预期：OCS 启动失败，日志包含 `mixed session_lifecycle v1 and v2 configuration is not allowed`
+
+### 17.4 Unknown Key 失败
+
+```yaml
+execution:
+  automatic_enable: true   # ← typo, missing 'd'
+```
+
+预期：OCS 启动失败，日志包含 `unknown execution key 'automatic_enable'`
+
+### 17.5 Unsupported Version 失败
+
+```yaml
+session_lifecycle:
+  schema_version: 3
+```
+
+预期：OCS 启动失败，日志包含 `unsupported schema_version: 3`
+
+### 17.6 自动执行多重门禁
+
+分别验证以下条件不满足时数据库零写入：
+
+| 条件 | 配置 | 预期 |
+|------|------|------|
+| interval=0 | `scan.interval: 0` | periodic_scan=false, 不调度 |
+| dry_run=true | `execution.dry_run: true` | 扫描但不写 |
+| automatic_enabled=false | `execution.automatic_enabled: false` | 不自动写 |
+| policy.enabled=false | `policies.safe.enabled: false` | 该 Decision 不执行 |
+| policy.automatic=false | `policies.safe.automatic: false` | 该 Decision 不自动写 |
+| APN 不允许 | `policies.safe.apns: []` | 拒绝所有 APN |
+
+### 17.7 Startup Scan 永远只读
+
+即使配置了 `dry_run=false` + `automatic_enabled=true`，startup scan 仍强制 dry_run=true。
+
+```bash
+grep 'lifecycle scan started' /var/log/open5gs/ocs.log | head -1
+# → dry_run=true
+```
+
+### 17.8 JS CLI 兼容
+
+```bash
+# v2 marker
+mongosh open5gs --eval 'var OCS_SESSION_ID="<session_id>"; var OCS_PLAN=1; load("ocs-session-cleanup.js")'
+# → [INFO] Config: enabled=true dry_run=true periodic_scan=false allow_manual_cleanup=false
+# → [ERR] Manual cleanup is disabled
+```
+
+JS 工具读取 MongoDB effective marker，不理解原始 YAML schema。v1 和 v2 对 JS 工具透明。
 | billing-check 持续通过 | 两者 ok=true |

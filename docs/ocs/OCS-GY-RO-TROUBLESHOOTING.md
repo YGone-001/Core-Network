@@ -1340,3 +1340,121 @@ JS 工具已修复（Phase 33.11.1-R.1）：
 **建议：**
 
 不建议手工回填 Session 1621 的审计字段。`cleanup_expected_last_update_at` 已保留原始值，可用于审计追溯。
+
+---
+
+## 41. Lifecycle Schema v2 配置问题
+
+### 41.1 Unsupported Schema Version
+
+**日志：**
+
+```
+ERROR: unsupported schema_version: 3
+FATAL: unsupported session_lifecycle schema_version
+```
+
+**原因：** `schema_version` 只支持 `1`（或省略）和 `2`。其他值（如 3）会导致启动失败。
+
+**处理：** 修改 `ocs.yaml`，将 `schema_version` 设置为 `2`，或删除该字段使用 v1 legacy。
+
+### 41.2 Mixed Schema
+
+**日志：**
+
+```
+ERROR: mixed session_lifecycle v1 and v2 configuration is not allowed
+FATAL: mixed v1/v2 session_lifecycle config
+```
+
+**原因：** `schema_version: 2` 存在时，不能同时出现 v1 flat key（如 `dry_run`、`startup_scan`）。
+
+**示例错误配置：**
+
+```yaml
+session_lifecycle:
+  schema_version: 2
+  dry_run: true          # ← v1 key, 不允许
+  execution:
+    dry_run: true
+```
+
+**处理：** 删除所有 v1 flat key，只保留 v2 nested 结构。
+
+### 41.3 Unknown Key
+
+**日志：**
+
+```
+ERROR: unknown execution key 'automatic_enable'
+FATAL: unknown execution key
+```
+
+**原因：** v2 parser 对每个 block 的 key 进行严格校验。拼写错误会被检测。
+
+**处理：** 检查 key 拼写。例如 `automatic_enable` 应为 `automatic_enabled`。
+
+### 41.4 Periodic Scanner 未运行
+
+**检查：**
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | grep scan_enabled
+```
+
+- `scan_enabled: false` → `scan.interval=0`，按设计关闭
+- `scan_enabled: true` → 周期扫描已启用
+
+`interval=0` 表示按设计关闭，不是错误。
+
+### 41.5 Automatic Cleanup 不执行
+
+按顺序检查：
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool
+```
+
+| 检查项 | 预期 | 说明 |
+|--------|------|------|
+| `enabled` | true | lifecycle 总开关 |
+| `scan_enabled` | true | `interval > 0` |
+| `dry_run` | false | 只读模式关闭 |
+| `auto_cleanup_enabled` | true | 全局自动开关 |
+| `automatic_cleanup_effective` | true | 上述四项均满足 |
+| `*_automatic_effective` | true | 对应 policy 的自动开关 |
+
+任一条件不满足 → 只扫描或 BLOCKED，数据库零写入。
+
+### 41.6 Marker 与 YAML 看起来不同
+
+**原因：** MongoDB marker 保存的是 **effective config**，不是原始 YAML 树。
+
+**示例：** v1 配置 `periodic_scan: false, scan_interval: 600` → marker 中 `scan_interval: 0`（因为 periodic_scan=false 时 effective interval=0）。
+
+**处理：** 这是正常行为。以 marker 中的 effective 值为准。
+
+### 41.7 Legacy Warning
+
+**日志：**
+
+```
+WARNING: legacy session_lifecycle schema is deprecated; migrate to schema_version: 2
+```
+
+**原因：** v1 flat schema 仍然可用，但已废弃。
+
+**处理：** 建议迁移到 v2 nested schema。v1 暂不删除。
+
+### 41.8 Startup Cleanup 错误
+
+**日志：**
+
+```
+ERROR: startup_cleanup=true is no longer supported; startup scan is permanently read-only
+FATAL: startup_cleanup is disabled
+```
+
+**原因：** startup cleanup 已永久禁用。startup scan 永远只读。
+
+**处理：** 删除 `startup_cleanup: true` 或设置为 `false`。
