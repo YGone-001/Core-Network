@@ -546,6 +546,28 @@ Resume 路径会重新读取当前条件，重新计算业务 Decision，与冻�
 2. 如不存在，使用冻结 Decision 写入 Event
 3. 更新 `cleanup_stage` 为 `EVENT_WRITTEN`
 
+### 审计字段对齐（Phase 33.11.1-R.1）
+
+JS 工具与 C Lifecycle Worker 在审计字段上保持一致：
+
+**Session 文档（Claim 时写入）：**
+- `cleanup_trigger`: 固定为 `manual`（人工清理）
+- `cleanup_decision`: SESSION_ONLY / SAFE / ORPHAN
+- `cleanup_stage`: CLAIMED → SESSION_CLOSED → EVENT_WRITTEN
+- `cleanup_expected_last_update_at`: 原始 `last_update_at`（冻结）
+
+**Event 文档（Apply 时写入）：**
+- `trigger`: 与 `Session.cleanup_trigger` 一致（`manual` / `periodic`）
+- `operator_name`: `manual-cli`（工具标识，不替代 trigger）
+- `last_activity_at`: 原始最后活动时间（非关闭时间）
+- `stale_age_seconds`: `cleanup_timestamp - last_activity_at`（整数秒，>0）
+- `classification`: `stale` / `very_stale`
+
+**关键约束：**
+- `Session.cleanup_trigger == Event.trigger`（必须一致）
+- Lifecycle close 不得覆盖 `last_update_at`
+- Resume 路径保留原始 `cleanup_trigger`（不改为 `recovery`）
+
 ### 幂等性
 
 - 已 closed 的 session 重复 apply 返回 `ALREADY_CLOSED`，不修改数据库

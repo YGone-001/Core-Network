@@ -1043,6 +1043,30 @@ else if (!strcmp(key, "validity_time") &&
 
 ---
 
+## Lifecycle 审计字段对齐（Phase 33.11.1-R.1）
+
+JS Manual Cleanup 工具（`ocs-session-cleanup.js`）与 C Lifecycle Worker 在以下审计字段上保持一致：
+
+| 字段 | Session 文档 | Event 文档 | 说明 |
+|------|-------------|-----------|------|
+| `cleanup_trigger` | ✅ | `trigger` | 人工清理固定为 `manual`；周期清理为 `periodic` |
+| `cleanup_decision` | ✅ | `decision` | SESSION_ONLY / SAFE / ORPHAN |
+| `cleanup_stage` | ✅ | — | CLAIMED → SESSION_CLOSED → EVENT_WRITTEN |
+| `last_activity_at` | `cleanup_expected_last_update_at` | ✅ | 原始最后活动时间，非关闭时间 |
+| `stale_age_seconds` | — | ✅ | `cleanup_timestamp - last_activity_at` |
+| `classification` | — | ✅ | stale / very_stale |
+
+**关键约束：**
+- `Session.cleanup_trigger == Event.trigger`（必须一致）
+- JS 工具 `operator_name=manual-cli` 仅标识执行工具，不替代 `trigger`
+- Lifecycle close 不得覆盖 `last_update_at`
+- `closed_at` 记录关闭时间，`last_update_at` 保留原始业务活动时间
+
+**历史 Session 1621 审计缺口：**
+Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy` 在 Phase 33.11.1-R 中被旧版 JS 工具关闭，`last_update_at` 被覆盖为关闭时间。`cleanup_expected_last_update_at=2026-07-28T05:58:31Z` 保留了原始值。不建议手工回填。
+
+---
+
 *文档生成时间：2026-07-13*
-*最后更新：2026-07-27（补充 Phase 33.11 决策级 APN 策略字段 + ocs_config v2 字段）*
-*基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/ocs-db.h`*
+*最后更新：2026-07-28（补充 Phase 33.11.1-R.1 审计字段对齐说明）*
+*基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/ocs-db.h` / `misc/tools/ocs-session-cleanup.js`*

@@ -810,6 +810,53 @@ OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
 | SAFE | 1 | 1 | 1 | 1 | 0 | 4 |
 | ORPHAN | 1 | 1 | 0 | 1 | 0 | 3 |
 
+### 12.11 审计字段对齐验证（Phase 33.11.1-R.1）
+
+JS Manual Cleanup 与 C Lifecycle Worker 的审计字段必须一致：
+
+```bash
+# Apply 后验证 Session 审计字段
+mongosh open5gs --eval '
+var s = db.ocs_sessions.findOne({session_id:"<session_id>"});
+printjson({
+  cleanup_trigger: s.cleanup_trigger,      // "manual"
+  cleanup_stage: s.cleanup_stage,           // "EVENT_WRITTEN"
+  last_update_at: s.last_update_at,         // 不得变化
+  closed_at: s.closed_at,                   // 晚于 last_update_at
+  cleanup_expected_last_update_at: s.cleanup_expected_last_update_at
+});
+'
+
+# 验证 Event 审计字段
+mongosh open5gs --eval '
+var e = db.ocs_events.findOne({
+  session_id:"<session_id>",
+  event_type:"session_lifecycle_close"
+});
+printjson({
+  trigger: e.trigger,                       // 与 Session.cleanup_trigger 一致
+  operator_name: e.operator_name,           // "manual-cli"
+  last_activity_at: e.last_activity_at,     // 原始 last_update_at
+  stale_age_seconds: e.stale_age_seconds,   // > 0
+  classification: e.classification          // "stale" / "very_stale"
+});
+'
+```
+
+必须满足：
+
+| 检查项 | 要求 |
+|--------|------|
+| `Session.cleanup_trigger == Event.trigger` | 一致 |
+| `Event.operator_name` | `manual-cli`（工具标识，不替代 trigger） |
+| `last_update_at` before/after | 不变 |
+| `closed_at` | 存在且晚于 `last_update_at` |
+| `Event.last_activity_at` | 等于原 `last_update_at` |
+| `Event.stale_age_seconds` | > 0 |
+| `Event.classification` | 与 Plan 分类一致 |
+
+Resume 路径同样适用：`cleanup_trigger` 从 Session 冻结字段恢复，不得被改为 `recovery` 或 `manual-cli`。
+
 ---
 
 ## 13. Periodic Lifecycle Auto-Cleanup 测试（Phase 33.3）

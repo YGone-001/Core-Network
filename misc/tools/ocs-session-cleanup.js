@@ -114,6 +114,7 @@
         var mapping = {
             "plan_version": plan.plan_version,
             "plan_hash": plan.plan_hash,
+            "cleanup_trigger": "manual",
             "session_id": plan.session_id,
             "imsi": plan.imsi,
             "normalized_apn": plan.normalized_apn,
@@ -144,7 +145,7 @@
             "planned_usage_action": plan.planned_usage_action
         };
         var keys = [
-            "plan_version", "plan_hash",
+            "plan_version", "plan_hash", "cleanup_trigger",
             "session_id", "imsi", "normalized_apn",
             "raw_decision", "final_decision", "blocked_reason",
             "classification", "consecutive_stale_count",
@@ -452,6 +453,16 @@
             if (typeof apnAllowed === 'undefined') apnAllowed = session.cleanup_apn_allowed || false;
             if (!normalizedApn) normalizedApn = session.cleanup_apn || (session.apn || "").trim().toLowerCase();
 
+            // Restore lastActivity from frozen field (last_update_at may have
+            // been overwritten by the old close path)
+            if (session.cleanup_expected_last_update_at) {
+                lastActivity = session.cleanup_expected_last_update_at;
+                age_s = ageSeconds(lastActivity);
+                cls = ageClass(lastActivity);
+                info("Frozen last_activity_at: " + lastActivity);
+                info("Frozen age: " + Math.round(age_s) + "s (" + cls + ")");
+            }
+
             // Fall through to resume logic below
         } else {
             print("\n========================================");
@@ -722,9 +733,6 @@
             decision = "BLOCKED";
             blockedReason = "ACTIVE_RESERVATION_NOT_IN_BALANCE";
         }
-    } else if (resCount === 0 && Number(balance.data_reserved) > 0) {
-        decision = "BLOCKED";
-        blockedReason = "BALANCE_RESERVED_WITHOUT_ACTIVE_RESERVATION";
     } else if (resCount === 0) {
         decision = "SESSION_ONLY";
         plannedReleasedBytes = 0;
@@ -930,6 +938,7 @@
     print("Age:         " + plan.age_seconds + "s (" + plan.classification + ")");
     print("Lifetime:    " + plan.lifetime_seconds + "s");
     print("Close Reason:" + plan.close_reason);
+    print("Trigger:     manual");
     print("");
     print("Decision:    " + plan.decision);
     if (plan.decision === "BLOCKED") {
@@ -1288,6 +1297,7 @@
                     cleanup_token: cleanupToken,
                     cleanup_started_at: getIso8601(applyTime),
                     cleanup_reason: closeReason,
+                    cleanup_trigger: "manual",
                     cleanup_stage: "CLAIMED",
                     cleanup_updated_at: getIso8601(applyTime),
                     cleanup_decision: decision,
@@ -1696,7 +1706,6 @@
             $set: {
                 state: "closed",
                 closed_at: getIso8601(applyTime),
-                last_update_at: getIso8601(applyTime),
                 close_reason: closeReason,
                 cleanup_stage: "SESSION_CLOSED",
                 cleanup_updated_at: getIso8601(applyTime)
@@ -1758,12 +1767,28 @@
     var eventPlanHash = (RESUME_MODE && frozenPlanHash) ? frozenPlanHash : planHash;
     var eventPlanVersion = (RESUME_MODE && frozenPlanVersion) ? frozenPlanVersion : PLAN_VERSION;
 
+    var eventTrigger = "manual";
+    var eventLastActivity = lastActivity || "";
+    var eventStaleAge = (age_s > 0) ? Math.round(age_s) : 0;
+    var eventClassification = cls || "unknown";
+
+    // In resume mode, prefer frozen values for audit accuracy
+    if (RESUME_MODE) {
+        if (session.cleanup_trigger) eventTrigger = session.cleanup_trigger;
+        if (session.cleanup_expected_last_update_at) {
+            eventLastActivity = session.cleanup_expected_last_update_at;
+            eventStaleAge = Math.round(ageSeconds(eventLastActivity));
+            eventClassification = ageClass(eventLastActivity);
+        }
+    }
+
     var eventDoc = {
         imsi: session.imsi,
         event_type: eventType,
         action: "cleanup",
         delta: NumberLong(String(releasedBytes)),
         reason: closeReason,
+        trigger: eventTrigger,
         operator_name: "manual-cli",
         source: "ocs-session-cleanup",
         session_id: SESSION_ID,
@@ -1786,6 +1811,9 @@
         balance_update_performed: (eventDecision === "SAFE" && !skipReservation && balanceDelta > 0),
         usage_created: false,
         balance_adjustment: NumberLong("0"),
+        last_activity_at: eventLastActivity,
+        stale_age_seconds: NumberLong(String(eventStaleAge)),
+        classification: eventClassification,
         created_at: getIso8601(applyTime)
     };
 

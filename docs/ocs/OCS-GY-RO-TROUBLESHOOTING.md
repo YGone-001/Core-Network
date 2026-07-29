@@ -1304,3 +1304,39 @@ OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
 13. ocs-session-cleanup.js --plan              — 手动清理卡住的 session（需 allow_manual_cleanup=true）
 14. ocs-record-manual-reconciliation-audit.js  — retroactive 审计补录（不修改余额）
 ```
+
+---
+
+## 40. Session 1621 审计缺口（Phase 33.11.1-R 历史记录）
+
+**问题描述：**
+
+Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy`（IMSI 417010000000003, APN ims）在 Phase 33.11.1-R 中被旧版 JS 工具关闭。
+
+旧版 JS 工具在 Apply 时覆盖了 `last_update_at` 为关闭时间（Bug #5 JS 版本），导致原始最后活动时间丢失。
+
+**当前状态：**
+
+```json
+{
+  "state": "closed",
+  "last_update_at": "2026-07-28T10:12:14Z",
+  "closed_at": "2026-07-28T10:12:14Z",
+  "cleanup_expected_last_update_at": "2026-07-28T05:58:31Z"
+}
+```
+
+- `last_update_at` 被覆盖为关闭时间（10:12:14Z）
+- `cleanup_expected_last_update_at` 保留了原始值（05:58:31Z）
+- `cleanup_trigger` 字段未写入（旧版 JS 工具不写此字段）
+
+**修复状态：**
+
+JS 工具已修复（Phase 33.11.1-R.1）：
+- 移除 close 时覆盖 `last_update_at` 的逻辑
+- 新增 `cleanup_trigger: "manual"` 写入
+- Event 新增 `trigger`、`last_activity_at`、`stale_age_seconds`、`classification`
+
+**建议：**
+
+不建议手工回填 Session 1621 的审计字段。`cleanup_expected_last_update_at` 已保留原始值，可用于审计追溯。
