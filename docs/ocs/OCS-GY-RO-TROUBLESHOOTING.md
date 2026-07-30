@@ -1523,3 +1523,28 @@ FATAL: Open5GS initialization failed. Aborted
 **原因：** `inactivity_timeout` 不能低于 600 秒。
 
 **处理：** 设置 `thresholds.inactivity: 600` 或更高。
+
+### 41.14 all 模式 + 非空 allowlist
+
+**日志：**
+
+```
+ERROR: all mode cannot have non-empty automatic_imsi_allowlist
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** `automatic_imsi_mode: all` 表示不限制 IMSI 范围，不能同时指定 allowlist。
+
+**处理：** 清空 allowlist 或改用 `allowlist` 模式。
+
+### 41.15 active + SESSION_CLOSED 状态不一致
+
+**日志：**
+
+```
+[ocs] periodic scan BLOCKED: session=<id> imsi=<imsi> reason=SESSION_STATE_STAGE_MISMATCH
+```
+
+**原因：** Session 的 `state=active` 但 `cleanup_stage=SESSION_CLOSED`，表示数据库状态不一致。
+
+**处理：** 这是诊断信息，不会自动修复。需要手动检查数据库状态。

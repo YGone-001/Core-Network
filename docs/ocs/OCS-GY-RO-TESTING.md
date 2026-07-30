@@ -1826,7 +1826,21 @@ CLAIMED
 
 每个阶段都有前置/后置条件检查，失败则进入 `RECOVERY_BLOCKED`。
 
+**ORPHAN Claim 后 Decision 变化**：如果在 CLAIMED 阶段，non-target reservation sum 不再等于 `balance.data_reserved`，说明 ORPHAN 条件已改变，recovery 必须阻断：
+
+```
+RECOVERY_BLOCKED
+reason=CLEANUP_DECISION_CHANGED
+frozen_decision=ORPHAN_RESERVATION_RECONCILE
+```
+
+数据库零写入：Reservation 未被修改，Balance 未被修改，Event=0。
+
 ### 17.11 closed Session Event 补写
+
+进程重启后，`state=closed` + `cleanup_stage=SESSION_CLOSED` 的 session 会被自动补写 lifecycle Event。
+
+### 17.12 配置错误正常退出
 
 进程重启后，`state=closed` + `cleanup_stage=SESSION_CLOSED` 的 session 会被自动补写 lifecycle Event。
 
@@ -1839,3 +1853,46 @@ CLAIMED
 ./bin/ocsd -c /tmp/test.yaml 2>&1 | grep "FATAL"
 # → FATAL: Open5GS initialization failed. Aborted
 ```
+
+以下配置组合必须 FATAL 退出：
+
+| 配置 | 错误原因 |
+|------|----------|
+| `all` + 非空 allowlist | all mode cannot have non-empty automatic_imsi_allowlist |
+| `allowlist` + 空列表 | allowlist mode requires at least one IMSI |
+| `deny_all` + 非空列表 | deny_all mode cannot have non-empty automatic_imsi_allowlist |
+| `orphan_reconcile.automatic=true` | orphan automatic=true is not supported |
+| `inactivity < 600` | inactivity_timeout must be >= 600 seconds |
+
+### 17.13 all 模式仍受完整 Automatic 门禁
+
+`automatic_imsi_mode: all` 仅表示 IMSI 范围不限制，但仍受以下门禁：
+
+- Decision policy (`session_only/safe/orphan_reconcile.enabled` + `automatic`)
+- APN policy (`policies.*.apns`)
+- `max_per_scan` 每轮限制
+- `dry_run` 模式
+- `automatic_enabled` 总开关
+- confirmation 机制
+
+### 17.14 max_per_scan 每轮限制
+
+`max_per_scan` 是每轮扫描的最大处理数，不是总数限制。多轮扫描会累计处理：
+
+```
+Round 1: found 3 candidates, processed 1
+Round 2: found 2 candidates, processed 1
+Round 3: found 1 candidates, processed 1
+Round 4: found 0 candidates, processed 0
+```
+
+### 17.15 active + SESSION_CLOSED 非法状态组合
+
+`state=active` + `cleanup_stage=SESSION_CLOSED` 是非法状态组合，表示数据库状态不一致。
+
+诊断行为：
+- 被 scanner 发现时 → `BLOCKED`，原因 `SESSION_STATE_STAGE_MISMATCH`
+- 不关闭 Session
+- 不写 Event
+- 不修改 Reservation
+- 不修改 Balance

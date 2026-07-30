@@ -35,6 +35,10 @@ ocs:
     recovery:
       closing_timeout: 300
 
+    scope:
+      automatic_imsi_mode: deny_all
+      automatic_imsi_allowlist: []
+
     policies:
       session_only:
         enabled: true

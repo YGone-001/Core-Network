@@ -4829,6 +4829,9 @@ int ocs_db_find_auto_cleanup_candidates(
         if (bson_iter_init_find(&iter, doc, "interface_type") &&
             BSON_ITER_HOLDS_UTF8(&iter))
             ogs_cpystrn(s->interface_type, bson_iter_utf8(&iter, NULL), sizeof(s->interface_type));
+        if (bson_iter_init_find(&iter, doc, "cleanup_stage") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->cleanup_stage, bson_iter_utf8(&iter, NULL), sizeof(s->cleanup_stage));
 
         filled++;
     }

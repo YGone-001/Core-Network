@@ -257,6 +257,8 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
         return "SESSION_APN_CHANGED";
     case OCS_BLOCKED_CLEANUP_DECISION_CHANGED:
         return "CLEANUP_DECISION_CHANGED";
+    case OCS_BLOCKED_SESSION_STATE_STAGE_MISMATCH:
+        return "SESSION_STATE_STAGE_MISMATCH";
     default:
         return "NONE";
     }
@@ -704,6 +706,16 @@ static void build_cleanup_plan(
     /* Already closed? */
     if (strcmp(session->state, "active") != 0) {
         plan->decision = OCS_CLEANUP_ALREADY_CLOSED;
+        return;
+    }
+
+    /* Diagnostic: active session with SESSION_CLOSED stage = corruption */
+    if (session->cleanup_stage[0] &&
+        strcmp(session->cleanup_stage, "SESSION_CLOSED") == 0) {
+        plan->decision = OCS_CLEANUP_BLOCKED;
+        plan->blocked_reason = OCS_BLOCKED_SESSION_STATE_STAGE_MISMATCH;
+        plan->classification = OCS_LIFECYCLE_STALE;
+        plan->close_reason = OCS_CLOSE_INACTIVITY_TIMEOUT;
         return;
     }
 
