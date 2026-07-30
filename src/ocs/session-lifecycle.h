@@ -212,7 +212,9 @@ typedef struct ocs_lifecycle_config_s {
     bool orphan_reconcile_apn_allowlist_set;
     int apn_policy_version;                   /* 1=legacy, 2=decision-level */
 
-    /* Automatic IMSI scope (v2) — empty list = deny all */
+    /* Automatic IMSI scope (v2) — three modes: deny_all=0, allowlist=1, all=2 */
+    int automatic_imsi_mode;                  /* 0=deny_all, 1=allowlist, 2=all */
+    bool automatic_imsi_mode_set;             /* true if explicit mode in config */
     char automatic_imsi_allowlist[64][16];    /* max 64 IMSIs, each max 16 bytes */
     int automatic_imsi_allowlist_count;
 
@@ -280,7 +282,7 @@ void ocs_session_lifecycle_final(void);
  * Parse session_lifecycle config block from YAML.
  * Called from ocs_context_parse_config.
  */
-void ocs_session_lifecycle_parse_config(void *yaml_iter);
+int ocs_session_lifecycle_parse_config(void *yaml_iter);
 
 #ifdef __cplusplus
 }

@@ -1458,3 +1458,68 @@ FATAL: startup_cleanup is disabled
 **原因：** startup cleanup 已永久禁用。startup scan 永远只读。
 
 **处理：** 删除 `startup_cleanup: true` 或设置为 `false`。
+
+### 41.9 deny_all + 非空 allowlist 错误
+
+**日志：**
+
+```
+ERROR: deny_all mode cannot have non-empty automatic_imsi_allowlist
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** `automatic_imsi_mode: deny_all` 与非空 `automatic_imsi_allowlist` 冲突。
+
+**处理：** 清空 allowlist 或改用 `allowlist` 模式。
+
+### 41.10 allowlist + 空列表错误
+
+**日志：**
+
+```
+ERROR: allowlist mode requires at least one IMSI in automatic_imsi_allowlist
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** `automatic_imsi_mode: allowlist` 要求至少一个 IMSI。
+
+**处理：** 添加 IMSI 到 allowlist 或改用 `deny_all` 模式。
+
+### 41.11 ORPHAN automatic 不支持
+
+**日志：**
+
+```
+ERROR: orphan_reconcile automatic=true is not supported — use automatic=false
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** ORPHAN automatic cleanup 尚未实现。
+
+**处理：** 设置 `orphan_reconcile.automatic: false`。
+
+### 41.12 Legacy Automatic 不支持
+
+**日志：**
+
+```
+ERROR: legacy automatic cleanup requires schema_version: 2 and automatic_imsi_mode
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** v1 schema 不支持 automatic cleanup。
+
+**处理：** 迁移到 `schema_version: 2` 并配置 `scope.automatic_imsi_mode`。
+
+### 41.13 inactivity_timeout 低于最小值
+
+**日志：**
+
+```
+ERROR: inactivity_timeout (599) must be >= 600 seconds
+FATAL: Open5GS initialization failed. Aborted
+```
+
+**原因：** `inactivity_timeout` 不能低于 600 秒。
+
+**处理：** 设置 `thresholds.inactivity: 600` 或更高。

@@ -266,7 +266,8 @@ int ocs_context_parse_config(void)
                 } else if (!strcmp(ocs_key, "session_lifecycle")) {
                     ogs_yaml_iter_t lc_iter;
                     ogs_yaml_iter_recurse(&ocs_iter, &lc_iter);
-                    ocs_session_lifecycle_parse_config(&lc_iter);
+                    rv = ocs_session_lifecycle_parse_config(&lc_iter);
+                    if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", ocs_key);
             }

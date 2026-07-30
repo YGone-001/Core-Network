@@ -73,6 +73,11 @@ typedef struct ocs_db_session_s {
     int64_t granted_seconds;
     int64_t used_seconds;
     char charging_type[32];
+    /* Lifecycle recovery fields */
+    char cleanup_stage[32];
+    char cleanup_token[64];
+    char cleanup_decision[64];
+    char cleanup_trigger[32];
 } ocs_db_session_t;
 
 /* Reservation info from ocs_reservations */
@@ -400,6 +405,14 @@ int ocs_db_release_active_reservation(const char *imsi,
 int ocs_db_close_reservations_by_session(const char *session_id);
 
 /*
+ * Invalidate reservation by session (mark as orphaned, not released to balance).
+ * Used by ORPHAN recovery to mark target reservation without affecting balance.
+ * Sets reservation state to "orphaned" and records cleanup_token.
+ */
+int ocs_db_invalidate_reservation_by_session(const char *session_id,
+        const char *cleanup_token);
+
+/*
  * List sessions with optional filters.
  * Filters are applied when the corresponding parameter is non-NULL/non-empty.
  * out[] is filled up to max_out entries.
@@ -511,6 +524,17 @@ int ocs_db_find_closing_sessions(ocs_db_session_t *out,
         size_t max_out, size_t *total_count);
 
 /*
+ * Find closed sessions with SESSION_CLOSED stage but no lifecycle event.
+ * Used for idempotent event recovery after process restart.
+ *
+ * Query: state="closed", cleanup_stage="SESSION_CLOSED",
+ *        cleanup_token exists, cleanup_decision exists, cleanup_trigger exists.
+ * Returns sessions in `out` (up to max_out). total_count = actual DB count.
+ */
+int ocs_db_find_sessions_pending_lifecycle_event(ocs_db_session_t *out,
+        size_t max_out, size_t *total_count);
+
+/*
  * Write a lifecycle event to ocs_events.
  * event_type: "session_lifecycle_close" or "session_lifecycle_cleanup_failed"
  * trigger: "periodic" or "manual"
@@ -580,6 +604,13 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
         int apn_policy_version, int scan_interval,
         int schema_version, const char *config_source);
+
+/*
+ * Update lifecycle marker with IMSI scope mode and allowlist.
+ * Called after the main marker write to add IMSI scope fields.
+ */
+int ocs_db_update_lifecycle_marker_imsi_scope(const char *mode,
+        const char allowlist[][16], int allowlist_count);
 
 /*
  * Ro-specific DB functions (Phase 27.1).

@@ -367,6 +367,10 @@ session_lifecycle:
   recovery:
     closing_timeout: 300
 
+  scope:
+    automatic_imsi_mode: deny_all
+    automatic_imsi_allowlist: []
+
   policies:
     session_only:
       enabled: true
@@ -854,6 +858,44 @@ ocs:
 5. **幂等**：重复 apply 返回 ALREADY_CLOSED，不修改数据库
 6. **并发安全**：cleanup_token 原子抢占，仅一个 apply 成功
 7. **Apply 后重新校验**：claim 成功后重新查询 reservation 和 balance，确保分区关系未被并发 CCR-U 打破
+
+#### IMSI Scope 三态模式
+
+Automatic cleanup 支持三种 IMSI 范围模式：
+
+| 模式 | 配置 | 行为 |
+|------|------|------|
+| `deny_all` | `scope.automatic_imsi_mode: deny_all` | 拒绝所有 Automatic Cleanup（默认，最安全） |
+| `allowlist` | `scope.automatic_imsi_mode: allowlist` + `scope.automatic_imsi_allowlist: [...]` | 仅允许列表中的 IMSI |
+| `all` | `scope.automatic_imsi_mode: all` | 所有满足其他门禁的用户均可进入 |
+
+**完整门禁**：
+
+```
+Automatic cleanup write allowed =
+  lifecycle enabled
+  AND scan.interval > 0
+  AND execution.dry_run == false
+  AND execution.automatic_enabled == true
+  AND automatic_scope_allows(session.imsi)
+  AND decision policy.enabled == true
+  AND decision policy.automatic == true
+  AND normalized APN is allowed
+  AND stale confirmation is satisfied
+  AND max_per_scan is not exceeded
+```
+
+**兼容性**：如果配置存在 `automatic_imsi_allowlist` 但没有 `automatic_imsi_mode`：
+- 非空列表 → effective mode=allowlist
+- 空列表 → effective mode=deny_all
+- 输出一次 deprecation warning
+
+**Manual Cleanup 不受 Scope 影响**。
+
+**配置冲突**：以下组合启动失败：
+- `deny_all` + 非空 allowlist
+- `all` + 非空 allowlist
+- `allowlist` + 空 allowlist
 
 #### Reservation 分区公式
 

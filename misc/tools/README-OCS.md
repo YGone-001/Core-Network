@@ -1378,3 +1378,19 @@ curl -s "http://127.0.0.17:9090/usage-info?page=0&page_size=20" | jq .
 | `ocs_usage_records` | 流量使用记录 |
 | `ocs_reservations` | quota 预留记录 |
 | `ocs_events` | 审计事件（cycle_reset, balance_adjust, session_lifecycle_close, manual_balance_reconciliation_audit） |
+
+---
+
+## Session Lifecycle IMSI Scope
+
+Automatic cleanup 支持三种 IMSI 范围模式：
+
+| 模式 | 配置 | 行为 |
+|------|------|------|
+| `deny_all` | `scope.automatic_imsi_mode: deny_all` | 拒绝所有 Automatic Cleanup |
+| `allowlist` | `scope.automatic_imsi_mode: allowlist` + `scope.automatic_imsi_allowlist: [...]` | 仅允许列表中的 IMSI |
+| `all` | `scope.automatic_imsi_mode: all` | 所有满足其他门禁的用户均可进入 |
+
+默认值：`deny_all`（最安全）
+
+Manual Cleanup 不受 Scope 影响。

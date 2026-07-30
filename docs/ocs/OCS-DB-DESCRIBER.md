@@ -886,6 +886,9 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 | `orphan_reconcile_apn_allowlist` | array | | ORPHAN 决策专用 APN 白名单 | `["internet"]` |
 | `orphan_reconcile_apn_allowlist_set` | bool | | ORPHAN 列表是否显式配置 | `true` |
 | `apn_policy_version` | int32 | | APN 策略版本（1=legacy unified, 2=decision-level） | `2` |
+| `automatic_imsi_mode` | string | v2 | IMSI 范围模式：`deny_all`/`allowlist`/`all` | `"deny_all"` |
+| `automatic_imsi_allowlist` | array | v2 | IMSI 精确匹配列表（allowlist 模式） | `["417010000000003"]` |
+| `automatic_imsi_scope_count` | int32 | v2 | allowlist 中的 IMSI 数量 | `1` |
 | `updated_at` | string | | 最后更新时间（ISO 8601） | `"2026-07-29T03:36:44Z"` |
 
 ### Mongosh 查询示例

@@ -1484,6 +1484,57 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
 }
 
 /*
+ * Update lifecycle marker with IMSI scope mode and allowlist.
+ */
+int ocs_db_update_lifecycle_marker_imsi_scope(const char *mode,
+        const char allowlist[][16], int allowlist_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_t *imsi_arr = NULL;
+    bson_error_t error;
+    char timestamp[32];
+    int i;
+
+    if (!db_state.initialized) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    imsi_arr = bson_new();
+    for (i = 0; i < allowlist_count; i++) {
+        char idx[16];
+        snprintf(idx, sizeof(idx), "%d", i);
+        bson_append_utf8(imsi_arr, idx, -1, allowlist[i], -1);
+    }
+
+    query = BCON_NEW("key", BCON_UTF8("session_lifecycle"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "automatic_imsi_mode", BCON_UTF8(mode ? mode : "deny_all"),
+                "automatic_imsi_allowlist", BCON_ARRAY(imsi_arr),
+                "automatic_imsi_scope_count", BCON_INT32(allowlist_count),
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.config,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB update lifecycle marker imsi scope failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    bson_destroy(imsi_arr);
+
+    return OGS_OK;
+}
+
+/*
  * Ro-specific DB functions (Phase 27.1).
  */
 
@@ -3155,6 +3206,100 @@ int ocs_db_invalidate_orphan_reservation(
 }
 
 /*
+ * Invalidate all active reservations for a session (mark as orphaned).
+ * Used by ORPHAN recovery to mark target reservation without affecting balance.
+ * Loops through all active reservations for the session.
+ */
+int ocs_db_invalidate_reservation_by_session(const char *session_id,
+        const char *cleanup_token)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_error_t error;
+    char timestamp[32];
+    int invalidated_count = 0;
+    int i;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /*
+     * Loop: find an active reservation, then invalidate it, repeat.
+     * Max 16 iterations as safety bound.
+     */
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    for (i = 0; i < 16; i++) {
+        bson_t *find_query = BCON_NEW(
+                "session_id", BCON_UTF8(session_id),
+                "state", BCON_UTF8("active"));
+        bson_t *find_opts = BCON_NEW(
+                "limit", BCON_INT64(1),
+                "projection", "{", "_id", BCON_INT32(1),
+                "reserved_octets", BCON_INT32(1), "}");
+        mongoc_cursor_t *cursor = NULL;
+        const bson_t *doc = NULL;
+        int found = 0;
+        int64_t reserved_octets = 0;
+
+        cursor = mongoc_collection_find_with_opts(
+                (mongoc_collection_t *)db_state.collection.reservation,
+                find_query, find_opts, NULL);
+
+        if (mongoc_cursor_next(cursor, &doc)) {
+            found = 1;
+            bson_iter_t iter;
+            if (bson_iter_init_find(&iter, doc, "reserved_octets") &&
+                BSON_ITER_HOLDS_INT64(&iter))
+                reserved_octets = bson_iter_int64(&iter);
+        }
+        mongoc_cursor_destroy(cursor);
+        bson_destroy(find_query);
+        bson_destroy(find_opts);
+
+        if (!found) break;
+
+        /* Invalidate this reservation */
+        {
+            bson_t *query = BCON_NEW(
+                    "session_id", BCON_UTF8(session_id),
+                    "state", BCON_UTF8("active"));
+            bson_t *update = BCON_NEW(
+                    "$set",
+                    "{",
+                        "state", BCON_UTF8("orphaned"),
+                        "orphaned_at", BCON_UTF8(timestamp),
+                        "orphan_reason", BCON_UTF8("LIFECYCLE_ORPHAN_RECOVERY"),
+                        "cleanup_token", BCON_UTF8(cleanup_token ? cleanup_token : ""),
+                        "original_reserved_octets", BCON_INT64(reserved_octets),
+                        "balance_adjustment", BCON_INT64(0),
+                        "updated_at", BCON_UTF8(timestamp),
+                    "}");
+
+            if (!mongoc_collection_update(
+                    (mongoc_collection_t *)db_state.collection.reservation,
+                    MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+                ogs_error("[ocs] invalidate_reservation_by_session failed: %s",
+                        error.message);
+                bson_destroy(query);
+                bson_destroy(update);
+                break;
+            }
+            bson_destroy(query);
+            bson_destroy(update);
+            invalidated_count++;
+        }
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    ogs_info("[ocs] invalidate_reservation_by_session session=%s invalidated=%d token=%s",
+            session_id, invalidated_count,
+            cleanup_token ? cleanup_token : "");
+
+    return OGS_OK;
+}
+
+/*
  * Helper: copy a BSON string field into a char buffer.
  * If the field is missing or not UTF-8, dst is left as-is (typically zeroed).
  */
@@ -4414,6 +4559,79 @@ int ocs_db_find_closing_sessions(ocs_db_session_t *out,
         if (bson_iter_init_find(&iter, doc, "last_update_at") &&
             BSON_ITER_HOLDS_UTF8(&iter))
             ogs_cpystrn(s->last_update_at, bson_iter_utf8(&iter, NULL), sizeof(s->last_update_at));
+
+        filled++;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    *total_count = n;
+    return OGS_OK;
+}
+
+/*
+ * Find closed sessions with SESSION_CLOSED stage but no lifecycle event.
+ * Query: state="closed", cleanup_stage="SESSION_CLOSED",
+ *        cleanup_token exists, cleanup_decision exists, cleanup_trigger exists.
+ */
+int ocs_db_find_sessions_pending_lifecycle_event(ocs_db_session_t *out,
+        size_t max_out, size_t *total_count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    size_t n = 0, filled = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!out || !total_count) return OGS_ERROR;
+
+    query = BCON_NEW(
+            "state", BCON_UTF8("closed"),
+            "cleanup_stage", BCON_UTF8("SESSION_CLOSED"),
+            "cleanup_token", "{", "$exists", BCON_BOOL(true), "}",
+            "cleanup_decision", "{", "$exists", BCON_BOOL(true), "}",
+            "cleanup_trigger", "{", "$exists", BCON_BOOL(true), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.session,
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        n++;
+        if (filled >= max_out) continue;
+
+        ocs_db_session_t *s = &out[filled];
+        memset(s, 0, sizeof(*s));
+
+        if (bson_iter_init_find(&iter, doc, "session_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->session_id, bson_iter_utf8(&iter, NULL), sizeof(s->session_id));
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->imsi, bson_iter_utf8(&iter, NULL), sizeof(s->imsi));
+        if (bson_iter_init_find(&iter, doc, "apn") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->apn, bson_iter_utf8(&iter, NULL), sizeof(s->apn));
+        if (bson_iter_init_find(&iter, doc, "state") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->state, bson_iter_utf8(&iter, NULL), sizeof(s->state));
+        if (bson_iter_init_find(&iter, doc, "cleanup_stage") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->cleanup_stage, bson_iter_utf8(&iter, NULL), sizeof(s->cleanup_stage));
+        if (bson_iter_init_find(&iter, doc, "cleanup_token") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->cleanup_token, bson_iter_utf8(&iter, NULL), sizeof(s->cleanup_token));
+        if (bson_iter_init_find(&iter, doc, "cleanup_decision") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->cleanup_decision, bson_iter_utf8(&iter, NULL), sizeof(s->cleanup_decision));
+        if (bson_iter_init_find(&iter, doc, "cleanup_trigger") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(s->cleanup_trigger, bson_iter_utf8(&iter, NULL), sizeof(s->cleanup_trigger));
 
         filled++;
     }

@@ -1793,3 +1793,49 @@ mongosh open5gs --eval 'var OCS_SESSION_ID="<session_id>"; var OCS_PLAN=1; load(
 
 JS 工具读取 MongoDB effective marker，不理解原始 YAML schema。v1 和 v2 对 JS 工具透明。
 | billing-check 持续通过 | 两者 ok=true |
+
+### 17.9 IMSI Scope 三态模式
+
+Automatic cleanup 支持三种 IMSI 范围模式：
+
+| 模式 | 配置 | 行为 |
+|------|------|------|
+| `deny_all` | `scope.automatic_imsi_mode: deny_all` | 拒绝所有 Automatic Cleanup |
+| `allowlist` | `scope.automatic_imsi_mode: allowlist` + `scope.automatic_imsi_allowlist: [...]` | 仅允许列表中的 IMSI |
+| `all` | `scope.automatic_imsi_mode: all` | 所有满足其他门禁的用户均可进入 |
+
+**默认值**：`deny_all`（最安全）
+
+**兼容性**：如果配置存在 `automatic_imsi_allowlist` 但没有 `automatic_imsi_mode`：
+- 非空列表 → effective mode=allowlist
+- 空列表 → effective mode=deny_all
+- 输出一次 deprecation warning
+
+**Manual Cleanup 不受 Scope 影响**。
+
+### 17.10 ORPHAN Recovery 状态机
+
+ORPHAN Recovery 包含以下阶段：
+
+```
+CLAIMED
+  → ORPHAN_RESERVATION_INVALIDATED (reservation 标记为 orphaned)
+  → SESSION_CLOSED
+  → EVENT_WRITTEN
+```
+
+每个阶段都有前置/后置条件检查，失败则进入 `RECOVERY_BLOCKED`。
+
+### 17.11 closed Session Event 补写
+
+进程重启后，`state=closed` + `cleanup_stage=SESSION_CLOSED` 的 session 会被自动补写 lifecycle Event。
+
+### 17.12 配置错误正常退出
+
+配置验证失败时，OCS 进程以非零退出码退出，不产生 core dump，不打印 Assertion failed。
+
+```bash
+# 测试：deny_all + 非空列表
+./bin/ocsd -c /tmp/test.yaml 2>&1 | grep "FATAL"
+# → FATAL: Open5GS initialization failed. Aborted
+```
