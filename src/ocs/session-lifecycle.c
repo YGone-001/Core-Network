@@ -51,6 +51,7 @@
 #define DEFAULT_FUI_GRACE_TIMEOUT   300
 #define DEFAULT_SCAN_INTERVAL       600
 #define DEFAULT_STARTUP_GRACE_PERIOD 300
+#define OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS 600
 #define DEFAULT_MAX_CLEANUP_PER_SCAN 1
 #define DEFAULT_CLEANUP_COOLDOWN    30
 #define DEFAULT_BLOCKED_BACKOFF     3600
@@ -160,7 +161,7 @@ static void get_iso8601(char *buf, size_t len)
  */
 static ocs_lifecycle_class_t classify_session(int64_t inactivity_seconds)
 {
-    if (inactivity_seconds <= 600)
+    if (inactivity_seconds <= OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS)
         return OCS_LIFECYCLE_FRESH;
     if (inactivity_seconds <= lc_config.inactivity_timeout)
         return OCS_LIFECYCLE_SUSPECT;
@@ -1563,6 +1564,25 @@ static void recover_closing_sessions(void)
                             "RECOVERY_BLOCKED");
                     continue;
                 }
+                if (strcmp(recovery_decision, "ORPHAN_RESERVATION_RECONCILE") == 0) {
+                    /* Re-check orphan condition: non-target sum must == balance reserved */
+                    int64_t total_res = ocs_db_sum_active_reservations_for_imsi(
+                            s->imsi);
+                    int64_t non_target = total_res - cur_res_bytes;
+                    ocs_db_balance_t bal;
+                    if (ocs_db_find_balance_by_imsi(s->imsi, &bal) == OGS_OK &&
+                        non_target != bal.data_reserved) {
+                        ogs_warn("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
+                                 "session=%s frozen_decision=ORPHAN "
+                                 "non_target=%ld balance_reserved=%ld "
+                                 "reason=CLEANUP_DECISION_CHANGED",
+                                s->session_id, (long)non_target,
+                                (long)bal.data_reserved);
+                        ocs_db_update_cleanup_stage(s->session_id,
+                                cleanup_token, "RECOVERY_BLOCKED");
+                        continue;
+                    }
+                }
             }
 
             /* Resume based on cleanup_stage */
@@ -1675,6 +1695,17 @@ static void recover_closing_sessions(void)
                         recovery_trigger[0] ? recovery_trigger : "recovery");
 
             } else if (strcmp(cleanup_stage, "SESSION_CLOSED") == 0) {
+                /* Verify session state is consistent with stage */
+                if (!session_already_closed) {
+                    /* Active or closing with SESSION_CLOSED = corruption */
+                    ogs_warn("[ocs] lifecycle recovery RECOVERY_BLOCKED: "
+                             "session=%s state=%s stage=SESSION_CLOSED "
+                             "reason=SESSION_STATE_STAGE_MISMATCH",
+                            s->session_id, current_state);
+                    ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
+                            "RECOVERY_BLOCKED");
+                    continue;
+                }
                 /* SESSION_CLOSED but event not written — idempotent event write */
                 if (!event_already_written) {
                     ocs_db_write_lifecycle_event(s->imsi, s->session_id,
@@ -1682,6 +1713,10 @@ static void recover_closing_sessions(void)
                             "session_lifecycle_close", "recovery",
                             recovery_decision, "INACTIVITY_TIMEOUT",
                             0, "success", NULL);
+                }
+                /* Ensure session is actually closed (may be stuck in "closing") */
+                if (!session_already_closed) {
+                    ocs_db_close_session(s->session_id, 0);
                 }
                 ocs_db_update_cleanup_stage(s->session_id, cleanup_token,
                         "EVENT_WRITTEN");
@@ -1813,6 +1848,30 @@ void ocs_session_lifecycle_periodic_scan(void)
                         lc_config.auto_cleanup_test_prefix,
                         strlen(lc_config.auto_cleanup_test_prefix)) != 0) {
                 /* Real session — only scan, don't execute */
+                continue;
+            }
+
+            /* IMSI scope gate: empty list = deny all */
+            if (lc_config.automatic_imsi_allowlist_count > 0) {
+                bool imsi_allowed = false;
+                for (int j = 0; j < lc_config.automatic_imsi_allowlist_count; j++) {
+                    if (strcmp(plan.imsi,
+                               lc_config.automatic_imsi_allowlist[j]) == 0) {
+                        imsi_allowed = true;
+                        break;
+                    }
+                }
+                if (!imsi_allowed) {
+                    ogs_info("[ocs] periodic scan: session=%s imsi=%s "
+                             "reason=AUTOMATIC_IMSI_NOT_ALLOWED",
+                            plan.session_id, plan.imsi);
+                    continue;
+                }
+            } else {
+                /* Empty allowlist = deny all automatic cleanup */
+                ogs_info("[ocs] periodic scan: session=%s imsi=%s "
+                         "reason=AUTOMATIC_IMSI_NOT_ALLOWED (empty list)",
+                        plan.session_id, plan.imsi);
                 continue;
             }
 
@@ -1952,6 +2011,79 @@ void ocs_session_lifecycle_startup_scan(void)
  * Helper: parse a YAML sequence of APN strings into a 2D char array.
  * Returns the number of APNs parsed. Sets *apn_set_flag if non-NULL.
  */
+/*
+ * Parse IMSI allowlist from YAML sequence.
+ * Validates: digits only, 5-16 chars, no wildcards.
+ * Returns count of valid entries.
+ */
+static int parse_imsi_list(ogs_yaml_iter_t *parent_iter,
+        char imsi_list[][16], int max_count)
+{
+    ogs_yaml_iter_t imsi_iter;
+    int count = 0;
+
+    ogs_yaml_iter_recurse(parent_iter, &imsi_iter);
+    while (ogs_yaml_iter_next(&imsi_iter)) {
+        const char *val = ogs_yaml_iter_value(&imsi_iter);
+        if (!val) continue;
+
+        /* Trim whitespace */
+        while (*val == ' ' || *val == '\t') val++;
+        if (*val == '\0') continue;
+
+        /* Validate: digits only, 5-16 chars */
+        int len = strlen(val);
+        if (len < 5 || len > 16) {
+            ogs_error("[ocs] lifecycle: IMSI must be 5-16 digits: '%s'", val);
+            ogs_assert(!"invalid IMSI length");
+        }
+        for (int i = 0; i < len; i++) {
+            if (val[i] < '0' || val[i] > '9') {
+                ogs_error("[ocs] lifecycle: IMSI must be digits only: '%s'", val);
+                ogs_assert(!"invalid IMSI character");
+            }
+        }
+
+        /* Reject wildcards */
+        if (strchr(val, '*') || strchr(val, '?')) {
+            ogs_error("[ocs] lifecycle: IMSI wildcards not allowed: '%s'", val);
+            ogs_assert(!"IMSI wildcards not allowed");
+        }
+
+        if (count >= max_count) {
+            ogs_error("[ocs] lifecycle: too many IMSIs (max %d)", max_count);
+            ogs_assert(!"too many IMSIs");
+        }
+
+        ogs_cpystrn(imsi_list[count], val, 16);
+        count++;
+    }
+
+    /* Dedup and stable sort (simple insertion sort) */
+    for (int i = 1; i < count; i++) {
+        char key[16];
+        ogs_cpystrn(key, imsi_list[i], 16);
+        int j = i - 1;
+        while (j >= 0 && strcmp(imsi_list[j], key) > 0) {
+            ogs_cpystrn(imsi_list[j + 1], imsi_list[j], 16);
+            j--;
+        }
+        ogs_cpystrn(imsi_list[j + 1], key, 16);
+    }
+
+    /* Remove duplicates */
+    int unique = 0;
+    for (int i = 0; i < count; i++) {
+        if (i == 0 || strcmp(imsi_list[i], imsi_list[i - 1]) != 0) {
+            if (unique != i)
+                ogs_cpystrn(imsi_list[unique], imsi_list[i], 16);
+            unique++;
+        }
+    }
+
+    return unique;
+}
+
 static int parse_apn_sequence(ogs_yaml_iter_t *parent_iter,
         char apn_list[][100], int max_count, bool *apn_set_flag)
 {
@@ -2305,13 +2437,14 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
                     ogs_yaml_iter_recurse(&policies_iter, &pol_iter);
                     parse_policy_block(&pol_iter, "orphan_reconcile",
                             &orphan_enabled,
-                            &lc_config.allow_orphan_reconciliation,
+                            &lc_config.auto_cleanup_orphan,
                             lc_config.orphan_reconcile_apn_allowlist,
                             &lc_config.orphan_reconcile_apn_allowlist_count,
                             &lc_config.orphan_reconcile_apn_allowlist_set);
-                    /* enabled=false overrides automatic */
+                    /* enabled controls whether ORPHAN decisions are identified */
+                    lc_config.allow_orphan_reconciliation = orphan_enabled;
                     if (!orphan_enabled)
-                        lc_config.allow_orphan_reconciliation = false;
+                        lc_config.auto_cleanup_orphan = false;
                 } else {
                     ogs_error("[ocs] lifecycle: unknown policy '%s'", pk);
                     ogs_assert(!"unknown policy name");
@@ -2343,6 +2476,26 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
                 } else {
                     ogs_error("[ocs] lifecycle: unknown advanced key '%s'", ak);
                     ogs_assert(!"unknown advanced key");
+                }
+            }
+            continue;
+        }
+
+        /* --- scope (optional) --- */
+        if (!strcmp(key, "scope")) {
+            ogs_yaml_iter_t scope_iter;
+            ogs_yaml_iter_recurse(lc_iter, &scope_iter);
+            while (ogs_yaml_iter_next(&scope_iter)) {
+                const char *sk = ogs_yaml_iter_key(&scope_iter);
+                ogs_assert(sk);
+
+                if (!strcmp(sk, "automatic_imsi_allowlist")) {
+                    lc_config.automatic_imsi_allowlist_count = parse_imsi_list(
+                            &scope_iter,
+                            lc_config.automatic_imsi_allowlist, 64);
+                } else {
+                    ogs_error("[ocs] lifecycle: unknown scope key '%s'", sk);
+                    ogs_assert(!"unknown scope key");
                 }
             }
             continue;
@@ -2388,7 +2541,8 @@ void ocs_session_lifecycle_parse_config(void *iter)
                 if (val) detected_schema_version = atoi(val);
             } else if (!strcmp(key, "scan") || !strcmp(key, "execution") ||
                        !strcmp(key, "thresholds") || !strcmp(key, "recovery") ||
-                       !strcmp(key, "policies") || !strcmp(key, "advanced")) {
+                       !strcmp(key, "policies") || !strcmp(key, "advanced") ||
+                       !strcmp(key, "scope")) {
                 has_v2_keys = true;
             } else if (!strcmp(key, "enabled")) {
                 /* shared between v1 and v2 — not a discriminator */
@@ -2434,9 +2588,11 @@ void ocs_session_lifecycle_parse_config(void *iter)
      */
 
     /* Threshold range validation */
-    if (lc_config.inactivity_timeout <= 0) {
-        ogs_error("[ocs] lifecycle: inactivity_timeout must be > 0");
-        ogs_assert(!"invalid inactivity_timeout");
+    if (lc_config.inactivity_timeout < OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS) {
+        ogs_error("[ocs] lifecycle: inactivity_timeout (%d) must be >= %d seconds",
+                lc_config.inactivity_timeout,
+                OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS);
+        ogs_assert(!"inactivity_timeout below minimum");
     }
     if (lc_config.very_stale_timeout < lc_config.inactivity_timeout) {
         ogs_error("[ocs] lifecycle: very_stale_timeout (%d) must be >= "
@@ -2470,6 +2626,22 @@ void ocs_session_lifecycle_parse_config(void *iter)
     }
     if (lc_config.blocked_backoff < 0) {
         lc_config.blocked_backoff = DEFAULT_BLOCKED_BACKOFF;
+    }
+
+    /* ORPHAN automatic cleanup is not implemented — fail closed */
+    if (lc_config.auto_cleanup_orphan) {
+        ogs_error("[ocs] lifecycle: orphan_reconcile automatic=true "
+                  "is not supported — use automatic=false");
+        ogs_assert(!"orphan_reconcile automatic not supported");
+    }
+
+    /* v1 automatic cleanup requires schema_version: 2 and IMSI allowlist */
+    if (lc_config.schema_version != 2 &&
+        lc_config.auto_cleanup_enabled &&
+        !lc_config.dry_run && lc_config.periodic_scan) {
+        ogs_error("[ocs] lifecycle: legacy automatic cleanup requires "
+                  "schema_version: 2 and automatic_imsi_allowlist");
+        ogs_assert(!"legacy automatic cleanup not supported");
     }
 
     /*
@@ -2677,6 +2849,28 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     }
     cJSON_AddBoolToObject(root, "orphan_reconcile_apn_allowlist_set",
             lc_config.orphan_reconcile_apn_allowlist_set);
+
+    /* ORPHAN automatic not supported — always false */
+    cJSON_AddBoolToObject(root, "orphan_automatic_supported", false);
+
+    /* Minimum inactivity seconds */
+    cJSON_AddNumberToObject(root, "minimum_inactivity_seconds",
+            OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS);
+
+    /* Automatic IMSI scope */
+    cJSON_AddNumberToObject(root, "automatic_imsi_scope_count",
+            lc_config.automatic_imsi_allowlist_count);
+    {
+        cJSON *imsi_arr = cJSON_CreateArray();
+        if (imsi_arr) {
+            int i;
+            for (i = 0; i < lc_config.automatic_imsi_allowlist_count; i++) {
+                cJSON_AddItemToArray(imsi_arr,
+                    cJSON_CreateString(lc_config.automatic_imsi_allowlist[i]));
+            }
+            cJSON_AddItemToObject(root, "automatic_imsi_allowlist", imsi_arr);
+        }
+    }
 
     json = cJSON_PrintUnformatted(root);
     if (!json) goto end;

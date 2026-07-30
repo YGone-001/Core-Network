@@ -28,8 +28,8 @@ extern "C" {
 
 /*
  * Session age classification based on inactivity duration.
- *   FRESH:       inactivity <= 600s
- *   SUSPECT:     600s < inactivity <= inactivity_timeout
+ *   FRESH:       inactivity <= MIN_INACTIVITY_SECONDS (600s)
+ *   SUSPECT:     MIN_INACTIVITY_SECONDS < inactivity <= inactivity_timeout
  *   STALE:       inactivity_timeout < inactivity <= very_stale_timeout
  *   VERY_STALE:  inactivity > very_stale_timeout
  */
@@ -211,6 +211,13 @@ typedef struct ocs_lifecycle_config_s {
     int orphan_reconcile_apn_allowlist_count;
     bool orphan_reconcile_apn_allowlist_set;
     int apn_policy_version;                   /* 1=legacy, 2=decision-level */
+
+    /* Automatic IMSI scope (v2) — empty list = deny all */
+    char automatic_imsi_allowlist[64][16];    /* max 64 IMSIs, each max 16 bytes */
+    int automatic_imsi_allowlist_count;
+
+    /* ORPHAN automatic flag (v2) — currently not supported */
+    bool auto_cleanup_orphan;
 } ocs_lifecycle_config_t;
 
 /*
