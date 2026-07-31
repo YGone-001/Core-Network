@@ -2131,6 +2131,39 @@ void ocs_session_lifecycle_periodic_scan(void)
                 continue;
             }
 
+            /*
+             * Confirmation tracking: require consecutive stale scans
+             * before allowing automatic cleanup execution.
+             * This mirrors the tracking in ocs_session_lifecycle_scan()
+             * but applies to the real execution path.
+             */
+            if (plan.classification == OCS_LIFECYCLE_FRESH ||
+                plan.classification == OCS_LIFECYCLE_SUSPECT) {
+                reset_consecutive_stale(plan.session_id);
+                plan.consecutive_stale_count = 0;
+            } else if (plan.classification == OCS_LIFECYCLE_STALE ||
+                       plan.classification == OCS_LIFECYCLE_VERY_STALE) {
+                increment_consecutive_stale(plan.session_id);
+                plan.consecutive_stale_count =
+                        get_consecutive_stale_count(plan.session_id);
+            }
+
+            /* Confirmation gate */
+            if (plan.decision == OCS_CLEANUP_SAFE ||
+                plan.decision == OCS_CLEANUP_SESSION_ONLY ||
+                plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+                if (plan.consecutive_stale_count <
+                        lc_config.consecutive_stale_scans_required) {
+                    ogs_info("[ocs] periodic scan: session=%s imsi=%s "
+                             "decision=PENDING_CONFIRMATION "
+                             "consecutive=%d required=%d",
+                            plan.session_id, plan.imsi,
+                            plan.consecutive_stale_count,
+                            lc_config.consecutive_stale_scans_required);
+                    continue;
+                }
+            }
+
             /* IMSI scope gate: deny_all/allowlist/all */
             if (!automatic_scope_allows(plan.imsi)) {
                 ogs_info("[ocs] periodic scan: session=%s imsi=%s "
