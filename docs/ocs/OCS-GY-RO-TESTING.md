@@ -1896,3 +1896,48 @@ Round 4: found 0 candidates, processed 0
 - 不写 Event
 - 不修改 Reservation
 - 不修改 Balance
+
+### 17.16 Confirmation Domain 隔离
+
+Confirmation 使用两个独立 Domain：
+
+```text
+OBSERVE:  Periodic Dry-run 累积
+EXECUTE:  Periodic Write 累积
+```
+
+规则：
+
+1. **Startup Scan 不推进 Confirmation**：Startup 使用 `domain=NONE`，不创建/更新 Confirmation Entry，不累积计数。
+2. **OBSERVE 和 EXECUTE 独立计数**：Dry-run 累积的 OBSERVE Counter 不能授权 EXECUTE 操作。
+3. **Fingerprint 绑定候选安全状态**：包括 classification、decision、APN、last_update_at、reservation 状态、balance 状态等。任何字段变化 → counter 重置为1。
+4. **非候选状态清除 Entry**：FRESH、SUSPECT、BLOCKED、APN_NOT_ALLOWED、AUTOMATIC_IMSI_NOT_ALLOWED 等 → 清除该 Session 所有 Domain 的 Entry。
+5. **OCS 重启后 Counter 清零**：Entry 存储在进程内存中，不持久化到 MongoDB。
+6. **`confirmation_scans=N`**：连续 N 次状态一致的 Periodic Execute 扫描后才执行 Cleanup。
+
+日志标识：
+
+```text
+CONFIRMATION_RESET      — fingerprint 变化，counter 重置
+CONFIRMATION_CLEARED    — 非候选状态，Entry 删除
+DRY_RUN_CONFIRMED       — OBSERVE domain 达到阈值（不执行）
+```
+
+### 17.17 Fingerprint 覆盖字段
+
+Fingerprint Hash 包含以下字段：
+
+```text
+Session:  session_id, imsi, normalized_apn, state, last_activity_at
+Class:    classification, close_reason, decision
+Domain:   confirmation_domain (OBSERVE/EXECUTE)
+Config:   inactivity_timeout, very_stale_timeout, max_lifetime, confirmation_scans
+Reserve:  active_reservation_count, active_reservation_bytes
+Balance:  balance_data_reserved, balance_data_available, balance_invariant_ok,
+          reservation_sum_matches_balance, reservation_partition_matches
+Subscr:   subscriber_active_reservation_count, subscriber_active_reserved_sum,
+          non_target_active_reservation_count, non_target_active_reserved_sum
+APN:      cleanup_apn_allowed, cleanup_apn_policy_name, cleanup_apn_policy_version
+```
+
+任何字段变化 → Fingerprint 变化 → Counter 重置为1。

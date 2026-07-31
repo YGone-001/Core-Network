@@ -127,12 +127,13 @@ static int blocked_log_count = 0;
 /* In-memory consecutive stale scan tracking (process-lifetime only) */
 typedef struct {
     char session_id[256];
-    int consecutive_stale_count;
-    time_t last_stale_at;
-    ocs_lifecycle_fingerprint_t fingerprint; /* state that was confirmed */
-} consecutive_stale_entry_t;
-static consecutive_stale_entry_t consecutive_stale_map[MAX_CONSECUTIVE_STALE_TRACKED];
-static int consecutive_stale_count = 0;
+    ocs_lifecycle_confirmation_domain_t domain;
+    uint64_t fingerprint_hash;
+    int consecutive_count;
+    time_t last_scan_at;
+} confirmation_entry_t;
+static confirmation_entry_t confirmation_map[MAX_CONSECUTIVE_STALE_TRACKED];
+static int confirmation_count = 0;
 
 /*
  * Parse ISO-8601 timestamp to time_t.
@@ -310,88 +311,211 @@ static bool normalize_apn(const char *apn, char *out, size_t out_len)
 }
 
 /*
- * Compute fingerprint from a cleanup plan.
- * Must be called AFTER build_cleanup_plan but BEFORE
- * the confirmation override (PENDING_CONFIRMATION).
+ * FNV-1a 64-bit hash for fingerprint computation.
  */
-static void compute_fingerprint(const ocs_cleanup_plan_t *plan,
-        ocs_lifecycle_fingerprint_t *fp)
+static uint64_t fnv1a_hash(const void *data, size_t len)
 {
-    fp->classification = (int)plan->classification;
-    fp->decision = (int)plan->decision;
-    ogs_cpystrn(fp->apn, plan->normalized_apn, sizeof(fp->apn));
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = 0xcbf29ce484222325ULL;  /* FNV offset basis */
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 0x100000001b3ULL;  /* FNV prime */
+    }
+    return h;
 }
 
 /*
- * Compare two fingerprints. Returns true if identical.
+ * Append a field to a hash buffer and update the running hash.
  */
-static bool fingerprints_equal(const ocs_lifecycle_fingerprint_t *a,
-        const ocs_lifecycle_fingerprint_t *b)
+typedef struct {
+    uint8_t buf[4096];
+    size_t len;
+} fp_buf_t;
+
+static void fp_buf_init(fp_buf_t *b) { b->len = 0; }
+
+static void fp_buf_add(fp_buf_t *b, const void *data, size_t len)
 {
-    return a->classification == b->classification &&
-           a->decision == b->decision &&
-           strcmp(a->apn, b->apn) == 0;
+    if (b->len + len <= sizeof(b->buf)) {
+        memcpy(b->buf + b->len, data, len);
+        b->len += len;
+    }
+}
+
+static void fp_buf_add_str(fp_buf_t *b, const char *s)
+{
+    if (s) fp_buf_add(b, s, strlen(s) + 1);  /* include NUL */
+}
+
+static void fp_buf_add_int(fp_buf_t *b, int v)
+{
+    fp_buf_add(b, &v, sizeof(v));
+}
+
+static void fp_buf_add_i64(fp_buf_t *b, int64_t v)
+{
+    fp_buf_add(b, &v, sizeof(v));
+}
+
+static void fp_buf_add_bool(fp_buf_t *b, bool v)
+{
+    uint8_t c = v ? 1 : 0;
+    fp_buf_add(b, &c, 1);
+}
+
+static uint64_t fp_buf_finalize(fp_buf_t *b)
+{
+    return fnv1a_hash(b->buf, b->len);
 }
 
 /*
- * Get consecutive stale count for a session, checking fingerprint.
- * If fingerprint changed, resets the counter and returns 0.
+ * Compute comprehensive fingerprint hash from a cleanup plan and config.
+ * Must be called AFTER build_cleanup_plan but BEFORE confirmation override.
+ * Covers all fields that affect cleanup safety and eligibility.
  */
-static int get_consecutive_stale_count_fp(const char *session_id,
-        const ocs_lifecycle_fingerprint_t *fp)
+static uint64_t compute_fingerprint_hash(const ocs_cleanup_plan_t *plan,
+        ocs_lifecycle_confirmation_domain_t domain)
+{
+    fp_buf_t buf;
+    fp_buf_init(&buf);
+
+    /* Session identity */
+    fp_buf_add_str(&buf, plan->session_id);
+    fp_buf_add_str(&buf, plan->imsi);
+    fp_buf_add_str(&buf, plan->normalized_apn);
+
+    /* Session state */
+    fp_buf_add_str(&buf, plan->state);
+    fp_buf_add_str(&buf, plan->last_activity_at);
+
+    /* Classification and decision */
+    fp_buf_add_int(&buf, (int)plan->classification);
+    fp_buf_add_int(&buf, (int)plan->close_reason);
+    fp_buf_add_int(&buf, (int)plan->decision);
+
+    /* Confirmation domain */
+    fp_buf_add_int(&buf, (int)domain);
+
+    /* Config thresholds */
+    fp_buf_add_int(&buf, lc_config.inactivity_timeout);
+    fp_buf_add_int(&buf, lc_config.very_stale_timeout);
+    fp_buf_add_int(&buf, lc_config.max_lifetime);
+    fp_buf_add_int(&buf, lc_config.consecutive_stale_scans_required);
+
+    /* Reservation state */
+    fp_buf_add_int(&buf, plan->active_reservation_count);
+    fp_buf_add_i64(&buf, plan->active_reservation_bytes);
+
+    /* Balance state */
+    fp_buf_add_i64(&buf, plan->balance_data_reserved);
+    fp_buf_add_i64(&buf, plan->balance_data_available);
+    fp_buf_add_bool(&buf, plan->balance_invariant_ok);
+    fp_buf_add_bool(&buf, plan->reservation_sum_matches_balance);
+    fp_buf_add_bool(&buf, plan->reservation_partition_matches);
+
+    /* Subscriber-level partition */
+    fp_buf_add_int(&buf, plan->subscriber_active_reservation_count);
+    fp_buf_add_i64(&buf, plan->subscriber_active_reserved_sum);
+    fp_buf_add_int(&buf, plan->non_target_active_reservation_count);
+    fp_buf_add_i64(&buf, plan->non_target_active_reserved_sum);
+
+    /* APN policy */
+    fp_buf_add_bool(&buf, plan->cleanup_apn_allowed);
+    fp_buf_add_str(&buf, plan->cleanup_apn_policy_name);
+    fp_buf_add_int(&buf, plan->cleanup_apn_policy_version);
+
+    return fp_buf_finalize(&buf);
+}
+
+static const char *domain_str(ocs_lifecycle_confirmation_domain_t d)
+{
+    switch (d) {
+    case OCS_LIFECYCLE_CONFIRMATION_NONE:    return "NONE";
+    case OCS_LIFECYCLE_CONFIRMATION_OBSERVE: return "OBSERVE";
+    case OCS_LIFECYCLE_CONFIRMATION_EXECUTE: return "EXECUTE";
+    default:                                 return "UNKNOWN";
+    }
+}
+
+/*
+ * Clear all confirmation entries for a session (all domains).
+ * Logs CONFIRMATION_CLEARED for each removed entry.
+ */
+static void clear_session_confirmations(const char *session_id,
+        const char *reason)
 {
     int i;
-    for (i = 0; i < consecutive_stale_count; i++) {
-        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
-            if (!fingerprints_equal(&consecutive_stale_map[i].fingerprint, fp)) {
-                /* State changed — reset counter */
-                consecutive_stale_map[i].consecutive_stale_count = 0;
-                consecutive_stale_map[i].fingerprint = *fp;
+    for (i = confirmation_count - 1; i >= 0; i--) {
+        if (strcmp(confirmation_map[i].session_id, session_id) == 0) {
+            ogs_info("[ocs] CONFIRMATION_CLEARED session=%s domain=%s "
+                     "reason=%s prev_count=%d",
+                    session_id,
+                    domain_str(confirmation_map[i].domain),
+                    reason,
+                    confirmation_map[i].consecutive_count);
+            /* Compact by replacing with last entry */
+            if (i < confirmation_count - 1) {
+                memcpy(&confirmation_map[i],
+                       &confirmation_map[confirmation_count - 1],
+                       sizeof(confirmation_entry_t));
             }
-            return consecutive_stale_map[i].consecutive_stale_count;
+            confirmation_count--;
         }
     }
-    return 0;
 }
 
 /*
- * Increment consecutive stale count for a session with fingerprint.
- * Inserts new entry if not found. Resets if fingerprint changed.
+ * Advance confirmation for a session in a given domain.
+ * Returns the current consecutive count after advancement.
+ * If fingerprint changed, resets to 1 and logs CONFIRMATION_RESET.
  */
-static void increment_consecutive_stale_fp(const char *session_id,
-        const ocs_lifecycle_fingerprint_t *fp)
+static int advance_confirmation(const char *session_id,
+        ocs_lifecycle_confirmation_domain_t domain,
+        uint64_t fingerprint_hash)
 {
     int i;
     time_t now;
     time(&now);
 
-    for (i = 0; i < consecutive_stale_count; i++) {
-        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
-            if (!fingerprints_equal(&consecutive_stale_map[i].fingerprint, fp)) {
-                /* State changed — reset counter before increment */
-                consecutive_stale_map[i].consecutive_stale_count = 0;
-                consecutive_stale_map[i].fingerprint = *fp;
+    if (domain == OCS_LIFECYCLE_CONFIRMATION_NONE)
+        return 0;
+
+    for (i = 0; i < confirmation_count; i++) {
+        if (strcmp(confirmation_map[i].session_id, session_id) == 0 &&
+            confirmation_map[i].domain == domain) {
+            if (confirmation_map[i].fingerprint_hash != fingerprint_hash) {
+                ogs_info("[ocs] CONFIRMATION_RESET session=%s domain=%s "
+                         "reason=CANDIDATE_FINGERPRINT_CHANGED "
+                         "old_fingerprint=%016llx new_fingerprint=%016llx",
+                        session_id, domain_str(domain),
+                        (unsigned long long)confirmation_map[i].fingerprint_hash,
+                        (unsigned long long)fingerprint_hash);
+                confirmation_map[i].fingerprint_hash = fingerprint_hash;
+                confirmation_map[i].consecutive_count = 1;
+            } else {
+                confirmation_map[i].consecutive_count++;
             }
-            consecutive_stale_map[i].consecutive_stale_count++;
-            consecutive_stale_map[i].last_stale_at = now;
-            return;
+            confirmation_map[i].last_scan_at = now;
+            return confirmation_map[i].consecutive_count;
         }
     }
 
     /* New entry */
-    if (consecutive_stale_count < MAX_CONSECUTIVE_STALE_TRACKED) {
-        ogs_cpystrn(consecutive_stale_map[consecutive_stale_count].session_id,
-                session_id, sizeof(consecutive_stale_map[0].session_id));
-        consecutive_stale_map[consecutive_stale_count].consecutive_stale_count = 1;
-        consecutive_stale_map[consecutive_stale_count].last_stale_at = now;
-        consecutive_stale_map[consecutive_stale_count].fingerprint = *fp;
-        consecutive_stale_count++;
-    } else {
-        ogs_warn("[ocs] lifecycle: consecutive stale tracking capacity "
-                 "exhausted (%d), cannot track session=%s — "
-                 "will remain PENDING_CONFIRMATION",
-                MAX_CONSECUTIVE_STALE_TRACKED, session_id);
+    if (confirmation_count < MAX_CONSECUTIVE_STALE_TRACKED) {
+        ogs_cpystrn(confirmation_map[confirmation_count].session_id,
+                session_id, sizeof(confirmation_map[0].session_id));
+        confirmation_map[confirmation_count].domain = domain;
+        confirmation_map[confirmation_count].fingerprint_hash = fingerprint_hash;
+        confirmation_map[confirmation_count].consecutive_count = 1;
+        confirmation_map[confirmation_count].last_scan_at = now;
+        confirmation_count++;
+        return 1;
     }
+
+    ogs_warn("[ocs] lifecycle: confirmation tracking capacity exhausted (%d), "
+             "cannot track session=%s domain=%s",
+            MAX_CONSECUTIVE_STALE_TRACKED, session_id, domain_str(domain));
+    return 0;
 }
 
 /*
@@ -668,23 +792,6 @@ static bool should_log_blocked(const char *session_id)
 /*
  * Reset (remove) consecutive stale entry for a session.
  */
-static void reset_consecutive_stale(const char *session_id)
-{
-    int i;
-    for (i = 0; i < consecutive_stale_count; i++) {
-        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
-            /* Compact by replacing with last entry */
-            if (i < consecutive_stale_count - 1) {
-                memcpy(&consecutive_stale_map[i],
-                       &consecutive_stale_map[consecutive_stale_count - 1],
-                       sizeof(consecutive_stale_entry_t));
-            }
-            consecutive_stale_count--;
-            return;
-        }
-    }
-}
-
 /*
  * Build a cleanup plan for a single active session.
  * Does NOT write to the database.
@@ -1207,12 +1314,13 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
  * Main scan function: iterate all active Gy sessions, build plans,
  * log results, and optionally execute.
  *
- * Tracks consecutive stale scans per session (in-memory only).
- * A session must be stale for consecutive_stale_scans_required scans
- * before it becomes eligible for SAFE/SESSION_ONLY auto-cleanup.
- * FRESH/SUSPECT resets the counter. OCS restart resets all counters.
+ * domain controls confirmation behavior:
+ *   NONE (startup):  no confirmation tracking, no execution
+ *   OBSERVE (dry-run periodic): tracks confirmation, no execution
+ *   EXECUTE (write periodic): tracks confirmation, executes when confirmed
  */
-bool ocs_session_lifecycle_scan(bool dry_run)
+bool ocs_session_lifecycle_scan(bool dry_run,
+        ocs_lifecycle_confirmation_domain_t domain)
 {
     ocs_db_session_t sessions[MAX_SCAN_SESSIONS];
     size_t total_count = 0;
@@ -1228,10 +1336,11 @@ bool ocs_session_lifecycle_scan(bool dry_run)
 
     get_iso8601(lc_summary.last_scan_at, sizeof(lc_summary.last_scan_at));
 
-    ogs_info("[ocs] lifecycle scan started: dry_run=%s "
+    ogs_info("[ocs] lifecycle scan started: dry_run=%s domain=%s "
              "consecutive_required=%d tracked_sessions=%d",
             dry_run ? "true" : "false",
-            required, consecutive_stale_count);
+            domain_str(domain),
+            required, confirmation_count);
 
     /* List all active sessions (Gy: no interface_type or "gy") */
     if (ocs_db_list_sessions(NULL, "active", NULL, NULL,
@@ -1245,6 +1354,8 @@ bool ocs_session_lifecycle_scan(bool dry_run)
     for (i = 0; i < total_count; i++) {
         ocs_cleanup_plan_t plan;
         build_cleanup_plan(&sessions[i], &plan);
+        plan.confirmation_domain = domain;
+        plan.fingerprint_hash = 0;
 
         switch (plan.classification) {
         case OCS_LIFECYCLE_FRESH:       fresh_count++; break;
@@ -1254,37 +1365,49 @@ bool ocs_session_lifecycle_scan(bool dry_run)
         }
 
         /*
-         * Compute fingerprint BEFORE confirmation override.
-         * This captures the real decision (SESSION_ONLY/SAFE/ORPHAN)
-         * so the counter resets if the session state changes.
-         */
-        compute_fingerprint(&plan, &plan.fingerprint);
-
-        /*
-         * Track consecutive stale scans with fingerprint binding.
-         * FRESH/SUSPECT: reset counter (session recovered).
-         * STALE/VERY_STALE: increment counter.
-         * If fingerprint changed, counter auto-resets.
+         * Clear confirmation entries for non-candidate states.
+         * FRESH/SUSPECT: session recovered, clear old entries.
+         * BLOCKED: not eligible, clear old entries.
          */
         if (plan.classification == OCS_LIFECYCLE_FRESH ||
             plan.classification == OCS_LIFECYCLE_SUSPECT) {
-            reset_consecutive_stale(plan.session_id);
+            clear_session_confirmations(plan.session_id,
+                    classification_str(plan.classification));
             plan.consecutive_stale_count = 0;
-        } else if (plan.classification == OCS_LIFECYCLE_STALE ||
-                   plan.classification == OCS_LIFECYCLE_VERY_STALE) {
-            increment_consecutive_stale_fp(plan.session_id, &plan.fingerprint);
-            plan.consecutive_stale_count =
-                    get_consecutive_stale_count_fp(plan.session_id,
-                            &plan.fingerprint);
+        }
+        if (plan.decision == OCS_CLEANUP_BLOCKED) {
+            clear_session_confirmations(plan.session_id, "BLOCKED");
+        }
+
+        /*
+         * Compute fingerprint hash for non-startup scans.
+         * Startup scans (domain=NONE) don't track confirmation.
+         */
+        if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE) {
+            plan.fingerprint_hash = compute_fingerprint_hash(&plan, domain);
+        }
+
+        /*
+         * Advance confirmation for eligible candidates.
+         * Only for non-startup scans with STALE/VERY_STALE classification.
+         */
+        if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
+            (plan.classification == OCS_LIFECYCLE_STALE ||
+             plan.classification == OCS_LIFECYCLE_VERY_STALE) &&
+            plan.decision != OCS_CLEANUP_BLOCKED &&
+            plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
+            plan.consecutive_stale_count = advance_confirmation(
+                    plan.session_id, domain, plan.fingerprint_hash);
         }
 
         /* Log each candidate */
         ogs_info("[ocs] lifecycle candidate: session=%s imsi=%s apn=%s "
-                 "class=%s age=%lds lifetime=%lds consecutive=%d",
+                 "class=%s age=%lds lifetime=%lds consecutive=%d domain=%s",
                 plan.session_id, plan.imsi, plan.apn,
                 classification_str(plan.classification),
                 (long)plan.age_seconds, (long)plan.lifetime_seconds,
-                plan.consecutive_stale_count);
+                plan.consecutive_stale_count,
+                domain_str(domain));
 
         /* Log the plan decision */
         if (plan.decision == OCS_CLEANUP_BLOCKED) {
@@ -1304,20 +1427,22 @@ bool ocs_session_lifecycle_scan(bool dry_run)
 
             /*
              * Apply consecutive stale threshold.
+             * Only for non-startup scans (domain != NONE).
              * If consecutive count < required, downgrade to PENDING_CONFIRMATION.
-             * MAX_LIFETIME also requires consecutive confirmation.
              */
-            if (plan.decision == OCS_CLEANUP_SAFE ||
-                plan.decision == OCS_CLEANUP_SESSION_ONLY ||
-                plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+            if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
+                (plan.decision == OCS_CLEANUP_SAFE ||
+                 plan.decision == OCS_CLEANUP_SESSION_ONLY ||
+                 plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE)) {
                 if (plan.consecutive_stale_count < required) {
                     plan.decision = OCS_CLEANUP_PENDING_CONFIRMATION;
                     pending_count++;
                     ogs_info("[ocs] lifecycle plan: session=%s "
                              "decision=PENDING_CONFIRMATION "
-                             "consecutive=%d required=%d",
+                             "consecutive=%d required=%d domain=%s",
                             plan.session_id,
-                            plan.consecutive_stale_count, required);
+                            plan.consecutive_stale_count, required,
+                            domain_str(domain));
                 } else {
                     confirmed_count++;
                     if (plan.decision == OCS_CLEANUP_SAFE) {
@@ -1339,37 +1464,68 @@ bool ocs_session_lifecycle_scan(bool dry_run)
 
             ogs_info("[ocs] lifecycle plan: session=%s decision=%s "
                      "released_bytes=%ld reservation_count=%d "
-                     "consecutive=%d",
+                     "consecutive=%d domain=%s",
                     plan.session_id, decision_str(plan.decision),
                     (long)plan.planned_released_bytes,
                     plan.active_reservation_count,
-                    plan.consecutive_stale_count);
+                    plan.consecutive_stale_count,
+                    domain_str(domain));
 
-            /* Only execute if confirmed (not PENDING_CONFIRMATION) */
-            if (plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
-                execute_cleanup_plan(&plan, dry_run, "scan");
+            /*
+             * IMSI scope gate for EXECUTE domain.
+             * Clears confirmation entries if IMSI not allowed.
+             */
+            if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
+                !automatic_scope_allows(plan.imsi)) {
+                ogs_info("[ocs] periodic scan: session=%s imsi=%s "
+                         "reason=AUTOMATIC_IMSI_NOT_ALLOWED domain=%s",
+                        plan.session_id, plan.imsi, domain_str(domain));
+                clear_session_confirmations(plan.session_id,
+                        "AUTOMATIC_IMSI_NOT_ALLOWED");
+                continue;
+            }
+
+            /*
+             * Execute only if:
+             *   - domain is EXECUTE (not OBSERVE or NONE)
+             *   - decision is confirmed (not PENDING_CONFIRMATION)
+             *   - dry_run is false
+             */
+            if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
+                plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION &&
+                !dry_run) {
+                execute_cleanup_plan(&plan, false, "periodic");
+            } else if (domain == OCS_LIFECYCLE_CONFIRMATION_OBSERVE &&
+                       plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
+                ogs_info("[ocs] DRY_RUN_CONFIRMED: session=%s decision=%s "
+                         "consecutive=%d domain=%s",
+                        plan.session_id, decision_str(plan.decision),
+                        plan.consecutive_stale_count,
+                        domain_str(domain));
             }
         }
     }
 
     /*
-     * Cleanup consecutive stale map: remove entries for sessions
+     * Cleanup confirmation map: remove entries for sessions
      * that no longer exist in the active session list.
      */
     {
         int j;
-        for (j = consecutive_stale_count - 1; j >= 0; j--) {
+        for (j = confirmation_count - 1; j >= 0; j--) {
             bool found = false;
             size_t k;
             for (k = 0; k < total_count; k++) {
-                if (strcmp(consecutive_stale_map[j].session_id,
+                if (strcmp(confirmation_map[j].session_id,
                            sessions[k].session_id) == 0) {
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                reset_consecutive_stale(consecutive_stale_map[j].session_id);
+                clear_session_confirmations(
+                        confirmation_map[j].session_id,
+                        "SESSION_NOT_ACTIVE");
             }
         }
     }
@@ -1409,7 +1565,7 @@ bool ocs_session_lifecycle_scan(bool dry_run)
             fresh_count, suspect_count, stale_count, very_stale_count,
             safe_count, session_only_count, orphan_reconcile_count,
             blocked_count, already_closed_count,
-            pending_count, confirmed_count, consecutive_stale_count,
+            pending_count, confirmed_count, confirmation_count,
             (long)planned_release);
 
     return true;
@@ -2104,16 +2260,16 @@ void ocs_session_lifecycle_periodic_scan(void)
         return;
     }
 
-    /* Gate 5: auto_cleanup_enabled — if not enabled, just scan (dry-run) */
+    /* Gate 5: auto_cleanup_enabled — if not enabled, just scan (dry-run OBSERVE) */
     if (!lc_config.auto_cleanup_enabled) {
-        ocs_session_lifecycle_scan(true);
+        ocs_session_lifecycle_scan(true, OCS_LIFECYCLE_CONFIRMATION_OBSERVE);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
         return;
     }
 
     /* Gate 6: dry_run must be false for actual execution */
     if (lc_config.dry_run) {
-        ocs_session_lifecycle_scan(true);
+        ocs_session_lifecycle_scan(true, OCS_LIFECYCLE_CONFIRMATION_OBSERVE);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
         return;
     }
@@ -2129,139 +2285,14 @@ void ocs_session_lifecycle_periodic_scan(void)
     /* Step 1b: Recover closed sessions pending lifecycle event */
     recover_closed_sessions_pending_event();
 
-    /* Step 2: Scan for candidates */
+    /* Step 2: Scan for candidates using unified scan path */
     {
-        ocs_db_session_t candidates[MAX_SCAN_SESSIONS];
-        size_t candidate_count = 0;
-        size_t i;
-        int processed = 0;
-
-        if (ocs_db_find_auto_cleanup_candidates(
-                lc_config.inactivity_timeout,
-                candidates, MAX_SCAN_SESSIONS, &candidate_count) != OGS_OK) {
-            ogs_error("[ocs] periodic scan: failed to find candidates");
-            return;
-        }
-
-        ogs_info("[ocs] periodic scan: found %zu candidates, max_cleanup=%d",
-                candidate_count, lc_config.max_cleanup_per_scan);
-
-        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
-
-        /* Step 3: Build plans and execute */
-        for (i = 0; i < candidate_count &&
-                     processed < lc_config.max_cleanup_per_scan; i++) {
-            ocs_cleanup_plan_t plan;
-            build_cleanup_plan(&candidates[i], &plan);
-
-            /* BLOCKED: log with backoff, never auto-process */
-            if (plan.decision == OCS_CLEANUP_BLOCKED) {
-                if (should_log_blocked(plan.session_id)) {
-                    ogs_warn("[ocs] periodic scan BLOCKED: session=%s imsi=%s reason=%s",
-                            plan.session_id, plan.imsi,
-                            blocked_reason_str(plan.blocked_reason));
-                }
-                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED);
-                continue;
-            }
-
-            /* ALREADY_CLOSED: skip */
-            if (plan.decision == OCS_CLEANUP_ALREADY_CLOSED)
-                continue;
-
-            /* FRESH/SUSPECT: skip (shouldn't happen due to query filter) */
-            if (plan.classification == OCS_LIFECYCLE_FRESH ||
-                plan.classification == OCS_LIFECYCLE_SUSPECT)
-                continue;
-
-            /* Test prefix filter: if set, only process matching sessions */
-            if (lc_config.auto_cleanup_test_prefix[0] &&
-                strncmp(plan.session_id,
-                        lc_config.auto_cleanup_test_prefix,
-                        strlen(lc_config.auto_cleanup_test_prefix)) != 0) {
-                /* Real session — only scan, don't execute */
-                continue;
-            }
-
-            /*
-             * Compute fingerprint BEFORE confirmation override.
-             * Captures real decision (SESSION_ONLY/SAFE/ORPHAN).
-             */
-            compute_fingerprint(&plan, &plan.fingerprint);
-
-            /*
-             * Confirmation tracking with fingerprint binding.
-             * Counter resets if session state (classification, decision, APN)
-             * changes between scans.
-             */
-            if (plan.classification == OCS_LIFECYCLE_FRESH ||
-                plan.classification == OCS_LIFECYCLE_SUSPECT) {
-                reset_consecutive_stale(plan.session_id);
-                plan.consecutive_stale_count = 0;
-            } else if (plan.classification == OCS_LIFECYCLE_STALE ||
-                       plan.classification == OCS_LIFECYCLE_VERY_STALE) {
-                increment_consecutive_stale_fp(plan.session_id,
-                        &plan.fingerprint);
-                plan.consecutive_stale_count =
-                        get_consecutive_stale_count_fp(plan.session_id,
-                                &plan.fingerprint);
-            }
-
-            /* Confirmation gate */
-            if (plan.decision == OCS_CLEANUP_SAFE ||
-                plan.decision == OCS_CLEANUP_SESSION_ONLY ||
-                plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
-                if (plan.consecutive_stale_count <
-                        lc_config.consecutive_stale_scans_required) {
-                    ogs_info("[ocs] periodic scan: session=%s imsi=%s "
-                             "decision=PENDING_CONFIRMATION "
-                             "consecutive=%d required=%d",
-                            plan.session_id, plan.imsi,
-                            plan.consecutive_stale_count,
-                            lc_config.consecutive_stale_scans_required);
-                    continue;
-                }
-            }
-
-            /* IMSI scope gate: deny_all/allowlist/all */
-            if (!automatic_scope_allows(plan.imsi)) {
-                ogs_info("[ocs] periodic scan: session=%s imsi=%s "
-                         "reason=AUTOMATIC_IMSI_NOT_ALLOWED",
-                        plan.session_id, plan.imsi);
-                continue;
-            }
-
-            /* Execute if decision matches auto_cleanup config */
-            bool should_execute = false;
-            if (plan.decision == OCS_CLEANUP_SAFE && lc_config.auto_cleanup_safe) {
-                should_execute = true;
-                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
-            }
-            if (plan.decision == OCS_CLEANUP_SESSION_ONLY &&
-                lc_config.auto_cleanup_session_only) {
-                should_execute = true;
-                ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
-            }
-
-            if (should_execute) {
-                ogs_info("[ocs] periodic scan: auto-cleanup session=%s imsi=%s "
-                         "decision=%s released_bytes=%ld",
-                        plan.session_id, plan.imsi,
-                        decision_str(plan.decision),
-                        (long)plan.planned_released_bytes);
-
-                if (execute_cleanup_plan(&plan, false, "periodic")) {
-                    processed++;
-                }
-            }
-        }
-
-        /* Update summary */
-        lc_summary.scanned = (int)candidate_count;
-        get_iso8601(lc_summary.last_scan_at, sizeof(lc_summary.last_scan_at));
-
-        ogs_info("[ocs] periodic scan complete: candidates=%zu processed=%d",
-                candidate_count, processed);
+        /*
+         * Use the unified scan function with domain=EXECUTE.
+         * This ensures the same evaluation, fingerprint, and
+         * confirmation logic as the dry-run path.
+         */
+        ocs_session_lifecycle_scan(false, OCS_LIFECYCLE_CONFIRMATION_EXECUTE);
     }
 }
 
@@ -2345,9 +2376,9 @@ void ocs_session_lifecycle_final(void)
         t_periodic_scan = NULL;
     }
 
-    /* Free in-memory consecutive stale tracking */
-    consecutive_stale_count = 0;
-    memset(consecutive_stale_map, 0, sizeof(consecutive_stale_map));
+    /* Free in-memory confirmation tracking */
+    confirmation_count = 0;
+    memset(confirmation_map, 0, sizeof(confirmation_map));
 }
 
 void ocs_session_lifecycle_set_startup_time(void)
@@ -2369,8 +2400,11 @@ void ocs_session_lifecycle_startup_scan(void)
         return;
     }
 
-    /* Force dry_run on startup regardless of config */
-    ocs_session_lifecycle_scan(true);
+    /*
+     * Startup scan: domain=NONE, no confirmation tracking.
+     * Reports candidate state but never advances counters or executes.
+     */
+    ocs_session_lifecycle_scan(true, OCS_LIFECYCLE_CONFIRMATION_NONE);
 }
 
 /*
@@ -3194,7 +3228,7 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     cJSON_AddNumberToObject(root, "orphan_reconcile",
             s->orphan_reconcile);
     cJSON_AddNumberToObject(root, "tracked_sessions",
-            consecutive_stale_count);
+            confirmation_count);
 
     /* Config details */
     {

@@ -442,7 +442,7 @@ session_lifecycle:
 | `thresholds.inactivity` | 3600 | 无活动超时（秒） |
 | `thresholds.very_stale` | 86400 | 极度过期超时（秒） |
 | `thresholds.max_lifetime` | 86400 | session 最大生存时间（秒） |
-| `thresholds.confirmation_scans` | 2 | 连续 stale 扫描次数要求 |
+| `thresholds.confirmation_scans` | 2 | 连续 stale 扫描次数要求（仅 Periodic 扫描累积，Startup 不推进） |
 | `recovery.closing_timeout` | 300 | closing 状态恢复超时（秒） |
 | `policies.*.enabled` | true | 该决策是否允许执行 |
 | `policies.*.automatic` | false | 该决策是否允许自动执行 |

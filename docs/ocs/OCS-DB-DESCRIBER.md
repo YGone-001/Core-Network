@@ -772,6 +772,10 @@ db.ocs_tariff_plans.aggregate([
 | `usage_created` | bool | 是否创建 usage record（始终为 false） |
 | `released_bytes` | int64 | 释放回 available 的字节数 |
 | `balance_adjustment` | int64 | balance 调整量 |
+| `classification` | string | 候选分类（`STALE` / `VERY_STALE`） |
+| `last_activity_at` | string | 原始最后活动时间（ISO-8601） |
+| `stale_age_seconds` | int64 | `now - last_activity_at`（秒） |
+| `close_reason` | string | 关闭原因（`INACTIVITY_TIMEOUT` / `MAX_LIFETIME`） |
 
 ### Session Lifecycle Orphan Reconcile 字段（session_lifecycle_orphan_reconcile 事件）
 

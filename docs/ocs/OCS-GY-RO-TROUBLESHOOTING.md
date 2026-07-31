@@ -730,6 +730,12 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 
 **PENDING_CONFIRMATION**：session 被判定为 STALE/VERY_STALE 但连续 stale 扫描次数未达到 `consecutive_stale_scans_required` 阈值。这是正常的安全机制，等待下一轮扫描确认。可通过 `/session-lifecycle-info` endpoint 查看 `pending_confirmation` 和 `confirmed_candidates` 计数。
 
+注意：
+- Startup Scan 不推进 Confirmation（domain=NONE），因此重启后 counter 清零。
+- OBSERVE（Dry-run）和 EXECUTE（Write）使用独立计数，不能互相授权。
+- 候选状态变化（classification、decision、APN 等）会重置 counter 为 1。
+- 非候选状态（FRESH、SUSPECT、BLOCKED）会清除该 Session 的所有 Confirmation Entry。
+
 ---
 
 ## 27. 手动 session 清理失败

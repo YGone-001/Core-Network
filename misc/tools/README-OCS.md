@@ -619,6 +619,20 @@ JS 工具与 C Lifecycle Worker 在审计字段上保持一致：
 - **余额 invariant 强制**：每步操作后检查 invariant，失败则中止
 - **审计记录**：成功清理后写入 `ocs_events`（event_type=session_lifecycle_close）
 
+### Confirmation Domain 隔离（Phase 33.14.3）
+
+C Lifecycle Worker 使用 Domain 隔离的 Confirmation 机制：
+
+- **Startup Scan**：`domain=NONE`，不推进 Confirmation，不创建 Entry
+- **Periodic Dry-run**：`domain=OBSERVE`，累积观察计数，不执行
+- **Periodic Write**：`domain=EXECUTE`，累积执行计数，达到阈值后执行
+
+OBSERVE 和 EXECUTE 独立计数，不能互相授权。Fingerprint 包含完整候选安全状态（classification、decision、APN、reservation、balance 等），任何变化 → counter 重置为 1。
+
+非候选状态（FRESH、SUSPECT、BLOCKED、APN_NOT_ALLOWED 等）清除该 Session 所有 Domain 的 Entry。
+
+OCS 重启后所有 Counter 清零（进程内存，不持久化）。
+
 ### 输出格式
 
 Plan 模式输出：

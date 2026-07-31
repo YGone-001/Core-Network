@@ -101,15 +101,14 @@ typedef enum ocs_cleanup_stage_e {
 } ocs_cleanup_stage_t;
 
 /*
- * Candidate fingerprint: captures the session state that affects
- * cleanup eligibility. Used to bind confirmation tracking so that
- * the counter resets when the session's cleanup-relevant state changes.
+ * Confirmation domain: separates dry-run observation from real execution.
+ * OBSERVE counters cannot authorize EXECUTE actions.
  */
-typedef struct ocs_lifecycle_fingerprint_s {
-    int classification;         /* OCS_LIFECYCLE_* */
-    int decision;               /* OCS_CLEANUP_* (real decision, not PENDING) */
-    char apn[100];              /* normalized APN */
-} ocs_lifecycle_fingerprint_t;
+typedef enum ocs_lifecycle_confirmation_domain_e {
+    OCS_LIFECYCLE_CONFIRMATION_NONE = 0,    /* startup scan — no counting */
+    OCS_LIFECYCLE_CONFIRMATION_OBSERVE,     /* periodic dry-run */
+    OCS_LIFECYCLE_CONFIRMATION_EXECUTE,     /* periodic write */
+} ocs_lifecycle_confirmation_domain_t;
 
 /*
  * Cleanup plan for a single session.
@@ -148,8 +147,9 @@ typedef struct ocs_cleanup_plan_s {
     int64_t planned_released_bytes;
     int consecutive_stale_count;    /* in-memory consecutive stale scan count */
 
-    /* Fingerprint for confirmation binding */
-    ocs_lifecycle_fingerprint_t fingerprint;
+    /* Confirmation domain and fingerprint */
+    ocs_lifecycle_confirmation_domain_t confirmation_domain;
+    uint64_t fingerprint_hash;      /* hash of all candidate state fields */
 
     /* APN gate fields */
     char normalized_apn[100];       /* lowercase, trimmed APN */
@@ -240,9 +240,14 @@ typedef struct ocs_lifecycle_config_s {
 /*
  * Run a full lifecycle scan of all active Gy sessions.
  * If dry_run is true, no database writes are performed.
+ * domain controls confirmation behavior:
+ *   NONE: startup scan, no confirmation tracking
+ *   OBSERVE: periodic dry-run, tracks confirmation
+ *   EXECUTE: periodic write, tracks confirmation and executes
  * Returns true if scan completed successfully.
  */
-bool ocs_session_lifecycle_scan(bool dry_run);
+bool ocs_session_lifecycle_scan(bool dry_run,
+        ocs_lifecycle_confirmation_domain_t domain);
 
 /*
  * Get the summary from the last scan.
