@@ -4707,7 +4707,10 @@ int ocs_db_write_lifecycle_event_v2(const char *imsi,
         bool reservation_updated,
         bool balance_update_performed,
         bool usage_created,
-        int64_t balance_adjustment)
+        int64_t balance_adjustment,
+        const char *classification,
+        const char *last_activity_at,
+        int64_t stale_age_seconds)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
@@ -4727,7 +4730,10 @@ int ocs_db_write_lifecycle_event_v2(const char *imsi,
             "session_id", BCON_UTF8(session_id),
             "cleanup_token", BCON_UTF8(cleanup_token ? cleanup_token : ""),
             "decision", BCON_UTF8(decision ? decision : ""),
+            "classification", BCON_UTF8(classification ? classification : ""),
             "close_reason", BCON_UTF8(close_reason ? close_reason : ""),
+            "last_activity_at", BCON_UTF8(last_activity_at ? last_activity_at : ""),
+            "stale_age_seconds", BCON_INT64(stale_age_seconds),
             "released_bytes", BCON_INT64(released_bytes),
             "result", BCON_UTF8(result ? result : "success"),
             "error", BCON_UTF8(error_msg ? error_msg : ""),

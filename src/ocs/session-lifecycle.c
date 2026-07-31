@@ -129,6 +129,7 @@ typedef struct {
     char session_id[256];
     int consecutive_stale_count;
     time_t last_stale_at;
+    ocs_lifecycle_fingerprint_t fingerprint; /* state that was confirmed */
 } consecutive_stale_entry_t;
 static consecutive_stale_entry_t consecutive_stale_map[MAX_CONSECUTIVE_STALE_TRACKED];
 static int consecutive_stale_count = 0;
@@ -306,6 +307,91 @@ static bool normalize_apn(const char *apn, char *out, size_t out_len)
     }
     out[len] = '\0';
     return true;
+}
+
+/*
+ * Compute fingerprint from a cleanup plan.
+ * Must be called AFTER build_cleanup_plan but BEFORE
+ * the confirmation override (PENDING_CONFIRMATION).
+ */
+static void compute_fingerprint(const ocs_cleanup_plan_t *plan,
+        ocs_lifecycle_fingerprint_t *fp)
+{
+    fp->classification = (int)plan->classification;
+    fp->decision = (int)plan->decision;
+    ogs_cpystrn(fp->apn, plan->normalized_apn, sizeof(fp->apn));
+}
+
+/*
+ * Compare two fingerprints. Returns true if identical.
+ */
+static bool fingerprints_equal(const ocs_lifecycle_fingerprint_t *a,
+        const ocs_lifecycle_fingerprint_t *b)
+{
+    return a->classification == b->classification &&
+           a->decision == b->decision &&
+           strcmp(a->apn, b->apn) == 0;
+}
+
+/*
+ * Get consecutive stale count for a session, checking fingerprint.
+ * If fingerprint changed, resets the counter and returns 0.
+ */
+static int get_consecutive_stale_count_fp(const char *session_id,
+        const ocs_lifecycle_fingerprint_t *fp)
+{
+    int i;
+    for (i = 0; i < consecutive_stale_count; i++) {
+        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
+            if (!fingerprints_equal(&consecutive_stale_map[i].fingerprint, fp)) {
+                /* State changed — reset counter */
+                consecutive_stale_map[i].consecutive_stale_count = 0;
+                consecutive_stale_map[i].fingerprint = *fp;
+            }
+            return consecutive_stale_map[i].consecutive_stale_count;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Increment consecutive stale count for a session with fingerprint.
+ * Inserts new entry if not found. Resets if fingerprint changed.
+ */
+static void increment_consecutive_stale_fp(const char *session_id,
+        const ocs_lifecycle_fingerprint_t *fp)
+{
+    int i;
+    time_t now;
+    time(&now);
+
+    for (i = 0; i < consecutive_stale_count; i++) {
+        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
+            if (!fingerprints_equal(&consecutive_stale_map[i].fingerprint, fp)) {
+                /* State changed — reset counter before increment */
+                consecutive_stale_map[i].consecutive_stale_count = 0;
+                consecutive_stale_map[i].fingerprint = *fp;
+            }
+            consecutive_stale_map[i].consecutive_stale_count++;
+            consecutive_stale_map[i].last_stale_at = now;
+            return;
+        }
+    }
+
+    /* New entry */
+    if (consecutive_stale_count < MAX_CONSECUTIVE_STALE_TRACKED) {
+        ogs_cpystrn(consecutive_stale_map[consecutive_stale_count].session_id,
+                session_id, sizeof(consecutive_stale_map[0].session_id));
+        consecutive_stale_map[consecutive_stale_count].consecutive_stale_count = 1;
+        consecutive_stale_map[consecutive_stale_count].last_stale_at = now;
+        consecutive_stale_map[consecutive_stale_count].fingerprint = *fp;
+        consecutive_stale_count++;
+    } else {
+        ogs_warn("[ocs] lifecycle: consecutive stale tracking capacity "
+                 "exhausted (%d), cannot track session=%s — "
+                 "will remain PENDING_CONFIRMATION",
+                MAX_CONSECUTIVE_STALE_TRACKED, session_id);
+    }
 }
 
 /*
@@ -577,52 +663,6 @@ static bool should_log_blocked(const char *session_id)
         blocked_log_count++;
     }
     return true;
-}
-
-/*
- * Get consecutive stale count for a session. Returns 0 if not tracked.
- */
-static int get_consecutive_stale_count(const char *session_id)
-{
-    int i;
-    for (i = 0; i < consecutive_stale_count; i++) {
-        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0)
-            return consecutive_stale_map[i].consecutive_stale_count;
-    }
-    return 0;
-}
-
-/*
- * Increment consecutive stale count for a session.
- * Inserts new entry if not found.
- */
-static void increment_consecutive_stale(const char *session_id)
-{
-    int i;
-    time_t now;
-    time(&now);
-
-    for (i = 0; i < consecutive_stale_count; i++) {
-        if (strcmp(consecutive_stale_map[i].session_id, session_id) == 0) {
-            consecutive_stale_map[i].consecutive_stale_count++;
-            consecutive_stale_map[i].last_stale_at = now;
-            return;
-        }
-    }
-
-    /* New entry */
-    if (consecutive_stale_count < MAX_CONSECUTIVE_STALE_TRACKED) {
-        ogs_cpystrn(consecutive_stale_map[consecutive_stale_count].session_id,
-                session_id, sizeof(consecutive_stale_map[0].session_id));
-        consecutive_stale_map[consecutive_stale_count].consecutive_stale_count = 1;
-        consecutive_stale_map[consecutive_stale_count].last_stale_at = now;
-        consecutive_stale_count++;
-    } else {
-        ogs_warn("[ocs] lifecycle: consecutive stale tracking capacity "
-                 "exhausted (%d), cannot track session=%s — "
-                 "will remain PENDING_CONFIRMATION",
-                MAX_CONSECUTIVE_STALE_TRACKED, session_id);
-    }
 }
 
 /*
@@ -1131,7 +1171,10 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
                 reservation_updated,
                 balance_update_performed,
                 usage_created,
-                balance_adjustment);
+                balance_adjustment,
+                classification_str(plan->classification),
+                plan->last_activity_at,
+                plan->age_seconds);
     }
     ocs_db_update_cleanup_stage(plan->session_id, token, "EVENT_WRITTEN");
 
@@ -1211,9 +1254,17 @@ bool ocs_session_lifecycle_scan(bool dry_run)
         }
 
         /*
-         * Track consecutive stale scans.
+         * Compute fingerprint BEFORE confirmation override.
+         * This captures the real decision (SESSION_ONLY/SAFE/ORPHAN)
+         * so the counter resets if the session state changes.
+         */
+        compute_fingerprint(&plan, &plan.fingerprint);
+
+        /*
+         * Track consecutive stale scans with fingerprint binding.
          * FRESH/SUSPECT: reset counter (session recovered).
          * STALE/VERY_STALE: increment counter.
+         * If fingerprint changed, counter auto-resets.
          */
         if (plan.classification == OCS_LIFECYCLE_FRESH ||
             plan.classification == OCS_LIFECYCLE_SUSPECT) {
@@ -1221,9 +1272,10 @@ bool ocs_session_lifecycle_scan(bool dry_run)
             plan.consecutive_stale_count = 0;
         } else if (plan.classification == OCS_LIFECYCLE_STALE ||
                    plan.classification == OCS_LIFECYCLE_VERY_STALE) {
-            increment_consecutive_stale(plan.session_id);
+            increment_consecutive_stale_fp(plan.session_id, &plan.fingerprint);
             plan.consecutive_stale_count =
-                    get_consecutive_stale_count(plan.session_id);
+                    get_consecutive_stale_count_fp(plan.session_id,
+                            &plan.fingerprint);
         }
 
         /* Log each candidate */
@@ -2132,10 +2184,15 @@ void ocs_session_lifecycle_periodic_scan(void)
             }
 
             /*
-             * Confirmation tracking: require consecutive stale scans
-             * before allowing automatic cleanup execution.
-             * This mirrors the tracking in ocs_session_lifecycle_scan()
-             * but applies to the real execution path.
+             * Compute fingerprint BEFORE confirmation override.
+             * Captures real decision (SESSION_ONLY/SAFE/ORPHAN).
+             */
+            compute_fingerprint(&plan, &plan.fingerprint);
+
+            /*
+             * Confirmation tracking with fingerprint binding.
+             * Counter resets if session state (classification, decision, APN)
+             * changes between scans.
              */
             if (plan.classification == OCS_LIFECYCLE_FRESH ||
                 plan.classification == OCS_LIFECYCLE_SUSPECT) {
@@ -2143,9 +2200,11 @@ void ocs_session_lifecycle_periodic_scan(void)
                 plan.consecutive_stale_count = 0;
             } else if (plan.classification == OCS_LIFECYCLE_STALE ||
                        plan.classification == OCS_LIFECYCLE_VERY_STALE) {
-                increment_consecutive_stale(plan.session_id);
+                increment_consecutive_stale_fp(plan.session_id,
+                        &plan.fingerprint);
                 plan.consecutive_stale_count =
-                        get_consecutive_stale_count(plan.session_id);
+                        get_consecutive_stale_count_fp(plan.session_id,
+                                &plan.fingerprint);
             }
 
             /* Confirmation gate */

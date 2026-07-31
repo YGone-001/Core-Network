@@ -567,7 +567,10 @@ int ocs_db_write_lifecycle_event_v2(const char *imsi,
         bool reservation_updated,
         bool balance_update_performed,
         bool usage_created,
-        int64_t balance_adjustment);
+        int64_t balance_adjustment,
+        const char *classification,
+        const char *last_activity_at,
+        int64_t stale_age_seconds);
 
 /*
  * Find auto-cleanup candidates: active Gy sessions with inactivity > threshold.

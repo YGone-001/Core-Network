@@ -101,6 +101,17 @@ typedef enum ocs_cleanup_stage_e {
 } ocs_cleanup_stage_t;
 
 /*
+ * Candidate fingerprint: captures the session state that affects
+ * cleanup eligibility. Used to bind confirmation tracking so that
+ * the counter resets when the session's cleanup-relevant state changes.
+ */
+typedef struct ocs_lifecycle_fingerprint_s {
+    int classification;         /* OCS_LIFECYCLE_* */
+    int decision;               /* OCS_CLEANUP_* (real decision, not PENDING) */
+    char apn[100];              /* normalized APN */
+} ocs_lifecycle_fingerprint_t;
+
+/*
  * Cleanup plan for a single session.
  */
 typedef struct ocs_cleanup_plan_s {
@@ -136,6 +147,9 @@ typedef struct ocs_cleanup_plan_s {
 
     int64_t planned_released_bytes;
     int consecutive_stale_count;    /* in-memory consecutive stale scan count */
+
+    /* Fingerprint for confirmation binding */
+    ocs_lifecycle_fingerprint_t fingerprint;
 
     /* APN gate fields */
     char normalized_apn[100];       /* lowercase, trimmed APN */
