@@ -147,9 +147,9 @@ typedef struct ocs_cleanup_plan_s {
     int64_t planned_released_bytes;
     int consecutive_stale_count;    /* in-memory consecutive stale scan count */
 
-    /* Confirmation domain and fingerprint */
+    /* Confirmation domain and fingerprint (SHA-256) */
     ocs_lifecycle_confirmation_domain_t confirmation_domain;
-    uint64_t fingerprint_hash;      /* hash of all candidate state fields */
+    uint8_t fingerprint_sha256[32]; /* SHA-256 digest of candidate state */
 
     /* APN gate fields */
     char normalized_apn[100];       /* lowercase, trimmed APN */

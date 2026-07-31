@@ -34,6 +34,7 @@
 #include "metrics.h"
 
 #include "ogs-dbi.h"
+#include "ogs-crypt.h"
 
 #include <mongoc/mongoc.h>
 #include <bson/bson.h>
@@ -128,7 +129,7 @@ static int blocked_log_count = 0;
 typedef struct {
     char session_id[256];
     ocs_lifecycle_confirmation_domain_t domain;
-    uint64_t fingerprint_hash;
+    uint8_t fingerprint_sha256[OGS_SHA256_DIGEST_SIZE]; /* SHA-256 digest */
     int consecutive_count;
     time_t last_scan_at;
 } confirmation_entry_t;
@@ -311,120 +312,314 @@ static bool normalize_apn(const char *apn, char *out, size_t out_len)
 }
 
 /*
- * FNV-1a 64-bit hash for fingerprint computation.
+ * SHA-256 fingerprint helpers.
+ * Uses the project's ogs_sha256 implementation from lib/crypt.
  */
-static uint64_t fnv1a_hash(const void *data, size_t len)
+
+/* Forward declaration: defined later, needed by query_target_reservation_details */
+static int64_t lc_bson_get_int64(const bson_t *doc, const char *field);
+
+/* Add a raw field to a SHA-256 context */
+static void fp_sha256_add(ogs_sha256_ctx *ctx, const void *data, size_t len)
 {
-    const uint8_t *p = (const uint8_t *)data;
-    uint64_t h = 0xcbf29ce484222325ULL;  /* FNV offset basis */
-    for (size_t i = 0; i < len; i++) {
-        h ^= p[i];
-        h *= 0x100000001b3ULL;  /* FNV prime */
-    }
-    return h;
+    ogs_sha256_update(ctx, (const uint8_t *)data, (uint32_t)len);
 }
 
-/*
- * Append a field to a hash buffer and update the running hash.
- */
-typedef struct {
-    uint8_t buf[4096];
-    size_t len;
-} fp_buf_t;
-
-static void fp_buf_init(fp_buf_t *b) { b->len = 0; }
-
-static void fp_buf_add(fp_buf_t *b, const void *data, size_t len)
+/* Add a NUL-terminated string (including NUL terminator) */
+static void fp_sha256_add_str(ogs_sha256_ctx *ctx, const char *s)
 {
-    if (b->len + len <= sizeof(b->buf)) {
-        memcpy(b->buf + b->len, data, len);
-        b->len += len;
-    }
+    if (s) fp_sha256_add(ctx, s, strlen(s) + 1);
 }
 
-static void fp_buf_add_str(fp_buf_t *b, const char *s)
+/* Add an int (raw bytes, platform-native) */
+static void fp_sha256_add_int(ogs_sha256_ctx *ctx, int v)
 {
-    if (s) fp_buf_add(b, s, strlen(s) + 1);  /* include NUL */
+    fp_sha256_add(ctx, &v, sizeof(v));
 }
 
-static void fp_buf_add_int(fp_buf_t *b, int v)
+/* Add an int64_t (raw bytes) */
+static void fp_sha256_add_i64(ogs_sha256_ctx *ctx, int64_t v)
 {
-    fp_buf_add(b, &v, sizeof(v));
+    fp_sha256_add(ctx, &v, sizeof(v));
 }
 
-static void fp_buf_add_i64(fp_buf_t *b, int64_t v)
-{
-    fp_buf_add(b, &v, sizeof(v));
-}
-
-static void fp_buf_add_bool(fp_buf_t *b, bool v)
+/* Add a bool as a single byte (0 or 1) */
+static void fp_sha256_add_bool(ogs_sha256_ctx *ctx, bool v)
 {
     uint8_t c = v ? 1 : 0;
-    fp_buf_add(b, &c, 1);
+    fp_sha256_add(ctx, &c, 1);
 }
 
-static uint64_t fp_buf_finalize(fp_buf_t *b)
+/* Add a field separator to prevent ambiguity between adjacent fields */
+static void fp_sha256_add_sep(ogs_sha256_ctx *ctx)
 {
-    return fnv1a_hash(b->buf, b->len);
+    uint8_t sep = 0xFF;
+    fp_sha256_add(ctx, &sep, 1);
 }
 
 /*
- * Compute comprehensive fingerprint hash from a cleanup plan and config.
- * Must be called AFTER build_cleanup_plan but BEFORE confirmation override.
- * Covers all fields that affect cleanup safety and eligibility.
+ * Query target reservation details for fingerprint computation.
+ * Returns individual active reservations for a session.
  */
-static uint64_t compute_fingerprint_hash(const ocs_cleanup_plan_t *plan,
-        ocs_lifecycle_confirmation_domain_t domain)
+typedef struct {
+    int count;
+    int64_t sum_bytes;
+    int64_t reservation_ids[16]; /* hash of session_id+reserved_octets per reservation */
+    int64_t granted_bytes[16];
+    int64_t used_bytes[16];
+    int64_t reserved_bytes[16];
+} target_reservation_details_t;
+
+static void query_target_reservation_details(const char *session_id,
+        target_reservation_details_t *details)
 {
-    fp_buf_t buf;
-    fp_buf_init(&buf);
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    mongoc_cursor_t *cursor;
+    const bson_t *doc;
+    int n = 0;
+    int64_t sum = 0;
 
-    /* Session identity */
-    fp_buf_add_str(&buf, plan->session_id);
-    fp_buf_add_str(&buf, plan->imsi);
-    fp_buf_add_str(&buf, plan->normalized_apn);
+    memset(details, 0, sizeof(*details));
+    if (!session_id) return;
 
-    /* Session state */
-    fp_buf_add_str(&buf, plan->state);
-    fp_buf_add_str(&buf, plan->last_activity_at);
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "state", BCON_UTF8("active"));
 
-    /* Classification and decision */
-    fp_buf_add_int(&buf, (int)plan->classification);
-    fp_buf_add_int(&buf, (int)plan->close_reason);
-    fp_buf_add_int(&buf, (int)plan->decision);
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_reservation_coll(),
+            query, NULL, NULL);
 
-    /* Confirmation domain */
-    fp_buf_add_int(&buf, (int)domain);
+    while (mongoc_cursor_next(cursor, &doc) && n < 16) {
+        int64_t reserved = lc_bson_get_int64(doc, "reserved_octets");
+        int64_t granted = lc_bson_get_int64(doc, "granted_octets");
+        int64_t used = lc_bson_get_int64(doc, "used_octets");
+        sum += reserved;
+
+        /* Create a deterministic ID hash from session_id + index + reserved */
+        char id_buf[512];
+        snprintf(id_buf, sizeof(id_buf), "%s:%d:%lld",
+                session_id, n, (long long)reserved);
+        uint8_t id_hash[OGS_SHA256_DIGEST_SIZE];
+        ogs_sha256((const uint8_t *)id_buf, strlen(id_buf), id_hash);
+        memcpy(&details->reservation_ids[n], id_hash, sizeof(int64_t));
+
+        details->granted_bytes[n] = granted;
+        details->used_bytes[n] = used;
+        details->reserved_bytes[n] = reserved;
+        n++;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+    bson_destroy(query);
+
+    details->count = n;
+    details->sum_bytes = sum;
+
+    /* Sort reservation IDs for stable ordering (insertion sort, small N) */
+    for (int i = 1; i < n; i++) {
+        int64_t key_id = details->reservation_ids[i];
+        int64_t key_granted = details->granted_bytes[i];
+        int64_t key_used = details->used_bytes[i];
+        int64_t key_reserved = details->reserved_bytes[i];
+        int j = i - 1;
+        while (j >= 0 && details->reservation_ids[j] > key_id) {
+            details->reservation_ids[j + 1] = details->reservation_ids[j];
+            details->granted_bytes[j + 1] = details->granted_bytes[j];
+            details->used_bytes[j + 1] = details->used_bytes[j];
+            details->reserved_bytes[j + 1] = details->reserved_bytes[j];
+            j--;
+        }
+        details->reservation_ids[j + 1] = key_id;
+        details->granted_bytes[j + 1] = key_granted;
+        details->used_bytes[j + 1] = key_used;
+        details->reserved_bytes[j + 1] = key_reserved;
+    }
+}
+
+/*
+ * Get policy enabled/automatic flags for a given decision type.
+ */
+static void get_decision_policy_flags(ocs_cleanup_decision_t decision,
+        bool *enabled_out, bool *automatic_out)
+{
+    switch (decision) {
+    case OCS_CLEANUP_SESSION_ONLY:
+        *enabled_out = lc_config.session_only_enabled;
+        *automatic_out = lc_config.auto_cleanup_session_only;
+        break;
+    case OCS_CLEANUP_SAFE:
+        *enabled_out = lc_config.safe_enabled;
+        *automatic_out = lc_config.auto_cleanup_safe;
+        break;
+    case OCS_CLEANUP_ORPHAN_RECONCILE:
+        *enabled_out = lc_config.allow_orphan_reconciliation;
+        *automatic_out = lc_config.auto_cleanup_orphan;
+        break;
+    default:
+        *enabled_out = true;
+        *automatic_out = false;
+        break;
+    }
+}
+
+/*
+ * Compute decision-specific SHA-256 fingerprint from a cleanup plan.
+ * Must be called AFTER build_cleanup_plan but BEFORE confirmation override.
+ *
+ * Common fields (all decisions):
+ *   session_id, imsi, normalized_apn, state, last_activity_at,
+ *   classification, close_reason, raw decision, confirmation domain,
+ *   inactivity_timeout, very_stale_timeout, max_lifetime,
+ *   consecutive_stale_scans_required,
+ *   decision policy enabled, decision policy automatic,
+ *   APN policy name, APN policy version
+ *
+ * SESSION_ONLY specific:
+ *   target active reservation count
+ *
+ * SAFE specific (all SESSION_ONLY fields plus):
+ *   target reservation details (ID, granted, used, reserved),
+ *   target active reserved sum, subscriber active reserved sum,
+ *   balance.data_reserved, balance.data_available,
+ *   balance_invariant_ok, reservation_sum_matches_balance
+ *
+ * ORPHAN specific (all SAFE fields plus):
+ *   non-target active reservation count, non-target active reserved sum,
+ *   reservation_partition_matches
+ *
+ * Output: 32-byte SHA-256 digest written to out_digest.
+ */
+static void compute_fingerprint_sha256(const ocs_cleanup_plan_t *plan,
+        ocs_lifecycle_confirmation_domain_t domain,
+        uint8_t out_digest[OGS_SHA256_DIGEST_SIZE])
+{
+    ogs_sha256_ctx ctx;
+    ogs_sha256_init(&ctx);
+
+    /* --- Common fields (all decisions) --- */
+    fp_sha256_add_str(&ctx, plan->session_id);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_str(&ctx, plan->imsi);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_str(&ctx, plan->normalized_apn);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_str(&ctx, plan->state);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_str(&ctx, plan->last_activity_at);
+    fp_sha256_add_sep(&ctx);
+
+    fp_sha256_add_int(&ctx, (int)plan->classification);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, (int)plan->close_reason);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, (int)plan->decision);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, (int)domain);
+    fp_sha256_add_sep(&ctx);
 
     /* Config thresholds */
-    fp_buf_add_int(&buf, lc_config.inactivity_timeout);
-    fp_buf_add_int(&buf, lc_config.very_stale_timeout);
-    fp_buf_add_int(&buf, lc_config.max_lifetime);
-    fp_buf_add_int(&buf, lc_config.consecutive_stale_scans_required);
+    fp_sha256_add_int(&ctx, lc_config.inactivity_timeout);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, lc_config.very_stale_timeout);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, lc_config.max_lifetime);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, lc_config.consecutive_stale_scans_required);
+    fp_sha256_add_sep(&ctx);
 
-    /* Reservation state */
-    fp_buf_add_int(&buf, plan->active_reservation_count);
-    fp_buf_add_i64(&buf, plan->active_reservation_bytes);
-
-    /* Balance state */
-    fp_buf_add_i64(&buf, plan->balance_data_reserved);
-    fp_buf_add_i64(&buf, plan->balance_data_available);
-    fp_buf_add_bool(&buf, plan->balance_invariant_ok);
-    fp_buf_add_bool(&buf, plan->reservation_sum_matches_balance);
-    fp_buf_add_bool(&buf, plan->reservation_partition_matches);
-
-    /* Subscriber-level partition */
-    fp_buf_add_int(&buf, plan->subscriber_active_reservation_count);
-    fp_buf_add_i64(&buf, plan->subscriber_active_reserved_sum);
-    fp_buf_add_int(&buf, plan->non_target_active_reservation_count);
-    fp_buf_add_i64(&buf, plan->non_target_active_reserved_sum);
+    /* Decision policy flags */
+    {
+        bool pol_enabled = false, pol_automatic = false;
+        get_decision_policy_flags(plan->decision, &pol_enabled, &pol_automatic);
+        fp_sha256_add_bool(&ctx, pol_enabled);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, pol_automatic);
+        fp_sha256_add_sep(&ctx);
+    }
 
     /* APN policy */
-    fp_buf_add_bool(&buf, plan->cleanup_apn_allowed);
-    fp_buf_add_str(&buf, plan->cleanup_apn_policy_name);
-    fp_buf_add_int(&buf, plan->cleanup_apn_policy_version);
+    fp_sha256_add_str(&ctx, plan->cleanup_apn_policy_name);
+    fp_sha256_add_sep(&ctx);
+    fp_sha256_add_int(&ctx, plan->cleanup_apn_policy_version);
+    fp_sha256_add_sep(&ctx);
 
-    return fp_buf_finalize(&buf);
+    /* --- Decision-specific fields --- */
+
+    if (plan->decision == OCS_CLEANUP_SESSION_ONLY) {
+        /* SESSION_ONLY: only target reservation count (normally 0) */
+        fp_sha256_add_int(&ctx, plan->active_reservation_count);
+        fp_sha256_add_sep(&ctx);
+
+    } else if (plan->decision == OCS_CLEANUP_SAFE) {
+        /* SAFE: target reservation details + balance state */
+        target_reservation_details_t res_details;
+        query_target_reservation_details(plan->session_id, &res_details);
+
+        fp_sha256_add_int(&ctx, res_details.count);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, res_details.sum_bytes);
+        fp_sha256_add_sep(&ctx);
+
+        /* Individual reservation details (sorted by ID) */
+        for (int i = 0; i < res_details.count; i++) {
+            fp_sha256_add_i64(&ctx, res_details.reservation_ids[i]);
+            fp_sha256_add_i64(&ctx, res_details.granted_bytes[i]);
+            fp_sha256_add_i64(&ctx, res_details.used_bytes[i]);
+            fp_sha256_add_i64(&ctx, res_details.reserved_bytes[i]);
+        }
+        fp_sha256_add_sep(&ctx);
+
+        /* Subscriber-level reservation state */
+        fp_sha256_add_i64(&ctx, plan->subscriber_active_reserved_sum);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, plan->balance_data_reserved);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, plan->balance_data_available);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, plan->balance_invariant_ok);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, plan->reservation_sum_matches_balance);
+        fp_sha256_add_sep(&ctx);
+
+    } else if (plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+        /* ORPHAN: target reservation + non-target partition + balance */
+        target_reservation_details_t res_details;
+        query_target_reservation_details(plan->session_id, &res_details);
+
+        fp_sha256_add_int(&ctx, res_details.count);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, res_details.sum_bytes);
+        fp_sha256_add_sep(&ctx);
+
+        for (int i = 0; i < res_details.count; i++) {
+            fp_sha256_add_i64(&ctx, res_details.reservation_ids[i]);
+            fp_sha256_add_i64(&ctx, res_details.granted_bytes[i]);
+            fp_sha256_add_i64(&ctx, res_details.used_bytes[i]);
+            fp_sha256_add_i64(&ctx, res_details.reserved_bytes[i]);
+        }
+        fp_sha256_add_sep(&ctx);
+
+        /* Non-target partition */
+        fp_sha256_add_int(&ctx, plan->non_target_active_reservation_count);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, plan->non_target_active_reserved_sum);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, plan->subscriber_active_reserved_sum);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_i64(&ctx, plan->balance_data_reserved);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, plan->reservation_partition_matches);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, plan->balance_invariant_ok);
+        fp_sha256_add_sep(&ctx);
+        fp_sha256_add_bool(&ctx, plan->reservation_sum_matches_balance);
+        fp_sha256_add_sep(&ctx);
+    }
+
+    ogs_sha256_final(&ctx, out_digest);
 }
 
 static const char *domain_str(ocs_lifecycle_confirmation_domain_t d)
@@ -465,13 +660,26 @@ static void clear_session_confirmations(const char *session_id,
 }
 
 /*
+ * Format first 16 hex chars of a SHA-256 digest for logging.
+ * Output buffer must be at least 17 bytes.
+ */
+static void format_fp_short(const uint8_t digest[OGS_SHA256_DIGEST_SIZE],
+        char *buf, size_t buflen)
+{
+    if (buflen < 17) { if (buflen > 0) buf[0] = '\0'; return; }
+    snprintf(buf, buflen, "%02x%02x%02x%02x%02x%02x%02x%02x",
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7]);
+}
+
+/*
  * Advance confirmation for a session in a given domain.
  * Returns the current consecutive count after advancement.
  * If fingerprint changed, resets to 1 and logs CONFIRMATION_RESET.
  */
 static int advance_confirmation(const char *session_id,
         ocs_lifecycle_confirmation_domain_t domain,
-        uint64_t fingerprint_hash)
+        const uint8_t fingerprint_sha256[OGS_SHA256_DIGEST_SIZE])
 {
     int i;
     time_t now;
@@ -483,14 +691,19 @@ static int advance_confirmation(const char *session_id,
     for (i = 0; i < confirmation_count; i++) {
         if (strcmp(confirmation_map[i].session_id, session_id) == 0 &&
             confirmation_map[i].domain == domain) {
-            if (confirmation_map[i].fingerprint_hash != fingerprint_hash) {
+            if (memcmp(confirmation_map[i].fingerprint_sha256,
+                       fingerprint_sha256,
+                       OGS_SHA256_DIGEST_SIZE) != 0) {
+                char old_fp[17], new_fp[17];
+                format_fp_short(confirmation_map[i].fingerprint_sha256,
+                        old_fp, sizeof(old_fp));
+                format_fp_short(fingerprint_sha256, new_fp, sizeof(new_fp));
                 ogs_info("[ocs] CONFIRMATION_RESET session=%s domain=%s "
                          "reason=CANDIDATE_FINGERPRINT_CHANGED "
-                         "old_fingerprint=%016llx new_fingerprint=%016llx",
-                        session_id, domain_str(domain),
-                        (unsigned long long)confirmation_map[i].fingerprint_hash,
-                        (unsigned long long)fingerprint_hash);
-                confirmation_map[i].fingerprint_hash = fingerprint_hash;
+                         "old_fp=%s new_fp=%s",
+                        session_id, domain_str(domain), old_fp, new_fp);
+                memcpy(confirmation_map[i].fingerprint_sha256,
+                       fingerprint_sha256, OGS_SHA256_DIGEST_SIZE);
                 confirmation_map[i].consecutive_count = 1;
             } else {
                 confirmation_map[i].consecutive_count++;
@@ -505,7 +718,8 @@ static int advance_confirmation(const char *session_id,
         ogs_cpystrn(confirmation_map[confirmation_count].session_id,
                 session_id, sizeof(confirmation_map[0].session_id));
         confirmation_map[confirmation_count].domain = domain;
-        confirmation_map[confirmation_count].fingerprint_hash = fingerprint_hash;
+        memcpy(confirmation_map[confirmation_count].fingerprint_sha256,
+               fingerprint_sha256, OGS_SHA256_DIGEST_SIZE);
         confirmation_map[confirmation_count].consecutive_count = 1;
         confirmation_map[confirmation_count].last_scan_at = now;
         confirmation_count++;
@@ -1355,7 +1569,6 @@ bool ocs_session_lifecycle_scan(bool dry_run,
         ocs_cleanup_plan_t plan;
         build_cleanup_plan(&sessions[i], &plan);
         plan.confirmation_domain = domain;
-        plan.fingerprint_hash = 0;
 
         switch (plan.classification) {
         case OCS_LIFECYCLE_FRESH:       fresh_count++; break;
@@ -1380,11 +1593,46 @@ bool ocs_session_lifecycle_scan(bool dry_run,
         }
 
         /*
-         * Compute fingerprint hash for non-startup scans.
+         * Policy gate: check if the decision's policy is enabled.
+         * If the policy is disabled, clear confirmation entries.
+         * POLICY_DISABLED applies regardless of domain.
+         */
+        if ((plan.decision == OCS_CLEANUP_SESSION_ONLY ||
+             plan.decision == OCS_CLEANUP_SAFE ||
+             plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) &&
+            domain != OCS_LIFECYCLE_CONFIRMATION_NONE) {
+            bool pol_enabled = false, pol_automatic = false;
+            get_decision_policy_flags(plan.decision,
+                    &pol_enabled, &pol_automatic);
+            if (!pol_enabled) {
+                clear_session_confirmations(plan.session_id,
+                        "POLICY_DISABLED");
+            }
+            /*
+             * POLICY_AUTOMATIC_DISABLED: only for EXECUTE domain.
+             * OBSERVE domain can still track confirmation even if
+             * automatic=false (dry-run doesn't need automatic).
+             */
+            if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
+                pol_enabled && !pol_automatic) {
+                clear_session_confirmations(plan.session_id,
+                        "POLICY_AUTOMATIC_DISABLED");
+            }
+        }
+
+        /*
+         * Compute decision-specific SHA-256 fingerprint for non-startup scans.
          * Startup scans (domain=NONE) don't track confirmation.
          */
-        if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE) {
-            plan.fingerprint_hash = compute_fingerprint_hash(&plan, domain);
+        if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
+            (plan.classification == OCS_LIFECYCLE_STALE ||
+             plan.classification == OCS_LIFECYCLE_VERY_STALE) &&
+            plan.decision != OCS_CLEANUP_BLOCKED &&
+            plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
+            compute_fingerprint_sha256(&plan, domain,
+                    plan.fingerprint_sha256);
+        } else if (domain == OCS_LIFECYCLE_CONFIRMATION_NONE) {
+            memset(plan.fingerprint_sha256, 0, OGS_SHA256_DIGEST_SIZE);
         }
 
         /*
@@ -1397,7 +1645,7 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             plan.decision != OCS_CLEANUP_BLOCKED &&
             plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
             plan.consecutive_stale_count = advance_confirmation(
-                    plan.session_id, domain, plan.fingerprint_hash);
+                    plan.session_id, domain, plan.fingerprint_sha256);
         }
 
         /* Log each candidate */
@@ -2874,6 +3122,8 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
                     if (av) lc_config.cleanup_cooldown = atoi(av);
                 } else if (!strcmp(ak, "blocked_backoff")) {
                     if (av) lc_config.blocked_backoff = atoi(av);
+                } else if (!strcmp(ak, "startup_grace_period")) {
+                    if (av) lc_config.startup_grace_period = atoi(av);
                 } else {
                     ogs_error("[ocs] lifecycle: unknown advanced key '%s'", ak);
                     lc_config.enabled = false; return;

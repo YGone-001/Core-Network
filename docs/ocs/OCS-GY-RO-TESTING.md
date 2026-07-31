@@ -1910,7 +1910,7 @@ EXECUTE:  Periodic Write 累积
 
 1. **Startup Scan 不推进 Confirmation**：Startup 使用 `domain=NONE`，不创建/更新 Confirmation Entry，不累积计数。
 2. **OBSERVE 和 EXECUTE 独立计数**：Dry-run 累积的 OBSERVE Counter 不能授权 EXECUTE 操作。
-3. **Fingerprint 绑定候选安全状态**：包括 classification、decision、APN、last_update_at、reservation 状态、balance 状态等。任何字段变化 → counter 重置为1。
+3. **Decision-specific SHA-256 Fingerprint**：不同 Decision 使用不同字段集合计算 SHA-256。SESSION_ONLY 不绑定无关 Balance/Internet Reservation；SAFE 绑定实际写入前置状态；ORPHAN 绑定 Reservation partition。任何字段变化 → counter 重置为1。
 4. **非候选状态清除 Entry**：FRESH、SUSPECT、BLOCKED、APN_NOT_ALLOWED、AUTOMATIC_IMSI_NOT_ALLOWED 等 → 清除该 Session 所有 Domain 的 Entry。
 5. **OCS 重启后 Counter 清零**：Entry 存储在进程内存中，不持久化到 MongoDB。
 6. **`confirmation_scans=N`**：连续 N 次状态一致的 Periodic Execute 扫描后才执行 Cleanup。
@@ -1923,21 +1923,40 @@ CONFIRMATION_CLEARED    — 非候选状态，Entry 删除
 DRY_RUN_CONFIRMED       — OBSERVE domain 达到阈值（不执行）
 ```
 
-### 17.17 Fingerprint 覆盖字段
+### 17.17 Decision-specific SHA-256 Fingerprint 字段
 
-Fingerprint Hash 包含以下字段：
+Fingerprint 使用 SHA-256 计算，日志打印前16位十六进制。不同 Decision 使用不同字段集合：
 
+**Common fields (all decisions)**：
 ```text
 Session:  session_id, imsi, normalized_apn, state, last_activity_at
-Class:    classification, close_reason, decision
-Domain:   confirmation_domain (OBSERVE/EXECUTE)
+Class:    classification, close_reason, raw decision, confirmation domain
 Config:   inactivity_timeout, very_stale_timeout, max_lifetime, confirmation_scans
-Reserve:  active_reservation_count, active_reservation_bytes
-Balance:  balance_data_reserved, balance_data_available, balance_invariant_ok,
-          reservation_sum_matches_balance, reservation_partition_matches
-Subscr:   subscriber_active_reservation_count, subscriber_active_reserved_sum,
-          non_target_active_reservation_count, non_target_active_reserved_sum
-APN:      cleanup_apn_allowed, cleanup_apn_policy_name, cleanup_apn_policy_version
+Policy:   decision policy enabled, decision policy automatic
+APN:      cleanup_apn_policy_name, cleanup_apn_policy_version
 ```
 
-任何字段变化 → Fingerprint 变化 → Counter 重置为1。
+**SESSION_ONLY specific**：
+```text
+target active Reservation count (normally 0)
+```
+
+不绑定：balance、subscriber-level reservation、non-target reservation。
+
+**SAFE specific** (all common + SESSION_ONLY fields plus):
+```text
+target Reservation details (ID, granted, used, reserved bytes)
+target active reserved sum
+subscriber active reserved sum
+balance.data_reserved, balance.data_available
+balance_invariant_ok, reservation_sum_matches_balance
+```
+
+**ORPHAN specific** (all SAFE fields plus):
+```text
+non-target active Reservation count and reserved sum
+reservation_partition_matches
+```
+
+任何字段变化 → SHA-256 Fingerprint 变化 → Counter 重置为1。
+日志格式：`old_fp=0123456789abcdef new_fp=fedcba9876543210`（前16位十六进制）。

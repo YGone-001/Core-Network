@@ -627,7 +627,7 @@ C Lifecycle Worker 使用 Domain 隔离的 Confirmation 机制：
 - **Periodic Dry-run**：`domain=OBSERVE`，累积观察计数，不执行
 - **Periodic Write**：`domain=EXECUTE`，累积执行计数，达到阈值后执行
 
-OBSERVE 和 EXECUTE 独立计数，不能互相授权。Fingerprint 包含完整候选安全状态（classification、decision、APN、reservation、balance 等），任何变化 → counter 重置为 1。
+OBSERVE 和 EXECUTE 独立计数，不能互相授权。Fingerprint 使用 Decision-specific SHA-256：SESSION_ONLY 不绑定无关 Balance/Internet Reservation；SAFE 绑定实际写入前置状态；ORPHAN 绑定 Reservation partition。任何字段变化 → counter 重置为 1。Policy enabled=false 或 automatic=false → 清除对应 Domain Entry。
 
 非候选状态（FRESH、SUSPECT、BLOCKED、APN_NOT_ALLOWED 等）清除该 Session 所有 Domain 的 Entry。
 
