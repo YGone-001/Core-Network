@@ -1960,3 +1960,54 @@ reservation_partition_matches
 
 任何字段变化 → SHA-256 Fingerprint 变化 → Counter 重置为1。
 日志格式：`old_fp=0123456789abcdef new_fp=fedcba9876543210`（前16位十六进制）。
+
+---
+
+## 18. POLICY_DISABLED / POLICY_AUTOMATIC_DISABLED 语义
+
+### 18.1 POLICY_DISABLED
+
+当 `session_only.enabled=false`（或 `safe.enabled=false`、`orphan_reconcile.enabled=false`）时，
+对应的 Cleanup Decision 会被降级为 `BLOCKED`，`blocked_reason=POLICY_DISABLED`。
+
+**日志示例：**
+```text
+[ocs] lifecycle plan: session=xxx decision=BLOCKED reason=POLICY_DISABLED
+```
+
+**Confirmation 语义：**
+- POLICY_DISABLED 会清除该 Session 的所有 Confirmation Entry（OBSERVE + EXECUTE）。
+- 重新启用 Policy 后，Confirmation 从 1 开始重新计数。
+
+### 18.2 POLICY_AUTOMATIC_DISABLED
+
+当 `session_only.enabled=true` 但 `session_only.automatic=false` 时，
+EXECUTE domain 的 Cleanup Decision 会被降级为 `BLOCKED`，`blocked_reason=POLICY_AUTOMATIC_DISABLED`。
+
+**日志示例：**
+```text
+[ocs] lifecycle plan: session=xxx decision=BLOCKED reason=POLICY_AUTOMATIC_DISABLED
+```
+
+**OBSERVE domain 不受影响：**
+- OBSERVE domain（dry-run）不需要 `automatic=true`，可以继续跟踪 Confirmation。
+- 只有 EXECUTE domain 会检查 `automatic` 标志。
+
+**Confirmation 语义：**
+- POLICY_AUTOMATIC_DISABLED 会清除 EXECUTE Entry。
+- OBSERVE Entry 可以保留。
+- 重新开启 `automatic=true` 后，EXECUTE Confirmation 从 1 开始重新计数。
+
+### 18.3 APN/Scope 拒绝清除 EXECUTE Confirmation
+
+当 Session APN 不在 Allowlist 中（`APN_NOT_ALLOWED_FOR_SESSION_ONLY`）或
+IMSI 不在 Scope Allowlist 中（`AUTOMATIC_IMSI_NOT_ALLOWED`）时，
+对应的 EXECUTE Confirmation Entry 会被清除。
+
+恢复允许后，Confirmation 从 1 开始重新计数。
+
+### 18.4 Confirmation 重启后清零
+
+OCS 重启后，内存中的 Confirmation 计数器全部清零。
+Startup scan（domain=NONE）不跟踪 Confirmation。
+第一次 Periodic scan 从 consecutive=1 开始。

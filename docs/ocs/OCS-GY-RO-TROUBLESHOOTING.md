@@ -1554,3 +1554,30 @@ FATAL: Open5GS initialization failed. Aborted
 **原因：** Session 的 `state=active` 但 `cleanup_stage=SESSION_CLOSED`，表示数据库状态不一致。
 
 **处理：** 这是诊断信息，不会自动修复。需要手动检查数据库状态。
+
+### 41.16 POLICY_DISABLED
+
+**日志：**
+
+```
+[ocs] lifecycle plan: session=<id> decision=BLOCKED reason=POLICY_DISABLED
+```
+
+**原因：** `session_only.enabled=false`（或 `safe.enabled=false`、`orphan_reconcile.enabled=false`），
+对应的 Cleanup Decision 被降级为 BLOCKED。
+
+**处理：** 这是预期行为。如果需要启用该 Decision 类型的自动清理，设置 `enabled: true`。
+
+### 41.17 POLICY_AUTOMATIC_DISABLED
+
+**日志：**
+
+```
+[ocs] lifecycle plan: session=<id> decision=BLOCKED reason=POLICY_AUTOMATIC_DISABLED
+```
+
+**原因：** `session_only.enabled=true` 但 `session_only.automatic=false`，
+EXECUTE domain 的 Cleanup Decision 被降级为 BLOCKED。
+
+**处理：** 这是预期行为。OBSERVE domain（dry-run）不受影响。如果需要启用自动清理，
+设置 `automatic: true`。

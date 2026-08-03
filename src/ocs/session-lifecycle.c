@@ -262,6 +262,10 @@ static const char *blocked_reason_str(ocs_blocked_reason_t r)
         return "CLEANUP_DECISION_CHANGED";
     case OCS_BLOCKED_SESSION_STATE_STAGE_MISMATCH:
         return "SESSION_STATE_STAGE_MISMATCH";
+    case OCS_BLOCKED_POLICY_DISABLED:
+        return "POLICY_DISABLED";
+    case OCS_BLOCKED_POLICY_AUTOMATIC_DISABLED:
+        return "POLICY_AUTOMATIC_DISABLED";
     default:
         return "NONE";
     }
@@ -778,7 +782,7 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
         if (!lc_config.session_only_enabled) {
             policy_name = "session_only_disabled";
             policy_version = 2;
-            allowed = false;
+            allowed = true;
             break;
         }
         if (lc_config.session_only_apn_allowlist_set) {
@@ -800,7 +804,7 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
         if (!lc_config.safe_enabled) {
             policy_name = "safe_disabled";
             policy_version = 2;
-            allowed = false;
+            allowed = true;
             break;
         }
         if (lc_config.safe_cleanup_apn_allowlist_set) {
@@ -822,7 +826,7 @@ static bool is_apn_allowed_for_decision(const char *normalized_apn,
         if (!lc_config.allow_orphan_reconciliation) {
             policy_name = "orphan_disabled";
             policy_version = 2;
-            allowed = false;
+            allowed = true;
             break;
         }
         if (lc_config.orphan_reconcile_apn_allowlist_set) {
@@ -1594,7 +1598,8 @@ bool ocs_session_lifecycle_scan(bool dry_run,
 
         /*
          * Policy gate: check if the decision's policy is enabled.
-         * If the policy is disabled, clear confirmation entries.
+         * If the policy is disabled, downgrade to BLOCKED and
+         * clear confirmation entries.
          * POLICY_DISABLED applies regardless of domain.
          */
         if ((plan.decision == OCS_CLEANUP_SESSION_ONLY ||
@@ -1605,6 +1610,8 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             get_decision_policy_flags(plan.decision,
                     &pol_enabled, &pol_automatic);
             if (!pol_enabled) {
+                plan.decision = OCS_CLEANUP_BLOCKED;
+                plan.blocked_reason = OCS_BLOCKED_POLICY_DISABLED;
                 clear_session_confirmations(plan.session_id,
                         "POLICY_DISABLED");
             }
@@ -1615,6 +1622,8 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              */
             if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
                 pol_enabled && !pol_automatic) {
+                plan.decision = OCS_CLEANUP_BLOCKED;
+                plan.blocked_reason = OCS_BLOCKED_POLICY_AUTOMATIC_DISABLED;
                 clear_session_confirmations(plan.session_id,
                         "POLICY_AUTOMATIC_DISABLED");
             }

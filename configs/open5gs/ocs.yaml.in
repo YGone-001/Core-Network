@@ -61,6 +61,7 @@ ocs:
 #    advanced:
 #      fui_grace_timeout: 300
 #      cleanup_cooldown: 30
+#      initial_periodic_delay: 300
 #      blocked_backoff: 3600
 
   metrics:

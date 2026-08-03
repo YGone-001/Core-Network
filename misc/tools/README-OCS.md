@@ -1408,3 +1408,42 @@ Automatic cleanup 支持三种 IMSI 范围模式：
 默认值：`deny_all`（最安全）
 
 Manual Cleanup 不受 Scope 影响。
+
+---
+
+## POLICY_DISABLED / POLICY_AUTOMATIC_DISABLED
+
+当 Policy 被禁用时，对应的 Cleanup Decision 会被降级为 `BLOCKED`：
+
+| 场景 | blocked_reason | 说明 |
+|------|---------------|------|
+| `session_only.enabled=false` | `POLICY_DISABLED` | SESSION_ONLY 决策被禁用 |
+| `safe.enabled=false` | `POLICY_DISABLED` | SAFE 决策被禁用 |
+| `orphan_reconcile.enabled=false` | `POLICY_DISABLED` | ORPHAN 决策被禁用 |
+| `session_only.automatic=false` | `POLICY_AUTOMATIC_DISABLED` | SESSION_ONLY 自动清理被禁用（仅 EXECUTE domain） |
+
+**OBSERVE/EXECUTE 隔离：**
+- POLICY_AUTOMATIC_DISABLED 只影响 EXECUTE domain。
+- OBSERVE domain（dry-run）不需要 `automatic=true`，可以继续跟踪 Confirmation。
+
+**Confirmation 语义：**
+- POLICY_DISABLED / POLICY_AUTOMATIC_DISABLED 会清除对应的 Confirmation Entry。
+- 重新启用后，Confirmation 从 1 开始重新计数。
+
+---
+
+## initial_periodic_delay
+
+`advanced.initial_periodic_delay` 控制 OCS 启动后第一次 Periodic scan 的延迟时间（秒）。
+
+**目的：** 避免 OCS 启动后 Diameter peer 尚未建链时，误判 session 为 stale。
+
+**默认值：** 300 秒
+
+**配置路径：** `session_lifecycle.advanced.initial_periodic_delay`
+
+**语义：**
+- Startup scan（domain=NONE）立即执行，不受此参数影响。
+- 第一次 Periodic scan 延迟 `initial_periodic_delay` 秒后执行。
+- 后续 Periodic scan 按 `scan.interval` 间隔执行。
+- 此参数只控制调度时间，不改变 Confirmation 语义。
