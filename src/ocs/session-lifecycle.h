@@ -197,7 +197,7 @@ typedef struct ocs_lifecycle_config_s {
     bool auto_cleanup_safe;     /* default true; allow SAFE auto-cleanup */
     bool auto_cleanup_session_only; /* default true; allow SESSION_ONLY auto-cleanup */
     bool startup_cleanup;       /* default false; allow cleanup on startup */
-    int startup_grace_period;   /* seconds, default 300 */
+    int initial_periodic_delay; /* seconds, default 300; delay first periodic scan after startup */
     int inactivity_timeout;     /* seconds, default 3600 */
     int very_stale_timeout;     /* seconds, default 86400 */
     int max_lifetime;           /* seconds, default 86400 */
@@ -282,7 +282,7 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
  * Periodic lifecycle scan with auto-cleanup.
  * Called from the lifecycle timer callback.
  * Respects all safety gates: enabled, dry_run, periodic_scan,
- * auto_cleanup_enabled, startup_grace_period, cleanup_cooldown.
+ * auto_cleanup_enabled, initial_periodic_delay, cleanup_cooldown.
  */
 void ocs_session_lifecycle_periodic_scan(void);
 

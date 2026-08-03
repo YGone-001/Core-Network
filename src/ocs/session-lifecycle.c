@@ -51,7 +51,7 @@
 #define DEFAULT_MAX_LIFETIME        86400
 #define DEFAULT_FUI_GRACE_TIMEOUT   300
 #define DEFAULT_SCAN_INTERVAL       600
-#define DEFAULT_STARTUP_GRACE_PERIOD 300
+#define DEFAULT_INITIAL_PERIODIC_DELAY 300
 #define OCS_LIFECYCLE_MIN_INACTIVITY_SECONDS 600
 #define DEFAULT_MAX_CLEANUP_PER_SCAN 1
 #define DEFAULT_CLEANUP_COOLDOWN    30
@@ -77,7 +77,7 @@ static ocs_lifecycle_config_t lc_config = {
     .session_only_enabled = true,
     .safe_enabled = true,
     .startup_cleanup = false,
-    .startup_grace_period = DEFAULT_STARTUP_GRACE_PERIOD,
+    .initial_periodic_delay = DEFAULT_INITIAL_PERIODIC_DELAY,
     .inactivity_timeout = DEFAULT_INACTIVITY_TIMEOUT,
     .very_stale_timeout = DEFAULT_VERY_STALE_TIMEOUT,
     .max_lifetime = DEFAULT_MAX_LIFETIME,
@@ -2498,7 +2498,7 @@ void ocs_session_lifecycle_periodic_scan(void)
 
     /* Gate 3: startup grace period */
     if (lc_startup_time > 0 &&
-        difftime(now, lc_startup_time) < lc_config.startup_grace_period) {
+        difftime(now, lc_startup_time) < lc_config.initial_periodic_delay) {
         return;
     }
 
@@ -2633,7 +2633,7 @@ void ocs_session_lifecycle_set_startup_time(void)
 {
     lc_startup_time = time(NULL);
     ogs_info("[ocs] lifecycle: startup time recorded, grace_period=%ds",
-            lc_config.startup_grace_period);
+            lc_config.initial_periodic_delay);
 }
 
 void ocs_session_lifecycle_startup_scan(void)
@@ -2802,9 +2802,9 @@ static void parse_lifecycle_v1(ogs_yaml_iter_t *lc_iter)
                           "supported; startup scan is permanently read-only");
                 lc_config.enabled = false; return;
             }
-        } else if (!strcmp(key, "startup_grace_period")) {
-            if (value) lc_config.startup_grace_period = atoi(value);
-            ogs_warn("[ocs] lifecycle: startup_grace_period is deprecated");
+        } else if (!strcmp(key, "initial_periodic_delay")) {
+            if (value) lc_config.initial_periodic_delay = atoi(value);
+            ogs_warn("[ocs] lifecycle: initial_periodic_delay is deprecated");
         } else if (!strcmp(key, "inactivity_timeout")) {
             if (value) lc_config.inactivity_timeout = atoi(value);
         } else if (!strcmp(key, "very_stale_timeout")) {
@@ -3122,8 +3122,8 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
                     if (av) lc_config.cleanup_cooldown = atoi(av);
                 } else if (!strcmp(ak, "blocked_backoff")) {
                     if (av) lc_config.blocked_backoff = atoi(av);
-                } else if (!strcmp(ak, "startup_grace_period")) {
-                    if (av) lc_config.startup_grace_period = atoi(av);
+                } else if (!strcmp(ak, "initial_periodic_delay")) {
+                    if (av) lc_config.initial_periodic_delay = atoi(av);
                 } else {
                     ogs_error("[ocs] lifecycle: unknown advanced key '%s'", ak);
                     lc_config.enabled = false; return;
@@ -3494,8 +3494,8 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                     lc_config.fui_grace_timeout);
             cJSON_AddNumberToObject(conf, "scan_interval",
                     lc_config.scan_interval);
-            cJSON_AddNumberToObject(conf, "startup_grace_period",
-                    lc_config.startup_grace_period);
+            cJSON_AddNumberToObject(conf, "initial_periodic_delay",
+                    lc_config.initial_periodic_delay);
             cJSON_AddNumberToObject(conf, "max_cleanup_per_scan",
                     lc_config.max_cleanup_per_scan);
             cJSON_AddNumberToObject(conf, "cleanup_cooldown",

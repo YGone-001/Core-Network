@@ -410,7 +410,7 @@ session_lifecycle:
   auto_cleanup_safe: true
   auto_cleanup_session_only: true
   startup_cleanup: false
-  startup_grace_period: 300
+  initial_periodic_delay: 300
   inactivity_timeout: 3600
   very_stale_timeout: 86400
   max_lifetime: 86400
@@ -634,7 +634,7 @@ ocs:
       auto_cleanup_safe: true            # 允许 SAFE 级别自动清理
       auto_cleanup_session_only: true    # 允许 SESSION_ONLY 级别自动清理
       startup_cleanup: false             # 启动时执行清理（而非仅扫描）
-      startup_grace_period: 300          # 启动后等待秒数再执行首次清理
+      initial_periodic_delay: 300          # 启动后等待秒数再执行首次清理
       max_cleanup_per_scan: 1            # 每次扫描周期最多清理 session 数
       cleanup_cooldown: 30               # 两次清理周期之间的冷却秒数
       blocked_backoff: 3600              # BLOCKED session 日志重复间隔（秒）
@@ -649,7 +649,7 @@ ocs:
 | `auto_cleanup_safe` | true | 是否允许清理 SAFE 级别 session（balance 一致、无 active reservation） |
 | `auto_cleanup_session_only` | true | 是否允许清理 SESSION_ONLY 级别 session（仅关闭 session，不动 reservation/balance） |
 | `startup_cleanup` | false | OCS 启动时是否执行清理（与 startup_scan 独立，startup_scan 仅扫描） |
-| `startup_grace_period` | 300 | 启动后等待秒数，避免 Diameter peer 尚未建链时误判 session 为 stale |
+| `initial_periodic_delay` | 300 | 启动后等待秒数，避免 Diameter peer 尚未建链时误判 session 为 stale |
 | `max_cleanup_per_scan` | 1 | 每次扫描周期最多清理的 session 数量，防止批量清理引发连锁问题 |
 | `cleanup_cooldown` | 30 | 两次清理操作之间的最小间隔（秒） |
 | `blocked_backoff` | 3600 | BLOCKED session 日志的重复打印间隔（秒），避免日志洪泛 |
@@ -746,7 +746,7 @@ session_lifecycle:
   dry_run: false
   periodic_scan: true
   auto_cleanup_enabled: true
-  startup_grace_period: 300
+  initial_periodic_delay: 300
   max_cleanup_per_scan: 1
   cleanup_cooldown: 30
 ```
@@ -789,7 +789,7 @@ session_lifecycle:
   startup_cleanup: false
   auto_cleanup_safe: true
   auto_cleanup_session_only: true
-  startup_grace_period: 300
+  initial_periodic_delay: 300
   max_cleanup_per_scan: 1
   cleanup_cooldown: 30
   blocked_backoff: 3600
