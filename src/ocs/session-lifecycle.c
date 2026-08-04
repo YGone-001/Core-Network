@@ -683,7 +683,8 @@ static void format_fp_short(const uint8_t digest[OGS_SHA256_DIGEST_SIZE],
  */
 static int advance_confirmation(const char *session_id,
         ocs_lifecycle_confirmation_domain_t domain,
-        const uint8_t fingerprint_sha256[OGS_SHA256_DIGEST_SIZE])
+        const uint8_t fingerprint_sha256[OGS_SHA256_DIGEST_SIZE],
+        int required)
 {
     int i;
     time_t now;
@@ -710,7 +711,9 @@ static int advance_confirmation(const char *session_id,
                        fingerprint_sha256, OGS_SHA256_DIGEST_SIZE);
                 confirmation_map[i].consecutive_count = 1;
             } else {
-                confirmation_map[i].consecutive_count++;
+                /* Saturate at required to avoid unbounded growth */
+                if (confirmation_map[i].consecutive_count < required)
+                    confirmation_map[i].consecutive_count++;
             }
             confirmation_map[i].last_scan_at = now;
             return confirmation_map[i].consecutive_count;
@@ -1552,6 +1555,14 @@ bool ocs_session_lifecycle_scan(bool dry_run,
     int64_t planned_release = 0;
     int required = lc_config.consecutive_stale_scans_required;
 
+    /* Execution budget: hard limit on Claim/Write per scan */
+    int max_per_scan = lc_config.max_cleanup_per_scan;
+    int cleanup_attempted = 0;
+    int cleanup_claimed = 0;
+    int cleanup_processed = 0;
+    int cleanup_failed = 0;
+    int cleanup_deferred = 0;
+
     get_iso8601(lc_summary.last_scan_at, sizeof(lc_summary.last_scan_at));
 
     ogs_info("[ocs] lifecycle scan started: dry_run=%s domain=%s "
@@ -1654,7 +1665,8 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             plan.decision != OCS_CLEANUP_BLOCKED &&
             plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
             plan.consecutive_stale_count = advance_confirmation(
-                    plan.session_id, domain, plan.fingerprint_sha256);
+                    plan.session_id, domain, plan.fingerprint_sha256,
+                    required);
         }
 
         /* Log each candidate */
@@ -1747,11 +1759,36 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              *   - domain is EXECUTE (not OBSERVE or NONE)
              *   - decision is confirmed (not PENDING_CONFIRMATION)
              *   - dry_run is false
+             *   - execution budget allows (max_per_scan)
              */
             if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
                 plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION &&
                 !dry_run) {
-                execute_cleanup_plan(&plan, false, "periodic");
+                if (cleanup_attempted < max_per_scan) {
+                    /* Pre-claim budget: even if claim fails,
+                     * this slot is consumed for this scan */
+                    cleanup_attempted++;
+                    bool claimed = execute_cleanup_plan(
+                            &plan, false, "periodic");
+                    if (claimed) {
+                        cleanup_claimed++;
+                        cleanup_processed++;
+                    } else {
+                        cleanup_failed++;
+                    }
+                } else {
+                    /* Budget exhausted: defer this confirmed candidate */
+                    char fp_short[17];
+                    format_fp_short(plan.fingerprint_sha256,
+                            fp_short, sizeof(fp_short));
+                    ogs_info("[ocs] DEFERRED_MAX_PER_SCAN "
+                             "session=%s imsi=%s decision=%s "
+                             "fingerprint=%s domain=%s",
+                            plan.session_id, plan.imsi,
+                            decision_str(plan.decision),
+                            fp_short, domain_str(domain));
+                    cleanup_deferred++;
+                }
             } else if (domain == OCS_LIFECYCLE_CONFIRMATION_OBSERVE &&
                        plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
                 ogs_info("[ocs] DRY_RUN_CONFIRMED: session=%s decision=%s "
@@ -1802,6 +1839,11 @@ bool ocs_session_lifecycle_scan(bool dry_run,
     lc_summary.orphan_reconcile = orphan_reconcile_count;
     lc_summary.planned_release_bytes = planned_release;
     lc_summary.dry_run = dry_run;
+    lc_summary.cleanup_attempted = cleanup_attempted;
+    lc_summary.cleanup_claimed = cleanup_claimed;
+    lc_summary.cleanup_processed = cleanup_processed;
+    lc_summary.cleanup_failed = cleanup_failed;
+    lc_summary.cleanup_deferred = cleanup_deferred;
 
     /* Update gauges */
     ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES,
@@ -1817,13 +1859,17 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              "fresh=%d suspect=%d stale=%d very_stale=%d "
              "safe=%d session_only=%d orphan=%d blocked=%d already_closed=%d "
              "pending=%d confirmed=%d tracked=%d "
-             "planned_release_bytes=%ld",
+             "planned_release_bytes=%ld "
+             "attempted=%d claimed=%d processed=%d failed=%d deferred=%d "
+             "max_per_scan=%d",
             (int)total_count,
             fresh_count, suspect_count, stale_count, very_stale_count,
             safe_count, session_only_count, orphan_reconcile_count,
             blocked_count, already_closed_count,
             pending_count, confirmed_count, confirmation_count,
-            (long)planned_release);
+            (long)planned_release,
+            cleanup_attempted, cleanup_claimed, cleanup_processed,
+            cleanup_failed, cleanup_deferred, max_per_scan);
 
     return true;
 }

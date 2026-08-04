@@ -182,6 +182,13 @@ typedef struct ocs_lifecycle_summary_s {
     int confirmed_candidates;
     int orphan_reconcile;
     int64_t planned_release_bytes;
+
+    /* Execution budget tracking */
+    int cleanup_attempted;
+    int cleanup_claimed;
+    int cleanup_processed;
+    int cleanup_failed;
+    int cleanup_deferred;
 } ocs_lifecycle_summary_t;
 
 /*

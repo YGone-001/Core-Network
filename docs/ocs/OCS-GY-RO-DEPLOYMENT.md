@@ -438,7 +438,7 @@ session_lifecycle:
 | `execution.dry_run` | true | 只读模式，不写数据库 |
 | `execution.manual_enabled` | false | 允许 CLI 手动清理 |
 | `execution.automatic_enabled` | false | 允许周期自动清理 |
-| `execution.max_per_scan` | 1 | 每次扫描最多清理 session 数 |
+| `execution.max_per_scan` | 1 | 每次 Periodic invocation 的 Claim/Write 硬上限（全局单轮限制，覆盖所有 IMSI/APN/Decision） |
 | `thresholds.inactivity` | 3600 | 无活动超时（秒） |
 | `thresholds.very_stale` | 86400 | 极度过期超时（秒） |
 | `thresholds.max_lifetime` | 86400 | session 最大生存时间（秒） |
@@ -465,6 +465,29 @@ AND max_per_scan not exceeded
 ```
 
 任一条件不满足 → 只扫描或 BLOCKED，数据库零写入。
+
+### max_per_scan 执行预算
+
+`max_per_scan` 是每次 Periodic invocation 的 Claim/Write 硬上限：
+
+- **全局单轮限制**：覆盖所有 IMSI、APN、Decision
+- **不是 Confirmation 候选数量限制**：所有候选仍会被评估和跟踪
+- **预算消耗时机**：在调用 Claim 之前预占，即使 Claim 失败也不释放
+- **Deferred 候选**：已确认但因预算不足被延迟的候选进入 `DEFERRED_MAX_PER_SCAN`
+- **Deferred 下一轮**：重新验证 Fingerprint，未变化则保持 confirmed，变化则重置
+
+扫描汇总日志输出：
+```
+attempted=1 claimed=1 processed=1 failed=0 deferred=5 max_per_scan=1
+```
+
+- `attempted`：预算内尝试 Claim 的候选数
+- `claimed`：Claim 成功的候选数
+- `processed`：完成 Event 写入的候选数
+- `failed`：Claim 失败的候选数
+- `deferred`：因预算不足被延迟的候选数
+
+Dry-run 模式不受 `max_per_scan` 限制，仍观察和报告所有候选。
 
 ### APN 执行门禁（Decision-Level APN Policy）
 

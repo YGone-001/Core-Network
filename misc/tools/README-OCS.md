@@ -1447,3 +1447,35 @@ Manual Cleanup 不受 Scope 影响。
 - 第一次 Periodic scan 延迟 `initial_periodic_delay` 秒后执行。
 - 后续 Periodic scan 按 `scan.interval` 间隔执行。
 - 此参数只控制调度时间，不改变 Confirmation 语义。
+
+---
+
+## max_per_scan 执行预算
+
+**配置路径：** `session_lifecycle.execution.max_per_scan`
+
+**默认值：** 1
+
+**语义：** 每次 Periodic invocation 的 Claim/Write 硬上限。
+
+**关键行为：**
+- 全局单轮限制，覆盖所有 IMSI、APN、Decision
+- 不是 Confirmation 候选数量限制（所有候选仍会被评估和跟踪）
+- 已确认但预算不足的候选进入 `DEFERRED_MAX_PER_SCAN`
+- Deferred 候选下一轮重新验证 Fingerprint，未变化则保持 confirmed
+- Dry-run 模式不受限制，仍观察和报告所有候选
+
+**扫描汇总日志：**
+```
+attempted=1 claimed=1 processed=1 failed=0 deferred=5 max_per_scan=1
+```
+
+| 字段 | 含义 |
+|------|------|
+| `attempted` | 预算内尝试 Claim 的候选数 |
+| `claimed` | Claim 成功的候选数 |
+| `processed` | 完成 Event 写入的候选数 |
+| `failed` | Claim 失败的候选数 |
+| `deferred` | 因预算不足被延迟的候选数 |
+
+**Billing 灰度前置条件：** 任何生产 Automatic 灰度开始前必须满足 `billing-check ok=true`（`data_reserved == active_reservation_sum` 且 `data_invariant=true`），使用 `state:"active"` 过滤 Reservation。

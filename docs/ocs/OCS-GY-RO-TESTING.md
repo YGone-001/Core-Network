@@ -1877,14 +1877,37 @@ frozen_decision=ORPHAN_RESERVATION_RECONCILE
 
 ### 17.14 max_per_scan 每轮限制
 
-`max_per_scan` 是每轮扫描的最大处理数，不是总数限制。多轮扫描会累计处理：
+`max_per_scan` 是每次 Periodic invocation 的 Claim/Write 硬上限，不是 Confirmation 候选数量限制。
+
+语义：
+- 全局单轮限制，覆盖所有 IMSI、APN、Decision
+- 已确认但预算不足的候选进入 `DEFERRED_MAX_PER_SCAN`
+- Deferred 候选下一轮重新验证 Fingerprint，未变化则保持 confirmed
+- Dry-run 模式不受限制，仍观察和报告所有候选
 
 ```
-Round 1: found 3 candidates, processed 1
-Round 2: found 2 candidates, processed 1
-Round 3: found 1 candidates, processed 1
-Round 4: found 0 candidates, processed 0
+Round 1: 6 confirmed, attempted=1, processed=1, deferred=5
+Round 2: 5 confirmed, attempted=1, processed=1, deferred=4
+Round 3: 4 confirmed, attempted=1, processed=1, deferred=3
+Round 4: 3 confirmed, attempted=1, processed=1, deferred=2
+Round 5: 2 confirmed, attempted=1, processed=1, deferred=1
+Round 6: 1 confirmed, attempted=1, processed=1, deferred=0
 ```
+
+扫描汇总日志包含：`attempted/claimed/processed/failed/deferred/max_per_scan`
+
+### 17.14.1 Billing 灰度前置条件
+
+任何生产 Automatic 灰度开始前必须满足：
+
+```
+billing-check ok=true
+errors=0
+data_reserved == active_reservation_sum（仅计算 state:"active" 的 Reservation）
+data_invariant=true
+```
+
+任一目标 IMSI 不满足 → 停止灰度，不得依靠 Cleanup 过程自然恢复。
 
 ### 17.15 active + SESSION_CLOSED 非法状态组合
 

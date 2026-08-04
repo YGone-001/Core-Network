@@ -1581,3 +1581,33 @@ EXECUTE domain 的 Cleanup Decision 被降级为 BLOCKED。
 
 **处理：** 这是预期行为。OBSERVE domain（dry-run）不受影响。如果需要启用自动清理，
 设置 `automatic: true`。
+
+### 41.18 DEFERRED_MAX_PER_SCAN
+
+**日志：**
+
+```
+[ocs] DEFERRED_MAX_PER_SCAN session=<id> imsi=<imsi> decision=<decision> fingerprint=<fp> domain=EXECUTE
+```
+
+**原因：** 候选已满足 Confirmation 条件（consecutive >= required），但本轮执行预算已用完
+（`cleanup_attempted >= max_per_scan`）。
+
+**处理：** 这是预期行为。Deferred 候选会在后续轮次中重新评估：
+- Fingerprint 未变化 → 保持 confirmed，获得预算后可执行
+- Fingerprint 变化 → CONFIRMATION_RESET，重新开始计数
+- 不再符合 Gate → 清除 Confirmation Entry
+
+### 41.19 Billing-check 数据不一致
+
+**现象：** `billing-check` 报告 `ok=false`，但 `data_invariant=true`。
+
+**原因：** `data_reserved != active_reservation_sum`。常见原因是 billing-check 查询未过滤
+Reservation 状态，将 settled/closed/released 的 Reservation 也计入了总和。
+
+**正确查询：** 必须使用 `state:"active"` 过滤：
+```javascript
+db.ocs_reservations.find({imsi:<imsi>, state:"active", reserved_octets:{$gt:0}})
+```
+
+**处理：** 修正查询后重新检查。如果修正后仍不满足 `ok=true`，不得开始 Automatic 灰度。
