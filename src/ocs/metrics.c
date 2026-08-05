@@ -273,22 +273,22 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
     [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_ATTEMPTED] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_activation_attempted_total",
-        .description = "Total activation budget cleanup attempts",
+        .description = "Total activation budget slots consumed (pre-claim)",
     },
     [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_PROCESSED] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_activation_processed_total",
-        .description = "Total activation budget cleanup successes",
+        .description = "Total activation budget cleanups completed to EVENT_WRITTEN",
     },
     [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_FAILED] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_activation_failed_total",
-        .description = "Total activation budget cleanup failures",
+        .description = "Total activation budget claim failures (entered claim path but failed)",
     },
     [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_BUDGET_EXHAUSTED] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_gy_lifecycle_activation_budget_exhausted_total",
-        .description = "Total times activation budget was exhausted",
+        .description = "Total candidates blocked by activation budget exhaustion",
     },
 };
 
