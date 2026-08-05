@@ -1611,3 +1611,35 @@ db.ocs_reservations.find({imsi:<imsi>, state:"active", reserved_octets:{$gt:0}})
 ```
 
 **处理：** 修正查询后重新检查。如果修正后仍不满足 `ok=true`，不得开始 Automatic 灰度。
+
+---
+
+## 42. DEFERRED_ACTIVATION_BUDGET_EXHAUSTED
+
+**日志：**
+
+```
+[ocs] DEFERRED_ACTIVATION_BUDGET_EXHAUSTED session=<id> imsi=<imsi> decision=<decision> fingerprint=<fp> domain=EXECUTE activation_id=<id> activation_attempted=<n>
+```
+
+**原因：** 候选已满足 Confirmation 条件，但 Activation Budget 已耗尽（`activation_attempted >= max_cleanup_attempts`）。
+
+**行为：**
+- 候选被延迟，不执行 Cleanup
+- `ocs_gy_lifecycle_activation_budget_exhausted_total` counter 增加
+- 后续扫描继续检查 Budget，但不会执行新的 Claim
+
+**处理：** 这是预期行为。Activation Budget 限制了单次 Automatic EXECUTE 窗口的总 Cleanup 数量。以下事件会产生新 Activation 并重置 Budget：
+- OCS 进程重启
+- Automatic 重新开启
+- 配置变化（activation-relevant config hash 变化）
+
+**注意：** Activation Budget 不持久化跨进程状态。OCS restart 创建新 Activation 并获得新 Budget。`max_cleanup_attempts=1` 不表示"配置文件没变就永远只清一次"，而是"每次新的 Activation 最多尝试一次"。
+
+**验证：**
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle.activation'
+```
+
+预期 `activation_remaining=0`, `activation_budget_exhausted=true`。

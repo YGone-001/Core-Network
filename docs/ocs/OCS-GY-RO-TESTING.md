@@ -2034,3 +2034,100 @@ IMSI 不在 Scope Allowlist 中（`AUTOMATIC_IMSI_NOT_ALLOWED`）时，
 OCS 重启后，内存中的 Confirmation 计数器全部清零。
 Startup scan（domain=NONE）不跟踪 Confirmation。
 第一次 Periodic scan 从 consecutive=1 开始。
+
+---
+
+## 19. Activation Budget 测试
+
+### 19.1 Test A：activation=1（真实运行验证）
+
+配置：`max_per_scan=1`, `activation_budget.mode=limited`, `max_cleanup_attempts=1`
+
+准备3个 confirmed SESSION_ONLY/SAFE 候选，启动 periodic scan。
+
+**真实结果**：
+
+```text
+Round1: attempted=1 processed=1 deferred=2 activation_attempted=1 remaining=0 budget_exhausted=true
+Round2: attempted=0 processed=0 reason=DEFERRED_ACTIVATION_BUDGET_EXHAUSTED
+Round3: attempted=0 processed=0 reason=DEFERRED_ACTIVATION_BUDGET_EXHAUSTED
+```
+
+最终：Event count=1，仅1个 session 被清理。
+
+### 19.2 Test B：activation=3（真实运行验证）
+
+配置：`max_per_scan=1`, `activation_budget.mode=limited`, `max_cleanup_attempts=3`
+
+准备3个 confirmed 候选。
+
+**真实结果**：
+
+```text
+Round1: attempted=1 processed=1 deferred=2 activation_attempted=1 remaining=2
+Round2: attempted=1 processed=1 deferred=1 activation_attempted=2 remaining=1
+Round3: attempted=1 processed=1 deferred=0 activation_attempted=3 remaining=0 budget_exhausted=true
+```
+
+最终：Event count=3，所有3个 session 被清理。
+
+### 19.3 Config Validation（真实运行验证）
+
+| 配置 | 结果 |
+|------|------|
+| `mode=invalid` | FATAL，无 assert，无 core |
+| `max_cleanup_attempts=0` | FATAL |
+| `max_cleanup_attempts=-1` | FATAL |
+| `mode=unlimited`（无 max_cleanup_attempts） | 合法启动 |
+| `mode=limited`（缺 max_cleanup_attempts） | 使用默认值1，合法启动 |
+
+### 19.4 OCS Restart 语义
+
+Activation Budget 是进程生命周期级安全预算，不是跨进程持久化预算。
+
+```text
+max_cleanup_attempts=1 的实际含义：
+每次新的 Automatic EXECUTE Activation 最多尝试一次 Cleanup。
+OCS restart → 新 Activation → 新 Budget。
+```
+
+以下事件产生新 Activation：
+- OCS 进程重启
+- Automatic 重新开启（automatic_enabled 从 false 变为 true）
+- 配置变化（activation-relevant config hash 变化）
+- Scope/Policy 变化
+
+新 Activation 的效果：
+- activation_attempted=0
+- EXECUTE confirmation 全部清除
+- 新的 activation_id
+
+### 19.5 Metrics 验证
+
+```bash
+curl -s http://127.0.0.17:9090/metrics | grep 'ocs_gy_lifecycle_activation'
+```
+
+预期4个 Metrics：
+
+```text
+ocs_gy_lifecycle_activation_attempted_total
+ocs_gy_lifecycle_activation_processed_total
+ocs_gy_lifecycle_activation_failed_total
+ocs_gy_lifecycle_activation_budget_exhausted_total
+```
+
+### 19.6 Endpoint 验证
+
+```bash
+curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle.activation'
+```
+
+Budget 耗尽后预期：
+
+```json
+{
+  "activation_remaining": 0,
+  "activation_budget_exhausted": true
+}
+```

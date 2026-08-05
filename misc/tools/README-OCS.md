@@ -1479,3 +1479,54 @@ attempted=1 claimed=1 processed=1 failed=0 deferred=5 max_per_scan=1
 | `deferred` | 因预算不足被延迟的候选数 |
 
 **Billing 灰度前置条件：** 任何生产 Automatic 灰度开始前必须满足 `billing-check ok=true`（`data_reserved == active_reservation_sum` 且 `data_invariant=true`），使用 `state:"active"` 过滤 Reservation。
+
+## Activation Budget（Activation 级累计上限）
+
+**配置路径：** `session_lifecycle.execution.activation_budget`
+
+**默认值：** `mode=limited`, `max_cleanup_attempts=1`
+
+**语义：** 一次 Automatic EXECUTE Activation 窗口内的总 Claim Attempt 上限。
+
+**配置：**
+```yaml
+execution:
+  activation_budget:
+    mode: limited           # limited | unlimited
+    max_cleanup_attempts: 1 # 仅 mode=limited 时生效
+```
+
+**关键行为：**
+- `mode=limited`：累计 Claim Attempt 达到上限后，后续候选标记为 `DEFERRED_ACTIVATION_BUDGET_EXHAUSTED`
+- `mode=unlimited`：不限制 Activation 内的 Claim Attempt 数量
+- Claim 失败也消耗 Budget（`activation_attempted++` 在 Claim 之前执行）
+- 新 Activation 重置计数器并清除 EXECUTE Confirmation
+- 进程生命周期级：不持久化跨进程状态，OCS restart 创建新 Activation
+
+**Activation 生命周期：**
+- 开始：OCS 进入 automatic EXECUTE 模式
+- 结束：automatic 关闭 / dry_run 开启 / scan.interval=0 / 进程退出 / 配置变化
+
+**与 max_per_scan 的关系：**
+```text
+max_per_scan:     每次 Periodic invocation 的 Claim/Write 硬上限（单轮限制）
+activation_budget: 一次 Activation 窗口的累计 Claim Attempt 上限（跨轮限制）
+两者同时生效：任一预算耗尽 → 候选被 Deferred
+```
+
+**配置校验：**
+| 配置 | 结果 |
+|------|------|
+| `mode=limited` + `max_cleanup_attempts >= 1` | 合法 |
+| `mode=limited` + `max_cleanup_attempts = 0` | FATAL |
+| `mode=limited` + `max_cleanup_attempts < 0` | FATAL |
+| `mode=unlimited` | 合法 |
+| `mode=invalid` | FATAL |
+
+**Metrics：**
+| Metric | 说明 |
+|--------|------|
+| `ocs_gy_lifecycle_activation_attempted_total` | Activation 内累计 Claim Attempt |
+| `ocs_gy_lifecycle_activation_processed_total` | Activation 内累计成功 Cleanup |
+| `ocs_gy_lifecycle_activation_failed_total` | Activation 内累计 Claim 失败 |
+| `ocs_gy_lifecycle_activation_budget_exhausted_total` | Activation Budget 耗尽次数 |
