@@ -189,6 +189,17 @@ typedef struct ocs_lifecycle_summary_s {
     int cleanup_processed;
     int cleanup_failed;
     int cleanup_deferred;
+
+    /* Activation budget tracking */
+    int activation_budget_mode;         /* 0=limited, 1=unlimited */
+    int activation_max_cleanup_attempts;
+    int activation_attempted;
+    int activation_claimed;
+    int activation_processed;
+    int activation_failed;
+    int activation_remaining;
+    bool activation_budget_exhausted;
+    char activation_id[32];             /* current activation UUID */
 } ocs_lifecycle_summary_t;
 
 /*
@@ -244,6 +255,10 @@ typedef struct ocs_lifecycle_config_s {
 
     /* ORPHAN automatic flag (v2) — currently not supported */
     bool auto_cleanup_orphan;
+
+    /* Activation budget (v2) — limits total cleanups per activation window */
+    int activation_budget_mode;         /* 0=limited, 1=unlimited */
+    int activation_max_cleanup_attempts; /* max cleanup attempts per activation */
 } ocs_lifecycle_config_t;
 
 /*
@@ -306,6 +321,30 @@ void ocs_session_lifecycle_set_startup_time(void);
  * Called during OCS shutdown.
  */
 void ocs_session_lifecycle_final(void);
+
+/*
+ * Check if activation budget allows another cleanup attempt.
+ * Returns true if budget allows, false if exhausted.
+ */
+bool ocs_session_lifecycle_activation_budget_allows(void);
+
+/*
+ * Consume one activation budget slot.
+ * Called before attempting a cleanup claim.
+ */
+void ocs_session_lifecycle_activation_budget_consume(void);
+
+/*
+ * Record activation budget claim result.
+ * claimed=true if the cleanup was successfully claimed.
+ */
+void ocs_session_lifecycle_activation_budget_record(bool claimed);
+
+/*
+ * Get current activation state as JSON string.
+ * Caller must free the returned string with cJSON_free().
+ */
+char *ocs_session_lifecycle_get_activation_json(void);
 
 /*
  * Parse session_lifecycle config block from YAML.

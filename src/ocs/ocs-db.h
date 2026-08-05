@@ -616,6 +616,13 @@ int ocs_db_update_lifecycle_marker_imsi_scope(const char *mode,
         const char allowlist[][16], int allowlist_count);
 
 /*
+ * Update lifecycle marker with activation budget config.
+ * mode: 0=limited, 1=unlimited
+ */
+int ocs_db_update_lifecycle_marker_activation_budget(int mode,
+        int max_cleanup_attempts);
+
+/*
  * Ro-specific DB functions (Phase 27.1).
  * These create sessions and usage records with interface_type="ro"
  * and Ro-specific fields (calling_party, called_party, service_context_id,

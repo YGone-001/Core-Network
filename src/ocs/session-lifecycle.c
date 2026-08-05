@@ -59,6 +59,8 @@
 #define DEFAULT_CLOSING_RECOVERY_TIMEOUT 300
 #define DEFAULT_CONSECUTIVE_STALE_SCANS_REQUIRED 2
 #define MAX_CONSECUTIVE_STALE_TRACKED 256
+#define DEFAULT_ACTIVATION_BUDGET_MODE 0        /* 0=limited */
+#define DEFAULT_ACTIVATION_MAX_CLEANUP_ATTEMPTS 1
 
 /* Max sessions to scan in one pass */
 #define MAX_SCAN_SESSIONS 1024
@@ -99,6 +101,8 @@ static ocs_lifecycle_config_t lc_config = {
     .automatic_imsi_mode_set = false,
     .automatic_imsi_allowlist_count = 0,
     .auto_cleanup_orphan = false,
+    .activation_budget_mode = DEFAULT_ACTIVATION_BUDGET_MODE,
+    .activation_max_cleanup_attempts = DEFAULT_ACTIVATION_MAX_CLEANUP_ATTEMPTS,
 };
 
 static ocs_lifecycle_summary_t lc_summary = {
@@ -112,6 +116,28 @@ static time_t lc_startup_time = 0;
 
 /* Last cleanup time for cooldown enforcement */
 static time_t lc_last_cleanup_time = 0;
+
+/* Activation budget state */
+typedef struct {
+    char activation_id[32];     /* UUID for current activation window */
+    int attempted;              /* total attempts (pre-claim) */
+    int claimed;                /* successfully claimed */
+    int processed;              /* fully processed */
+    int failed;                 /* claim failed */
+    bool budget_exhausted;      /* true if budget consumed */
+    bool active;                /* true if activation window is open */
+    int last_config_hash;       /* hash of config that created this activation */
+} activation_state_t;
+static activation_state_t activation = {
+    .activation_id = "",
+    .attempted = 0,
+    .claimed = 0,
+    .processed = 0,
+    .failed = 0,
+    .budget_exhausted = false,
+    .active = false,
+    .last_config_hash = 0,
+};
 
 /* Periodic scan timer */
 static ogs_timer_t *t_periodic_scan = NULL;
@@ -653,6 +679,29 @@ static void clear_session_confirmations(const char *session_id,
                     reason,
                     confirmation_map[i].consecutive_count);
             /* Compact by replacing with last entry */
+            if (i < confirmation_count - 1) {
+                memcpy(&confirmation_map[i],
+                       &confirmation_map[confirmation_count - 1],
+                       sizeof(confirmation_entry_t));
+            }
+            confirmation_count--;
+        }
+    }
+}
+
+/*
+ * Clear all EXECUTE domain confirmation entries.
+ * Called when activation resets to force re-confirmation.
+ */
+static void clear_all_execute_confirmations(void)
+{
+    int i;
+    for (i = confirmation_count - 1; i >= 0; i--) {
+        if (confirmation_map[i].domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE) {
+            ogs_info("[ocs] CONFIRMATION_CLEARED session=%s domain=EXECUTE "
+                     "reason=ACTIVATION_RESET prev_count=%d",
+                    confirmation_map[i].session_id,
+                    confirmation_map[i].consecutive_count);
             if (i < confirmation_count - 1) {
                 memcpy(&confirmation_map[i],
                        &confirmation_map[confirmation_count - 1],
@@ -1532,6 +1581,208 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
 }
 
 /*
+ * Compute a simple hash of activation-relevant config fields.
+ * Used to detect config changes that require activation reset.
+ */
+static int compute_activation_config_hash(void)
+{
+    int hash = 0;
+    hash ^= lc_config.auto_cleanup_enabled * 31;
+    hash ^= lc_config.dry_run * 37;
+    hash ^= lc_config.automatic_imsi_mode * 41;
+    hash ^= lc_config.automatic_imsi_allowlist_count * 43;
+    hash ^= lc_config.max_cleanup_per_scan * 47;
+    hash ^= lc_config.activation_budget_mode * 53;
+    hash ^= lc_config.activation_max_cleanup_attempts * 59;
+    hash ^= lc_config.auto_cleanup_safe * 61;
+    hash ^= lc_config.auto_cleanup_session_only * 67;
+    hash ^= lc_config.session_only_enabled * 71;
+    hash ^= lc_config.safe_enabled * 73;
+    /* Include first allowlist entry for sensitivity */
+    if (lc_config.automatic_imsi_allowlist_count > 0)
+        hash ^= atoi(lc_config.automatic_imsi_allowlist[0]) * 79;
+    return hash;
+}
+
+/*
+ * Generate a simple activation ID from timestamp.
+ * Format: "act-YYYYMMDDHHMMSS"
+ */
+static void generate_activation_id(char *buf, size_t len)
+{
+    time_t now;
+    struct tm tm;
+    time(&now);
+    gmtime_r(&now, &tm);
+    snprintf(buf, len, "act-%04d%02d%02d%02d%02d%02d",
+            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+            tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/*
+ * Start a new activation window.
+ * Called when automatic EXECUTE mode begins with a new config.
+ */
+static void activation_start(void)
+{
+    generate_activation_id(activation.activation_id,
+            sizeof(activation.activation_id));
+    activation.attempted = 0;
+    activation.claimed = 0;
+    activation.processed = 0;
+    activation.failed = 0;
+    activation.budget_exhausted = false;
+    activation.active = true;
+    activation.last_config_hash = compute_activation_config_hash();
+
+    ogs_info("[ocs] activation started: id=%s max_attempts=%d mode=%s",
+            activation.activation_id,
+            lc_config.activation_max_cleanup_attempts,
+            lc_config.activation_budget_mode == 0 ? "limited" : "unlimited");
+}
+
+/*
+ * End the current activation window.
+ * Called when automatic mode is disabled or config changes.
+ */
+static void activation_end(const char *reason)
+{
+    if (!activation.active) return;
+
+    ogs_info("[ocs] activation ended: id=%s reason=%s "
+             "attempted=%d claimed=%d processed=%d failed=%d",
+            activation.activation_id,
+            reason ? reason : "unknown",
+            activation.attempted, activation.claimed,
+            activation.processed, activation.failed);
+
+    activation.active = false;
+    activation.budget_exhausted = false;
+}
+
+/*
+ * Ensure activation window is open for EXECUTE domain scans.
+ * Returns true if activation allows proceeding.
+ */
+static bool activation_ensure_active(void)
+{
+    int current_hash = compute_activation_config_hash();
+
+    /* If not active, start new activation */
+    if (!activation.active) {
+        activation_start();
+        return true;
+    }
+
+    /* If config changed, reset activation */
+    if (activation.last_config_hash != current_hash) {
+        ogs_info("[ocs] activation config changed, resetting: "
+                 "old_hash=0x%x new_hash=0x%x",
+                activation.last_config_hash, current_hash);
+        activation_end("CONFIG_CHANGED");
+        activation_start();
+        /* Clear EXECUTE confirmations on activation reset */
+        clear_all_execute_confirmations();
+        return true;
+    }
+
+    return true;
+}
+
+/*
+ * Check if activation budget allows another cleanup attempt.
+ */
+bool ocs_session_lifecycle_activation_budget_allows(void)
+{
+    /* Unlimited mode always allows */
+    if (lc_config.activation_budget_mode == 1)
+        return true;
+
+    /* Check budget */
+    return activation.attempted < lc_config.activation_max_cleanup_attempts;
+}
+
+/*
+ * Consume one activation budget slot (pre-claim).
+ */
+void ocs_session_lifecycle_activation_budget_consume(void)
+{
+    activation.attempted++;
+    ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_ATTEMPTED);
+
+    /* Check if budget is now exhausted */
+    if (lc_config.activation_budget_mode == 0 &&
+        activation.attempted >= lc_config.activation_max_cleanup_attempts) {
+        activation.budget_exhausted = true;
+    }
+}
+
+/*
+ * Record activation budget claim result.
+ */
+void ocs_session_lifecycle_activation_budget_record(bool claimed)
+{
+    if (claimed) {
+        activation.claimed++;
+        activation.processed++;
+        ocs_metrics_inst_global_inc(
+                OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_PROCESSED);
+    } else {
+        activation.failed++;
+        ocs_metrics_inst_global_inc(
+                OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_FAILED);
+    }
+}
+
+/*
+ * Get current activation state as JSON string.
+ * Caller must free with cJSON_free().
+ */
+char *ocs_session_lifecycle_get_activation_json(void)
+{
+    cJSON *act = cJSON_CreateObject();
+    if (!act) return NULL;
+
+    const char *mode_str = "limited";
+    if (lc_config.activation_budget_mode == 1) mode_str = "unlimited";
+
+    cJSON_AddStringToObject(act, "activation_budget_mode", mode_str);
+    cJSON_AddNumberToObject(act, "max_cleanup_attempts",
+            lc_config.activation_max_cleanup_attempts);
+
+    if (activation.active) {
+        cJSON_AddStringToObject(act, "activation_id", activation.activation_id);
+        cJSON_AddNumberToObject(act, "activation_attempted", activation.attempted);
+        cJSON_AddNumberToObject(act, "activation_claimed", activation.claimed);
+        cJSON_AddNumberToObject(act, "activation_processed", activation.processed);
+        cJSON_AddNumberToObject(act, "activation_failed", activation.failed);
+
+        int remaining = 0;
+        if (lc_config.activation_budget_mode == 0) {
+            remaining = lc_config.activation_max_cleanup_attempts - activation.attempted;
+            if (remaining < 0) remaining = 0;
+        }
+        cJSON_AddNumberToObject(act, "activation_remaining", remaining);
+        cJSON_AddBoolToObject(act, "activation_budget_exhausted",
+                activation.budget_exhausted);
+    } else {
+        cJSON_AddNullToObject(act, "activation_id");
+        cJSON_AddNumberToObject(act, "activation_attempted", 0);
+        cJSON_AddNumberToObject(act, "activation_claimed", 0);
+        cJSON_AddNumberToObject(act, "activation_processed", 0);
+        cJSON_AddNumberToObject(act, "activation_failed", 0);
+        cJSON_AddNumberToObject(act, "activation_remaining",
+                lc_config.activation_budget_mode == 0 ?
+                lc_config.activation_max_cleanup_attempts : -1);
+        cJSON_AddBoolToObject(act, "activation_budget_exhausted", false);
+    }
+
+    char *json = cJSON_PrintUnformatted(act);
+    cJSON_Delete(act);
+    return json;
+}
+
+/*
  * Main scan function: iterate all active Gy sessions, build plans,
  * log results, and optionally execute.
  *
@@ -1570,6 +1821,11 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             dry_run ? "true" : "false",
             domain_str(domain),
             required, confirmation_count);
+
+    /* Ensure activation window is open for EXECUTE domain */
+    if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE) {
+        activation_ensure_active();
+    }
 
     /* List all active sessions (Gy: no interface_type or "gy") */
     if (ocs_db_list_sessions(NULL, "active", NULL, NULL,
@@ -1760,14 +2016,33 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              *   - decision is confirmed (not PENDING_CONFIRMATION)
              *   - dry_run is false
              *   - execution budget allows (max_per_scan)
+             *   - activation budget allows (max_per_activation)
              */
             if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
                 plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION &&
                 !dry_run) {
-                if (cleanup_attempted < max_per_scan) {
+                /* Check activation budget first */
+                if (!ocs_session_lifecycle_activation_budget_allows()) {
+                    char fp_short[17];
+                    format_fp_short(plan.fingerprint_sha256,
+                            fp_short, sizeof(fp_short));
+                    ogs_info("[ocs] DEFERRED_ACTIVATION_BUDGET_EXHAUSTED "
+                             "session=%s imsi=%s decision=%s "
+                             "fingerprint=%s domain=%s "
+                             "activation_id=%s activation_attempted=%d",
+                            plan.session_id, plan.imsi,
+                            decision_str(plan.decision),
+                            fp_short, domain_str(domain),
+                            activation.activation_id,
+                            activation.attempted);
+                    cleanup_deferred++;
+                    ocs_metrics_inst_global_inc(
+                            OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_BUDGET_EXHAUSTED);
+                } else if (cleanup_attempted < max_per_scan) {
                     /* Pre-claim budget: even if claim fails,
                      * this slot is consumed for this scan */
                     cleanup_attempted++;
+                    ocs_session_lifecycle_activation_budget_consume();
                     bool claimed = execute_cleanup_plan(
                             &plan, false, "periodic");
                     if (claimed) {
@@ -1776,8 +2051,9 @@ bool ocs_session_lifecycle_scan(bool dry_run,
                     } else {
                         cleanup_failed++;
                     }
+                    ocs_session_lifecycle_activation_budget_record(claimed);
                 } else {
-                    /* Budget exhausted: defer this confirmed candidate */
+                    /* Scan budget exhausted: defer this confirmed candidate */
                     char fp_short[17];
                     format_fp_short(plan.fingerprint_sha256,
                             fp_short, sizeof(fp_short));
@@ -1845,6 +2121,29 @@ bool ocs_session_lifecycle_scan(bool dry_run,
     lc_summary.cleanup_failed = cleanup_failed;
     lc_summary.cleanup_deferred = cleanup_deferred;
 
+    /* Update activation budget summary */
+    lc_summary.activation_budget_mode = lc_config.activation_budget_mode;
+    lc_summary.activation_max_cleanup_attempts =
+            lc_config.activation_max_cleanup_attempts;
+    lc_summary.activation_attempted = activation.attempted;
+    lc_summary.activation_claimed = activation.claimed;
+    lc_summary.activation_processed = activation.processed;
+    lc_summary.activation_failed = activation.failed;
+    lc_summary.activation_budget_exhausted = activation.budget_exhausted;
+    if (activation.active) {
+        ogs_cpystrn(lc_summary.activation_id, activation.activation_id,
+                sizeof(lc_summary.activation_id));
+        if (lc_config.activation_budget_mode == 0) {
+            int rem = lc_config.activation_max_cleanup_attempts - activation.attempted;
+            lc_summary.activation_remaining = rem > 0 ? rem : 0;
+        } else {
+            lc_summary.activation_remaining = -1; /* unlimited */
+        }
+    } else {
+        lc_summary.activation_id[0] = '\0';
+        lc_summary.activation_remaining = 0;
+    }
+
     /* Update gauges */
     ocs_metrics_inst_global_set(OCS_METR_GLOB_GAUGE_LIFECYCLE_CANDIDATES,
             stale_count + very_stale_count);
@@ -1861,7 +2160,9 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              "pending=%d confirmed=%d tracked=%d "
              "planned_release_bytes=%ld "
              "attempted=%d claimed=%d processed=%d failed=%d deferred=%d "
-             "max_per_scan=%d",
+             "max_per_scan=%d "
+             "activation_id=%s activation_attempted=%d activation_remaining=%d "
+             "activation_budget_exhausted=%s",
             (int)total_count,
             fresh_count, suspect_count, stale_count, very_stale_count,
             safe_count, session_only_count, orphan_reconcile_count,
@@ -1869,7 +2170,11 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             pending_count, confirmed_count, confirmation_count,
             (long)planned_release,
             cleanup_attempted, cleanup_claimed, cleanup_processed,
-            cleanup_failed, cleanup_deferred, max_per_scan);
+            cleanup_failed, cleanup_deferred, max_per_scan,
+            activation.activation_id,
+            activation.attempted,
+            lc_summary.activation_remaining,
+            activation.budget_exhausted ? "true" : "false");
 
     return true;
 }
@@ -2565,6 +2870,8 @@ void ocs_session_lifecycle_periodic_scan(void)
 
     /* Gate 5: auto_cleanup_enabled — if not enabled, just scan (dry-run OBSERVE) */
     if (!lc_config.auto_cleanup_enabled) {
+        /* End activation if it was active */
+        activation_end("AUTOMATIC_DISABLED");
         ocs_session_lifecycle_scan(true, OCS_LIFECYCLE_CONFIRMATION_OBSERVE);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
         return;
@@ -2572,6 +2879,8 @@ void ocs_session_lifecycle_periodic_scan(void)
 
     /* Gate 6: dry_run must be false for actual execution */
     if (lc_config.dry_run) {
+        /* End activation if it was active */
+        activation_end("DRY_RUN_ENABLED");
         ocs_session_lifecycle_scan(true, OCS_LIFECYCLE_CONFIRMATION_OBSERVE);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_LIFECYCLE_SCAN_TOTAL);
         return;
@@ -2659,6 +2968,11 @@ void ocs_session_lifecycle_init(void)
                 mode_str, lc_config.automatic_imsi_allowlist,
                 lc_config.automatic_imsi_allowlist_count);
     }
+
+    /* Write activation budget config to marker */
+    ocs_db_update_lifecycle_marker_activation_budget(
+            lc_config.activation_budget_mode,
+            lc_config.activation_max_cleanup_attempts);
 
     /* Start periodic scan timer if configured */
     if (lc_config.periodic_scan) {
@@ -3041,6 +3355,56 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
                     if (ev) lc_config.max_cleanup_per_scan = atoi(ev);
                     if (lc_config.max_cleanup_per_scan < 1) {
                         ogs_error("[ocs] lifecycle: execution.max_per_scan must be >= 1");
+                        lc_config.enabled = false; return;
+                    }
+                } else if (!strcmp(ek, "activation_budget")) {
+                    /* Nested block: activation_budget */
+                    ogs_yaml_iter_t ab_iter;
+                    ogs_yaml_iter_recurse(&exec_iter, &ab_iter);
+                    while (ogs_yaml_iter_next(&ab_iter)) {
+                        const char *abk = ogs_yaml_iter_key(&ab_iter);
+                        ogs_assert(abk);
+                        const char *abv = NULL;
+                        if (ab_iter.pair) {
+                            yaml_node_t *vn = yaml_document_get_node(
+                                    ab_iter.document, ab_iter.pair->value);
+                            if (vn && vn->type == YAML_SCALAR_NODE)
+                                abv = ogs_yaml_iter_value(&ab_iter);
+                        }
+
+                        if (!strcmp(abk, "mode")) {
+                            if (abv) {
+                                if (!strcmp(abv, "limited")) {
+                                    lc_config.activation_budget_mode = 0;
+                                } else if (!strcmp(abv, "unlimited")) {
+                                    lc_config.activation_budget_mode = 1;
+                                } else {
+                                    ogs_error("[ocs] lifecycle: invalid "
+                                              "activation_budget.mode: '%s'", abv);
+                                    lc_config.enabled = false; return;
+                                }
+                            }
+                        } else if (!strcmp(abk, "max_cleanup_attempts")) {
+                            if (abv) {
+                                lc_config.activation_max_cleanup_attempts = atoi(abv);
+                                if (lc_config.activation_max_cleanup_attempts < 1) {
+                                    ogs_error("[ocs] lifecycle: "
+                                              "activation_budget.max_cleanup_attempts "
+                                              "must be >= 1");
+                                    lc_config.enabled = false; return;
+                                }
+                            }
+                        } else {
+                            ogs_error("[ocs] lifecycle: unknown "
+                                      "activation_budget key '%s'", abk);
+                            lc_config.enabled = false; return;
+                        }
+                    }
+                    /* Validate: limited mode requires max_cleanup_attempts */
+                    if (lc_config.activation_budget_mode == 0 &&
+                        lc_config.activation_max_cleanup_attempts < 1) {
+                        ogs_error("[ocs] lifecycle: activation_budget "
+                                  "limited mode requires max_cleanup_attempts >= 1");
                         lc_config.enabled = false; return;
                     }
                 } else {
@@ -3660,6 +4024,47 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
                            (lc_config.automatic_imsi_mode == 1 &&
                             lc_config.automatic_imsi_allowlist_count > 0);
     cJSON_AddBoolToObject(root, "automatic_scope_effective", scope_effective);
+
+    /* Activation budget */
+    {
+        const char *ab_mode = "limited";
+        if (lc_config.activation_budget_mode == 1) ab_mode = "unlimited";
+        cJSON_AddStringToObject(root, "activation_budget_mode", ab_mode);
+        cJSON_AddNumberToObject(root, "activation_max_cleanup_attempts",
+                lc_config.activation_max_cleanup_attempts);
+
+        cJSON *act = cJSON_CreateObject();
+        if (act) {
+            if (activation.active) {
+                cJSON_AddStringToObject(act, "id", activation.activation_id);
+                cJSON_AddNumberToObject(act, "attempted", activation.attempted);
+                cJSON_AddNumberToObject(act, "claimed", activation.claimed);
+                cJSON_AddNumberToObject(act, "processed", activation.processed);
+                cJSON_AddNumberToObject(act, "failed", activation.failed);
+                int rem = 0;
+                if (lc_config.activation_budget_mode == 0) {
+                    rem = lc_config.activation_max_cleanup_attempts - activation.attempted;
+                    if (rem < 0) rem = 0;
+                } else {
+                    rem = -1;
+                }
+                cJSON_AddNumberToObject(act, "remaining", rem);
+                cJSON_AddBoolToObject(act, "budget_exhausted",
+                        activation.budget_exhausted);
+            } else {
+                cJSON_AddNullToObject(act, "id");
+                cJSON_AddNumberToObject(act, "attempted", 0);
+                cJSON_AddNumberToObject(act, "claimed", 0);
+                cJSON_AddNumberToObject(act, "processed", 0);
+                cJSON_AddNumberToObject(act, "failed", 0);
+                cJSON_AddNumberToObject(act, "remaining",
+                        lc_config.activation_budget_mode == 0 ?
+                        lc_config.activation_max_cleanup_attempts : -1);
+                cJSON_AddBoolToObject(act, "budget_exhausted", false);
+            }
+            cJSON_AddItemToObject(root, "activation", act);
+        }
+    }
 
     json = cJSON_PrintUnformatted(root);
     if (!json) goto end;

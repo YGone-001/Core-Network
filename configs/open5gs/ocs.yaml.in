@@ -26,6 +26,10 @@ ocs:
       automatic_enabled: false
       max_per_scan: 1
 
+      activation_budget:
+        mode: limited
+        max_cleanup_attempts: 1
+
     thresholds:
       inactivity: 3600
       very_stale: 86400

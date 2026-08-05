@@ -269,6 +269,27 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_gy_lifecycle_confirmed_candidates",
         .description = "Sessions reaching consecutive confirmation and eligible for cleanup",
     },
+    /* Activation budget counters */
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_ATTEMPTED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_activation_attempted_total",
+        .description = "Total activation budget cleanup attempts",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_PROCESSED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_activation_processed_total",
+        .description = "Total activation budget cleanup successes",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_FAILED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_activation_failed_total",
+        .description = "Total activation budget cleanup failures",
+    },
+    [OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_BUDGET_EXHAUSTED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_gy_lifecycle_activation_budget_exhausted_total",
+        .description = "Total times activation budget was exhausted",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)

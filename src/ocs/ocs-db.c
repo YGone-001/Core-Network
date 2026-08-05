@@ -1535,6 +1535,46 @@ int ocs_db_update_lifecycle_marker_imsi_scope(const char *mode,
 }
 
 /*
+ * Update lifecycle marker with activation budget config.
+ */
+int ocs_db_update_lifecycle_marker_activation_budget(int mode,
+        int max_cleanup_attempts)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("key", BCON_UTF8("session_lifecycle"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "activation_budget_mode", BCON_UTF8(mode == 0 ? "limited" : "unlimited"),
+                "activation_max_cleanup_attempts", BCON_INT32(max_cleanup_attempts),
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.config,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB update lifecycle marker activation budget failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    return OGS_OK;
+}
+
+/*
  * Ro-specific DB functions (Phase 27.1).
  */
 
