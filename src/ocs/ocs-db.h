@@ -606,7 +606,8 @@ int ocs_db_write_lifecycle_config_v2(bool enabled, bool dry_run,
         const char safe_apn[][100], int safe_count, bool safe_set,
         const char orphan_apn[][100], int orphan_count, bool orphan_set,
         int apn_policy_version, int scan_interval,
-        int schema_version, const char *config_source);
+        int schema_version, const char *config_source,
+        const char *config_schema, int legacy_fields_mapped);
 
 /*
  * Update lifecycle marker with IMSI scope mode and allowlist.

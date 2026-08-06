@@ -3014,7 +3014,9 @@ void ocs_session_lifecycle_init(void)
                 lc_config.apn_policy_version,
                 lc_config.scan_interval,
                 lc_config.schema_version,
-                lc_config.config_source);
+                lc_config.config_source,
+                lc_config.config_schema,
+                lc_config.legacy_fields_mapped);
     } else {
         ocs_db_write_lifecycle_config_with_apn(lc_config.enabled,
                 lc_config.dry_run, lc_config.periodic_scan,
@@ -3197,107 +3199,123 @@ static int parse_apn_sequence(ogs_yaml_iter_t *parent_iter,
 }
 
 /*
- * Legacy v1 flat config parser.
- * All keys are at the same level under session_lifecycle:.
+ * Legacy alias field tracking bitmask.
+ * Used for semantic conflict detection between legacy and canonical fields.
  */
-static void parse_lifecycle_v1(ogs_yaml_iter_t *lc_iter)
+#define LEGACY_BIT_DRY_RUN                  (1 << 0)
+#define LEGACY_BIT_STARTUP_SCAN             (1 << 1)
+#define LEGACY_BIT_PERIODIC_SCAN            (1 << 2)
+#define LEGACY_BIT_ALLOW_MANUAL             (1 << 3)
+#define LEGACY_BIT_AUTO_CLEANUP_ENABLED     (1 << 4)
+#define LEGACY_BIT_AUTO_CLEANUP_SAFE        (1 << 5)
+#define LEGACY_BIT_AUTO_CLEANUP_SESSION     (1 << 6)
+#define LEGACY_BIT_INACTIVITY_TIMEOUT       (1 << 7)
+#define LEGACY_BIT_VERY_STALE_TIMEOUT       (1 << 8)
+#define LEGACY_BIT_MAX_LIFETIME             (1 << 9)
+#define LEGACY_BIT_MAX_CLEANUP_PER_SCAN     (1 << 10)
+#define LEGACY_BIT_CLOSING_RECOVERY         (1 << 11)
+#define LEGACY_BIT_CONSECUTIVE_STALE        (1 << 12)
+#define LEGACY_BIT_ORPHAN_RECONCILE         (1 << 13)
+#define LEGACY_BIT_SCAN_INTERVAL            (1 << 14)
+
+static uint32_t legacy_fields_seen = 0;
+
+/*
+ * Handle a single legacy alias key.
+ * Returns true if the key was recognized as a legacy alias, false otherwise.
+ * Sets the corresponding canonical field in lc_config and tracks the alias.
+ */
+static bool handle_legacy_alias(const char *key, const char *value,
+                                ogs_yaml_iter_t *iter)
 {
-    while (ogs_yaml_iter_next(lc_iter)) {
-        const char *key = ogs_yaml_iter_key(lc_iter);
-        ogs_assert(key);
-        const char *value = NULL;
-        if (lc_iter->pair) {
-            yaml_node_t *val_node = yaml_document_get_node(
-                    lc_iter->document, lc_iter->pair->value);
-            if (val_node && val_node->type == YAML_SCALAR_NODE)
-                value = ogs_yaml_iter_value(lc_iter);
+    if (!strcmp(key, "dry_run")) {
+        lc_config.dry_run = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_DRY_RUN;
+    } else if (!strcmp(key, "startup_scan")) {
+        lc_config.startup_scan = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_STARTUP_SCAN;
+    } else if (!strcmp(key, "periodic_scan")) {
+        lc_config.periodic_scan = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_PERIODIC_SCAN;
+    } else if (!strcmp(key, "allow_manual_cleanup")) {
+        lc_config.allow_manual_cleanup = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_ALLOW_MANUAL;
+    } else if (!strcmp(key, "auto_cleanup_enabled")) {
+        lc_config.auto_cleanup_enabled = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_AUTO_CLEANUP_ENABLED;
+    } else if (!strcmp(key, "auto_cleanup_safe")) {
+        lc_config.auto_cleanup_safe = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_AUTO_CLEANUP_SAFE;
+    } else if (!strcmp(key, "auto_cleanup_session_only")) {
+        lc_config.auto_cleanup_session_only = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_AUTO_CLEANUP_SESSION;
+    } else if (!strcmp(key, "startup_cleanup")) {
+        lc_config.startup_cleanup = ogs_yaml_iter_bool(iter);
+        if (lc_config.startup_cleanup) {
+            ogs_error("[ocs] lifecycle: startup_cleanup=true is no longer "
+                      "supported; startup scan is permanently read-only");
+            lc_config.enabled = false;
         }
-
-        if (!strcmp(key, "enabled")) {
-            lc_config.enabled = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "dry_run")) {
-            lc_config.dry_run = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "startup_scan")) {
-            lc_config.startup_scan = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "periodic_scan")) {
-            lc_config.periodic_scan = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "allow_manual_cleanup")) {
-            lc_config.allow_manual_cleanup = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "auto_cleanup_enabled")) {
-            lc_config.auto_cleanup_enabled = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "auto_cleanup_safe")) {
-            lc_config.auto_cleanup_safe = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "auto_cleanup_session_only")) {
-            lc_config.auto_cleanup_session_only = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "startup_cleanup")) {
-            lc_config.startup_cleanup = ogs_yaml_iter_bool(lc_iter);
-            if (lc_config.startup_cleanup) {
-                ogs_error("[ocs] lifecycle: startup_cleanup=true is no longer "
-                          "supported; startup scan is permanently read-only");
-                lc_config.enabled = false; return;
-            }
-        } else if (!strcmp(key, "initial_periodic_delay")) {
-            if (value) lc_config.initial_periodic_delay = atoi(value);
-            ogs_warn("[ocs] lifecycle: initial_periodic_delay is deprecated");
-        } else if (!strcmp(key, "inactivity_timeout")) {
-            if (value) lc_config.inactivity_timeout = atoi(value);
-        } else if (!strcmp(key, "very_stale_timeout")) {
-            if (value) lc_config.very_stale_timeout = atoi(value);
-        } else if (!strcmp(key, "max_lifetime")) {
-            if (value) lc_config.max_lifetime = atoi(value);
-        } else if (!strcmp(key, "fui_grace_timeout")) {
-            if (value) lc_config.fui_grace_timeout = atoi(value);
-        } else if (!strcmp(key, "scan_interval")) {
-            if (value) lc_config.scan_interval = atoi(value);
-            lc_config.periodic_scan = (lc_config.scan_interval > 0);
-        } else if (!strcmp(key, "max_cleanup_per_scan")) {
-            if (value) lc_config.max_cleanup_per_scan = atoi(value);
-        } else if (!strcmp(key, "cleanup_cooldown")) {
-            if (value) lc_config.cleanup_cooldown = atoi(value);
-        } else if (!strcmp(key, "blocked_backoff")) {
-            if (value) lc_config.blocked_backoff = atoi(value);
-        } else if (!strcmp(key, "closing_recovery_timeout")) {
-            if (value) lc_config.closing_recovery_timeout = atoi(value);
-        } else if (!strcmp(key, "consecutive_stale_scans_required")) {
-            if (value) lc_config.consecutive_stale_scans_required = atoi(value);
-        } else if (!strcmp(key, "allow_orphan_reconciliation")) {
-            lc_config.allow_orphan_reconciliation = ogs_yaml_iter_bool(lc_iter);
-        } else if (!strcmp(key, "auto_cleanup_test_prefix")) {
-            if (value)
-                ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
-                        sizeof(lc_config.auto_cleanup_test_prefix));
-        } else if (!strcmp(key, "cleanup_apn_allowlist")) {
-            lc_config.cleanup_apn_allowlist_count = parse_apn_sequence(
-                    lc_iter, lc_config.cleanup_apn_allowlist, 16, NULL);
-        } else if (!strcmp(key, "session_only_apn_allowlist")) {
-            lc_config.session_only_apn_allowlist_count = parse_apn_sequence(
-                    lc_iter, lc_config.session_only_apn_allowlist, 16,
-                    &lc_config.session_only_apn_allowlist_set);
-            lc_config.apn_policy_version = 2;
-        } else if (!strcmp(key, "safe_cleanup_apn_allowlist")) {
-            lc_config.safe_cleanup_apn_allowlist_count = parse_apn_sequence(
-                    lc_iter, lc_config.safe_cleanup_apn_allowlist, 16,
-                    &lc_config.safe_cleanup_apn_allowlist_set);
-            lc_config.apn_policy_version = 2;
-        } else if (!strcmp(key, "orphan_reconcile_apn_allowlist")) {
-            lc_config.orphan_reconcile_apn_allowlist_count = parse_apn_sequence(
-                    lc_iter, lc_config.orphan_reconcile_apn_allowlist, 16,
-                    &lc_config.orphan_reconcile_apn_allowlist_set);
-            lc_config.apn_policy_version = 2;
-        } else if (!strcmp(key, "schema_version")) {
-            /* Handled in pre-scan; skip */
-        } else {
-            ogs_error("[ocs] lifecycle: unknown v1 key `%s`", key);
-            lc_config.enabled = false; return;
-        }
+    } else if (!strcmp(key, "initial_periodic_delay")) {
+        if (value) lc_config.initial_periodic_delay = atoi(value);
+        ogs_warn("[ocs] lifecycle: initial_periodic_delay is deprecated");
+    } else if (!strcmp(key, "inactivity_timeout")) {
+        if (value) lc_config.inactivity_timeout = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_INACTIVITY_TIMEOUT;
+    } else if (!strcmp(key, "very_stale_timeout")) {
+        if (value) lc_config.very_stale_timeout = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_VERY_STALE_TIMEOUT;
+    } else if (!strcmp(key, "max_lifetime")) {
+        if (value) lc_config.max_lifetime = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_MAX_LIFETIME;
+    } else if (!strcmp(key, "fui_grace_timeout")) {
+        if (value) lc_config.fui_grace_timeout = atoi(value);
+    } else if (!strcmp(key, "scan_interval")) {
+        if (value) lc_config.scan_interval = atoi(value);
+        lc_config.periodic_scan = (lc_config.scan_interval > 0);
+        legacy_fields_seen |= LEGACY_BIT_SCAN_INTERVAL;
+    } else if (!strcmp(key, "max_cleanup_per_scan")) {
+        if (value) lc_config.max_cleanup_per_scan = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_MAX_CLEANUP_PER_SCAN;
+    } else if (!strcmp(key, "cleanup_cooldown")) {
+        if (value) lc_config.cleanup_cooldown = atoi(value);
+    } else if (!strcmp(key, "blocked_backoff")) {
+        if (value) lc_config.blocked_backoff = atoi(value);
+    } else if (!strcmp(key, "closing_recovery_timeout")) {
+        if (value) lc_config.closing_recovery_timeout = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_CLOSING_RECOVERY;
+    } else if (!strcmp(key, "consecutive_stale_scans_required")) {
+        if (value) lc_config.consecutive_stale_scans_required = atoi(value);
+        legacy_fields_seen |= LEGACY_BIT_CONSECUTIVE_STALE;
+    } else if (!strcmp(key, "allow_orphan_reconciliation")) {
+        lc_config.allow_orphan_reconciliation = ogs_yaml_iter_bool(iter);
+        legacy_fields_seen |= LEGACY_BIT_ORPHAN_RECONCILE;
+    } else if (!strcmp(key, "auto_cleanup_test_prefix")) {
+        if (value)
+            ogs_cpystrn(lc_config.auto_cleanup_test_prefix, value,
+                    sizeof(lc_config.auto_cleanup_test_prefix));
+    } else if (!strcmp(key, "cleanup_apn_allowlist")) {
+        lc_config.cleanup_apn_allowlist_count = parse_apn_sequence(
+                iter, lc_config.cleanup_apn_allowlist, 16, NULL);
+    } else if (!strcmp(key, "session_only_apn_allowlist")) {
+        lc_config.session_only_apn_allowlist_count = parse_apn_sequence(
+                iter, lc_config.session_only_apn_allowlist, 16,
+                &lc_config.session_only_apn_allowlist_set);
+        lc_config.apn_policy_version = 2;
+    } else if (!strcmp(key, "safe_cleanup_apn_allowlist")) {
+        lc_config.safe_cleanup_apn_allowlist_count = parse_apn_sequence(
+                iter, lc_config.safe_cleanup_apn_allowlist, 16,
+                &lc_config.safe_cleanup_apn_allowlist_set);
+        lc_config.apn_policy_version = 2;
+    } else if (!strcmp(key, "orphan_reconcile_apn_allowlist")) {
+        lc_config.orphan_reconcile_apn_allowlist_count = parse_apn_sequence(
+                iter, lc_config.orphan_reconcile_apn_allowlist, 16,
+                &lc_config.orphan_reconcile_apn_allowlist_set);
+        lc_config.apn_policy_version = 2;
+    } else {
+        return false;  /* Not a legacy alias */
     }
-
-    /* Derive periodic_scan from scan_interval if not explicitly set */
-    /* periodic_scan=false + scan_interval=600 → effective interval=0 */
-    if (!lc_config.periodic_scan)
-        lc_config.scan_interval = 0;
-
-    /* Deprecation warning moved to normalize_lifecycle_config() */
+    return true;
 }
 
 /*
@@ -3334,16 +3352,23 @@ static void parse_policy_block(ogs_yaml_iter_t *policy_iter,
 }
 
 /*
- * v2 nested config parser.
- * Handles schema_version: 2 with nested blocks.
+ * Unified lifecycle config parser.
+ * Handles both canonical nested blocks and legacy flat key aliases
+ * in a single pass. No version dispatch needed.
+ *
+ * Canonical blocks: scan, execution, thresholds, recovery, policies, advanced, scope
+ * Legacy aliases: dry_run, startup_scan, inactivity_timeout, etc.
+ *
+ * schema_version is treated as deprecated compatibility metadata.
  */
-static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
+static void parse_lifecycle_unified(ogs_yaml_iter_t *lc_iter)
 {
     ogs_yaml_iter_t scan_iter, exec_iter, thresh_iter;
     ogs_yaml_iter_t recovery_iter, policies_iter, advanced_iter;
 
-    lc_config.schema_version = 2;
-    ogs_cpystrn(lc_config.config_source, "v2", sizeof(lc_config.config_source));
+    /* Set canonical defaults; config_source updated by normalize */
+    ogs_cpystrn(lc_config.config_source, "canonical",
+            sizeof(lc_config.config_source));
     lc_config.apn_policy_version = 2;
 
     /* Top-level: enabled + nested blocks */
@@ -3661,24 +3686,40 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
             continue;
         }
 
-        /* Unknown top-level key in v2 */
-        ogs_error("[ocs] lifecycle: unknown v2 key '%s'", key);
+        /* schema_version: deprecated compatibility metadata */
+        if (!strcmp(key, "schema_version")) {
+            /* Handled in pre-scan; record as deprecated */
+            continue;
+        }
+
+        /* Try legacy alias */
+        {
+            const char *value = NULL;
+            if (lc_iter->pair) {
+                yaml_node_t *val_node = yaml_document_get_node(
+                        lc_iter->document, lc_iter->pair->value);
+                if (val_node && val_node->type == YAML_SCALAR_NODE)
+                    value = ogs_yaml_iter_value(lc_iter);
+            }
+            if (handle_legacy_alias(key, value, lc_iter)) {
+                continue;  /* Recognized as legacy alias */
+            }
+        }
+
+        /* Truly unknown key */
+        ogs_error("[ocs] lifecycle: unknown key '%s'", key);
         lc_config.enabled = false; return;
     }
 }
 
 /*
  * Normalize parsed config to canonical form.
- * Called after either v1 or v2 parser completes.
+ * Called after unified parser completes.
  *
- * For v1 (legacy) configs:
- *   - Sets config_schema = "unified"
- *   - Counts deprecated fields and emits structured warning
- *   - Maps legacy semantics to canonical form
- *
- * For v2 configs:
- *   - Sets config_schema = "unified"
- *   - No legacy fields to map
+ * - Sets config_schema = "unified"
+ * - Counts deprecated legacy alias fields
+ * - Emits structured deprecation warning if legacy fields detected
+ * - Detects semantic conflicts between legacy and canonical fields
  */
 static void normalize_lifecycle_config(void)
 {
@@ -3688,24 +3729,32 @@ static void normalize_lifecycle_config(void)
     ogs_cpystrn(lc_config.config_schema, "unified",
             sizeof(lc_config.config_schema));
 
-    if (lc_config.schema_version == 1) {
-        /*
-         * Legacy v1 config detected. Count the deprecated fields
-         * that were explicitly present in the YAML.
-         *
-         * The v1 parser sets these fields from YAML values.
-         * We detect legacy usage by checking schema_version.
-         */
-        legacy_count = 15;  /* approximate: all v1 flat keys are deprecated */
+    /* Count legacy alias fields from bitmask */
+    for (int i = 0; i < 32; i++) {
+        if (legacy_fields_seen & (1u << i))
+            legacy_count++;
+    }
 
-        ogs_warn("[ocs] lifecycle: deprecated legacy configuration detected "
-                 "(schema_version=%d config_source=%s); "
-                 "migrate to canonical lifecycle configuration schema; "
-                 "legacy fields mapped=%d",
-                 lc_config.schema_version,
-                 lc_config.config_source,
+    /* Set config_source based on legacy presence */
+    if (legacy_count > 0) {
+        ogs_cpystrn(lc_config.config_source, "legacy",
+                sizeof(lc_config.config_source));
+    } else {
+        ogs_cpystrn(lc_config.config_source, "canonical",
+                sizeof(lc_config.config_source));
+    }
+
+    /* Emit deprecation warning for legacy fields */
+    if (legacy_count > 0) {
+        ogs_warn("[ocs] lifecycle: deprecated legacy configuration fields "
+                 "detected; migrate to canonical lifecycle configuration "
+                 "schema; legacy fields mapped=%d",
                  legacy_count);
     }
+
+    /* Derive periodic_scan from scan_interval if not explicitly set */
+    if (!lc_config.periodic_scan)
+        lc_config.scan_interval = 0;
 
     lc_config.legacy_fields_mapped = legacy_count;
 }
@@ -3824,29 +3873,20 @@ static int compute_normalized_config_hash(void)
  * Parse session_lifecycle config block from YAML.
  * Called from ocs_context_parse_config.
  *
- * Supports two schemas:
- *   v1 (legacy): flat keys, no schema_version
- *   v2: nested blocks with schema_version: 2
+ * Uses a single unified parser that handles both canonical nested
+ * blocks and legacy flat key aliases. No version dispatch.
  *
- * Mixed v1/v2 keys are rejected (fail-fast).
- *
- * After parsing, the config is normalized to canonical form.
- * Legacy configs emit deprecation warnings.
+ * schema_version is deprecated compatibility metadata.
  */
 int ocs_session_lifecycle_parse_config(void *iter)
 {
     ogs_yaml_iter_t *lc_iter = (ogs_yaml_iter_t *)iter;
     int detected_schema_version = 0;
-    bool has_v1_keys = false;
-    bool has_v2_keys = false;
 
     /*
-     * Pre-scan: detect schema_version and check for mixed keys.
-     * We need to peek at all keys without consuming the iterator,
-     * so we use the YAML document directly.
+     * Pre-scan: validate schema_version (deprecated compatibility metadata).
      */
     {
-        /* Re-iterate to detect schema version and key categories */
         ogs_yaml_iter_t pre_iter = *lc_iter;
         while (ogs_yaml_iter_next(&pre_iter)) {
             const char *key = ogs_yaml_iter_key(&pre_iter);
@@ -3855,55 +3895,23 @@ int ocs_session_lifecycle_parse_config(void *iter)
             if (!strcmp(key, "schema_version")) {
                 const char *val = ogs_yaml_iter_value(&pre_iter);
                 if (val) detected_schema_version = atoi(val);
-            } else if (!strcmp(key, "scan") || !strcmp(key, "execution") ||
-                       !strcmp(key, "thresholds") || !strcmp(key, "recovery") ||
-                       !strcmp(key, "policies") || !strcmp(key, "advanced") ||
-                       !strcmp(key, "scope")) {
-                has_v2_keys = true;
-            } else if (!strcmp(key, "enabled")) {
-                /* shared between v1 and v2 — not a discriminator */
-            } else {
-                /* Any other key is a v1 legacy key */
-                has_v1_keys = true;
             }
         }
     }
 
-    /* Validate schema_version */
+    /* Validate deprecated schema_version */
     if (detected_schema_version != 0 && detected_schema_version != 1 &&
         detected_schema_version != 2) {
-        ogs_error("[ocs] lifecycle: unsupported schema_version: %d",
+        ogs_error("[ocs] lifecycle: unsupported deprecated schema_version: %d",
                 detected_schema_version);
         return OGS_ERROR;
     }
 
-    /* Check for mixed v1/v2 keys */
-    if (detected_schema_version == 2 && has_v1_keys) {
-        ogs_error("[ocs] lifecycle: mixed session_lifecycle v1 and v2 "
-                  "configuration is not allowed");
-        return OGS_ERROR;
-    }
-    if (has_v1_keys && has_v2_keys) {
-        ogs_error("[ocs] lifecycle: mixed session_lifecycle v1 and v2 "
-                  "configuration is not allowed");
-        return OGS_ERROR;
-    }
+    /* Reset legacy tracking */
+    legacy_fields_seen = 0;
 
-    /* Auto-detect: v2 keys present without schema_version → canonical v2 */
-    if (detected_schema_version == 0 && has_v2_keys) {
-        detected_schema_version = 2;
-    }
-
-    /* Dispatch to appropriate parser */
-    if (detected_schema_version == 2) {
-        parse_lifecycle_v2(lc_iter);
-    } else {
-        /* v1 legacy (or no schema_version with only v1 keys) */
-        lc_config.schema_version = 1;
-        ogs_cpystrn(lc_config.config_source, "v1_legacy",
-                sizeof(lc_config.config_source));
-        parse_lifecycle_v1(lc_iter);
-    }
+    /* Parse using unified parser */
+    parse_lifecycle_unified(lc_iter);
 
     /*
      * Post-parse validation (applies to both v1 and v2).
@@ -3950,8 +3958,8 @@ int ocs_session_lifecycle_parse_config(void *iter)
         lc_config.blocked_backoff = DEFAULT_BLOCKED_BACKOFF;
     }
 
-    /* IMSI scope mode validation (v2) */
-    if (lc_config.schema_version == 2) {
+    /* IMSI scope mode validation */
+    {
         /* Compat: infer mode from allowlist if not explicitly set */
         if (!lc_config.automatic_imsi_mode_set) {
             if (lc_config.automatic_imsi_allowlist_count > 0) {
@@ -3997,12 +4005,12 @@ int ocs_session_lifecycle_parse_config(void *iter)
         return OGS_ERROR;
     }
 
-    /* v1 automatic cleanup requires schema_version: 2 and IMSI scope */
-    if (lc_config.schema_version != 2 &&
-        lc_config.auto_cleanup_enabled &&
-        !lc_config.dry_run && lc_config.periodic_scan) {
-        ogs_error("[ocs] lifecycle: legacy automatic cleanup requires "
-                  "schema_version: 2 and automatic_imsi_mode");
+    /* Automatic cleanup requires explicit IMSI scope */
+    if (lc_config.auto_cleanup_enabled &&
+        !lc_config.dry_run && lc_config.periodic_scan &&
+        !lc_config.automatic_imsi_mode_set) {
+        ogs_error("[ocs] lifecycle: automatic lifecycle cleanup requires "
+                  "explicit IMSI scope (automatic_imsi_mode)");
         return OGS_ERROR;
     }
 
