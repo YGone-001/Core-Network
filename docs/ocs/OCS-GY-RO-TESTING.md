@@ -2131,3 +2131,102 @@ Budget 耗尽后预期：
   "activation_budget_exhausted": true
 }
 ```
+
+---
+
+## 20. Deterministic Candidate Ordering Tests
+
+### 20.1 Test S1 — Mixed Classifications
+
+建立5个 Session，不同 classification 和 last_activity：
+
+| Session | Classification | last_activity |
+|---------|---------------|---------------|
+| A | STALE | 50000s ago |
+| B | VERY_STALE | 100000s ago |
+| C | VERY_STALE | 90000s ago |
+| D | STALE | 5000s ago |
+| E | VERY_STALE | 90000s ago |
+
+预期排序：B, C, E, A, D
+
+验证方式：检查 `lifecycle candidate` 日志顺序。
+
+### 20.2 Test S2 — Tie-Breaker
+
+建立3个 Session，classification 和 last_activity 完全相同，Session-Id 不同：
+
+- `lifecycle-tie-003`
+- `lifecycle-tie-001`
+- `lifecycle-tie-002`
+
+预期排序：001, 002, 003（Session-Id ASC）
+
+### 20.3 Test S3 — Reverse Insertion
+
+以 C, B, A 顺序插入 MongoDB，但业务排序要求 A, B, C（按 last_activity）。
+
+验证排序不依赖 ObjectId / insertion order。
+
+### 20.4 Test S4 — Allowlist Order Independence
+
+allowlist = [B, A]，但 A 的 sort priority 更高时必须先处理 A。
+
+### 20.5 Budget + Sort Combination
+
+建立5个 candidate，`max_per_scan=1`，`activation_max=2`。
+
+预期：
+- Cleanup #1 = sorted candidate #1
+- Cleanup #2 = sorted candidate #2
+- candidate #3+ blocked
+
+---
+
+## 21. Recovery Fault Injection Tests
+
+以下测试仅在隔离环境执行，不操作生产数据。
+
+### 21.1 R1 — CLAIMED Crash
+
+Crash 点：`CLAIMED`
+
+Recovery 后最终达到 `EVENT_WRITTEN`，且：
+- Reservation release exactly once
+- Balance update exactly once
+- Session close exactly once
+- Event write exactly once
+
+### 21.2 R2 — RESERVATION_CLOSED Crash
+
+Crash 点：`RESERVATION_CLOSED`
+
+Recovery 继续 BALANCE_UPDATED → SESSION_CLOSED → EVENT_WRITTEN。
+Reservation 不得二次 release。
+
+### 21.3 R3 — BALANCE_UPDATED Crash
+
+Crash 点：`BALANCE_UPDATED`
+
+Recovery 不得再次修改 Balance。最终 Session closed once, Event once。
+
+### 21.4 R4 — SESSION_CLOSED Crash
+
+Crash 点：`SESSION_CLOSED`
+
+Recovery 仅完成 Event 步骤。不得再次 release Reservation 或 update Balance。
+
+### 21.5 R5 — EVENT_WRITTEN Repeated Recovery
+
+已到 `EVENT_WRITTEN`，连续运行 recovery ×5 + periodic scan ×5。
+
+Event 数量始终为1，业务写入不增加。
+
+### 21.6 SESSION_ONLY Recovery
+
+SESSION_ONLY fixture 的 Recovery 回归：
+- Reservation 修改 = 0
+- Balance 修改 = 0
+- Usage 修改 = 0
+- Session close exactly once
+- Event exactly once

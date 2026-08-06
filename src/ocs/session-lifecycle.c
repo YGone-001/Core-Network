@@ -214,6 +214,45 @@ static const char *classification_str(ocs_lifecycle_class_t cls)
     }
 }
 
+/*
+ * Severity weight for classification ordering.
+ * Higher value = more urgent = processed first.
+ */
+static int classification_severity(ocs_lifecycle_class_t cls)
+{
+    switch (cls) {
+    case OCS_LIFECYCLE_VERY_STALE:  return 3;
+    case OCS_LIFECYCLE_STALE:       return 2;
+    case OCS_LIFECYCLE_SUSPECT:     return 1;
+    case OCS_LIFECYCLE_FRESH:       return 0;
+    default:                        return -1;
+    }
+}
+
+/*
+ * Deterministic comparator for lifecycle candidates.
+ *   Primary:   classification severity (VERY_STALE before STALE)
+ *   Secondary: last_activity_at ASC (oldest first)
+ *   Tertiary:  Session-Id ASC (deterministic tie-breaker)
+ */
+static int candidate_compare(const void *a, const void *b)
+{
+    const ocs_cleanup_plan_t *pa = (const ocs_cleanup_plan_t *)a;
+    const ocs_cleanup_plan_t *pb = (const ocs_cleanup_plan_t *)b;
+
+    int sa = classification_severity(pa->classification);
+    int sb = classification_severity(pb->classification);
+    if (sa != sb) return sb - sa;   /* higher severity first */
+
+    /* Oldest last_activity first (ASC) */
+    time_t ta = parse_iso8601(pa->last_activity_at);
+    time_t tb = parse_iso8601(pb->last_activity_at);
+    if (ta != tb) return (ta < tb) ? -1 : 1;
+
+    /* Tie-breaker: Session-Id ASC */
+    return strcmp(pa->session_id, pb->session_id);
+}
+
 static const char *decision_str(ocs_cleanup_decision_t d)
 {
     switch (d) {
@@ -1795,6 +1834,8 @@ bool ocs_session_lifecycle_scan(bool dry_run,
         ocs_lifecycle_confirmation_domain_t domain)
 {
     ocs_db_session_t sessions[MAX_SCAN_SESSIONS];
+    ocs_cleanup_plan_t plans[MAX_SCAN_SESSIONS];
+    size_t plan_count = 0;
     size_t total_count = 0;
     size_t i;
     int safe_count = 0, session_only_count = 0;
@@ -1836,12 +1877,17 @@ bool ocs_session_lifecycle_scan(bool dry_run,
 
     ogs_info("[ocs] lifecycle scan: found %zu active sessions", total_count);
 
-    for (i = 0; i < total_count; i++) {
-        ocs_cleanup_plan_t plan;
-        build_cleanup_plan(&sessions[i], &plan);
-        plan.confirmation_domain = domain;
+    /*
+     * Pass 1: Build all cleanup plans, classify, advance confirmations.
+     * Sorting is deferred to ensure deterministic ordering before
+     * max_per_scan and activation budget are applied.
+     */
+    for (i = 0; i < total_count && plan_count < MAX_SCAN_SESSIONS; i++) {
+        ocs_cleanup_plan_t *plan = &plans[plan_count];
+        build_cleanup_plan(&sessions[i], plan);
+        plan->confirmation_domain = domain;
 
-        switch (plan.classification) {
+        switch (plan->classification) {
         case OCS_LIFECYCLE_FRESH:       fresh_count++; break;
         case OCS_LIFECYCLE_SUSPECT:     suspect_count++; break;
         case OCS_LIFECYCLE_STALE:       stale_count++; break;
@@ -1853,14 +1899,14 @@ bool ocs_session_lifecycle_scan(bool dry_run,
          * FRESH/SUSPECT: session recovered, clear old entries.
          * BLOCKED: not eligible, clear old entries.
          */
-        if (plan.classification == OCS_LIFECYCLE_FRESH ||
-            plan.classification == OCS_LIFECYCLE_SUSPECT) {
-            clear_session_confirmations(plan.session_id,
-                    classification_str(plan.classification));
-            plan.consecutive_stale_count = 0;
+        if (plan->classification == OCS_LIFECYCLE_FRESH ||
+            plan->classification == OCS_LIFECYCLE_SUSPECT) {
+            clear_session_confirmations(plan->session_id,
+                    classification_str(plan->classification));
+            plan->consecutive_stale_count = 0;
         }
-        if (plan.decision == OCS_CLEANUP_BLOCKED) {
-            clear_session_confirmations(plan.session_id, "BLOCKED");
+        if (plan->decision == OCS_CLEANUP_BLOCKED) {
+            clear_session_confirmations(plan->session_id, "BLOCKED");
         }
 
         /*
@@ -1869,17 +1915,17 @@ bool ocs_session_lifecycle_scan(bool dry_run,
          * clear confirmation entries.
          * POLICY_DISABLED applies regardless of domain.
          */
-        if ((plan.decision == OCS_CLEANUP_SESSION_ONLY ||
-             plan.decision == OCS_CLEANUP_SAFE ||
-             plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) &&
+        if ((plan->decision == OCS_CLEANUP_SESSION_ONLY ||
+             plan->decision == OCS_CLEANUP_SAFE ||
+             plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) &&
             domain != OCS_LIFECYCLE_CONFIRMATION_NONE) {
             bool pol_enabled = false, pol_automatic = false;
-            get_decision_policy_flags(plan.decision,
+            get_decision_policy_flags(plan->decision,
                     &pol_enabled, &pol_automatic);
             if (!pol_enabled) {
-                plan.decision = OCS_CLEANUP_BLOCKED;
-                plan.blocked_reason = OCS_BLOCKED_POLICY_DISABLED;
-                clear_session_confirmations(plan.session_id,
+                plan->decision = OCS_CLEANUP_BLOCKED;
+                plan->blocked_reason = OCS_BLOCKED_POLICY_DISABLED;
+                clear_session_confirmations(plan->session_id,
                         "POLICY_DISABLED");
             }
             /*
@@ -1889,9 +1935,9 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              */
             if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
                 pol_enabled && !pol_automatic) {
-                plan.decision = OCS_CLEANUP_BLOCKED;
-                plan.blocked_reason = OCS_BLOCKED_POLICY_AUTOMATIC_DISABLED;
-                clear_session_confirmations(plan.session_id,
+                plan->decision = OCS_CLEANUP_BLOCKED;
+                plan->blocked_reason = OCS_BLOCKED_POLICY_AUTOMATIC_DISABLED;
+                clear_session_confirmations(plan->session_id,
                         "POLICY_AUTOMATIC_DISABLED");
             }
         }
@@ -1901,14 +1947,14 @@ bool ocs_session_lifecycle_scan(bool dry_run,
          * Startup scans (domain=NONE) don't track confirmation.
          */
         if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
-            (plan.classification == OCS_LIFECYCLE_STALE ||
-             plan.classification == OCS_LIFECYCLE_VERY_STALE) &&
-            plan.decision != OCS_CLEANUP_BLOCKED &&
-            plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
-            compute_fingerprint_sha256(&plan, domain,
-                    plan.fingerprint_sha256);
+            (plan->classification == OCS_LIFECYCLE_STALE ||
+             plan->classification == OCS_LIFECYCLE_VERY_STALE) &&
+            plan->decision != OCS_CLEANUP_BLOCKED &&
+            plan->decision != OCS_CLEANUP_ALREADY_CLOSED) {
+            compute_fingerprint_sha256(plan, domain,
+                    plan->fingerprint_sha256);
         } else if (domain == OCS_LIFECYCLE_CONFIRMATION_NONE) {
-            memset(plan.fingerprint_sha256, 0, OGS_SHA256_DIGEST_SIZE);
+            memset(plan->fingerprint_sha256, 0, OGS_SHA256_DIGEST_SIZE);
         }
 
         /*
@@ -1916,39 +1962,39 @@ bool ocs_session_lifecycle_scan(bool dry_run,
          * Only for non-startup scans with STALE/VERY_STALE classification.
          */
         if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
-            (plan.classification == OCS_LIFECYCLE_STALE ||
-             plan.classification == OCS_LIFECYCLE_VERY_STALE) &&
-            plan.decision != OCS_CLEANUP_BLOCKED &&
-            plan.decision != OCS_CLEANUP_ALREADY_CLOSED) {
-            plan.consecutive_stale_count = advance_confirmation(
-                    plan.session_id, domain, plan.fingerprint_sha256,
+            (plan->classification == OCS_LIFECYCLE_STALE ||
+             plan->classification == OCS_LIFECYCLE_VERY_STALE) &&
+            plan->decision != OCS_CLEANUP_BLOCKED &&
+            plan->decision != OCS_CLEANUP_ALREADY_CLOSED) {
+            plan->consecutive_stale_count = advance_confirmation(
+                    plan->session_id, domain, plan->fingerprint_sha256,
                     required);
         }
 
         /* Log each candidate */
         ogs_info("[ocs] lifecycle candidate: session=%s imsi=%s apn=%s "
                  "class=%s age=%lds lifetime=%lds consecutive=%d domain=%s",
-                plan.session_id, plan.imsi, plan.apn,
-                classification_str(plan.classification),
-                (long)plan.age_seconds, (long)plan.lifetime_seconds,
-                plan.consecutive_stale_count,
+                plan->session_id, plan->imsi, plan->apn,
+                classification_str(plan->classification),
+                (long)plan->age_seconds, (long)plan->lifetime_seconds,
+                plan->consecutive_stale_count,
                 domain_str(domain));
 
         /* Log the plan decision */
-        if (plan.decision == OCS_CLEANUP_BLOCKED) {
-            if (should_log_blocked(plan.session_id)) {
+        if (plan->decision == OCS_CLEANUP_BLOCKED) {
+            if (should_log_blocked(plan->session_id)) {
                 ogs_warn("[ocs] lifecycle plan: session=%s decision=BLOCKED "
                          "reason=%s",
-                        plan.session_id,
-                        blocked_reason_str(plan.blocked_reason));
+                        plan->session_id,
+                        blocked_reason_str(plan->blocked_reason));
             }
             blocked_count++;
             ocs_metrics_inst_global_inc(
                     OCS_METR_GLOB_CTR_LIFECYCLE_BLOCKED);
-        } else if (plan.decision == OCS_CLEANUP_ALREADY_CLOSED) {
+        } else if (plan->decision == OCS_CLEANUP_ALREADY_CLOSED) {
             already_closed_count++;
-        } else if (plan.classification == OCS_LIFECYCLE_STALE ||
-                   plan.classification == OCS_LIFECYCLE_VERY_STALE) {
+        } else if (plan->classification == OCS_LIFECYCLE_STALE ||
+                   plan->classification == OCS_LIFECYCLE_VERY_STALE) {
 
             /*
              * Apply consecutive stale threshold.
@@ -1956,30 +2002,30 @@ bool ocs_session_lifecycle_scan(bool dry_run,
              * If consecutive count < required, downgrade to PENDING_CONFIRMATION.
              */
             if (domain != OCS_LIFECYCLE_CONFIRMATION_NONE &&
-                (plan.decision == OCS_CLEANUP_SAFE ||
-                 plan.decision == OCS_CLEANUP_SESSION_ONLY ||
-                 plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE)) {
-                if (plan.consecutive_stale_count < required) {
-                    plan.decision = OCS_CLEANUP_PENDING_CONFIRMATION;
+                (plan->decision == OCS_CLEANUP_SAFE ||
+                 plan->decision == OCS_CLEANUP_SESSION_ONLY ||
+                 plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE)) {
+                if (plan->consecutive_stale_count < required) {
+                    plan->decision = OCS_CLEANUP_PENDING_CONFIRMATION;
                     pending_count++;
                     ogs_info("[ocs] lifecycle plan: session=%s "
                              "decision=PENDING_CONFIRMATION "
                              "consecutive=%d required=%d domain=%s",
-                            plan.session_id,
-                            plan.consecutive_stale_count, required,
+                            plan->session_id,
+                            plan->consecutive_stale_count, required,
                             domain_str(domain));
                 } else {
                     confirmed_count++;
-                    if (plan.decision == OCS_CLEANUP_SAFE) {
+                    if (plan->decision == OCS_CLEANUP_SAFE) {
                         safe_count++;
-                        planned_release += plan.planned_released_bytes;
+                        planned_release += plan->planned_released_bytes;
                         ocs_metrics_inst_global_inc(
                                 OCS_METR_GLOB_CTR_LIFECYCLE_SAFE);
-                    } else if (plan.decision == OCS_CLEANUP_SESSION_ONLY) {
+                    } else if (plan->decision == OCS_CLEANUP_SESSION_ONLY) {
                         session_only_count++;
                         ocs_metrics_inst_global_inc(
                                 OCS_METR_GLOB_CTR_LIFECYCLE_SESSION_ONLY);
-                    } else if (plan.decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
+                    } else if (plan->decision == OCS_CLEANUP_ORPHAN_RECONCILE) {
                         orphan_reconcile_count++;
                         ocs_metrics_inst_global_inc(
                                 OCS_METR_GLOB_CTR_LIFECYCLE_ORPHAN_RECONCILE);
@@ -1990,89 +2036,116 @@ bool ocs_session_lifecycle_scan(bool dry_run,
             ogs_info("[ocs] lifecycle plan: session=%s decision=%s "
                      "released_bytes=%ld reservation_count=%d "
                      "consecutive=%d domain=%s",
-                    plan.session_id, decision_str(plan.decision),
-                    (long)plan.planned_released_bytes,
-                    plan.active_reservation_count,
-                    plan.consecutive_stale_count,
+                    plan->session_id, decision_str(plan->decision),
+                    (long)plan->planned_released_bytes,
+                    plan->active_reservation_count,
+                    plan->consecutive_stale_count,
                     domain_str(domain));
+        }
 
-            /*
-             * IMSI scope gate for EXECUTE domain.
-             * Clears confirmation entries if IMSI not allowed.
-             */
-            if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
-                !automatic_scope_allows(plan.imsi)) {
-                ogs_info("[ocs] periodic scan: session=%s imsi=%s "
-                         "reason=AUTOMATIC_IMSI_NOT_ALLOWED domain=%s",
-                        plan.session_id, plan.imsi, domain_str(domain));
-                clear_session_confirmations(plan.session_id,
-                        "AUTOMATIC_IMSI_NOT_ALLOWED");
-                continue;
-            }
+        plan_count++;
+    }
 
-            /*
-             * Execute only if:
-             *   - domain is EXECUTE (not OBSERVE or NONE)
-             *   - decision is confirmed (not PENDING_CONFIRMATION)
-             *   - dry_run is false
-             *   - execution budget allows (max_per_scan)
-             *   - activation budget allows (max_per_activation)
-             */
-            if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
-                plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION &&
-                !dry_run) {
-                /* Check activation budget first */
-                if (!ocs_session_lifecycle_activation_budget_allows()) {
-                    char fp_short[17];
-                    format_fp_short(plan.fingerprint_sha256,
-                            fp_short, sizeof(fp_short));
-                    ogs_info("[ocs] DEFERRED_ACTIVATION_BUDGET_EXHAUSTED "
-                             "session=%s imsi=%s decision=%s "
-                             "fingerprint=%s domain=%s "
-                             "activation_id=%s activation_attempted=%d",
-                            plan.session_id, plan.imsi,
-                            decision_str(plan.decision),
-                            fp_short, domain_str(domain),
-                            activation.activation_id,
-                            activation.attempted);
-                    cleanup_deferred++;
-                    ocs_metrics_inst_global_inc(
-                            OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_BUDGET_EXHAUSTED);
-                } else if (cleanup_attempted < max_per_scan) {
-                    /* Pre-claim budget: even if claim fails,
-                     * this slot is consumed for this scan */
-                    cleanup_attempted++;
-                    ocs_session_lifecycle_activation_budget_consume();
-                    bool claimed = execute_cleanup_plan(
-                            &plan, false, "periodic");
-                    if (claimed) {
-                        cleanup_claimed++;
-                        cleanup_processed++;
-                    } else {
-                        cleanup_failed++;
-                    }
-                    ocs_session_lifecycle_activation_budget_record(claimed);
+    /*
+     * Sort candidates deterministically BEFORE execution.
+     *   Primary:   classification severity (VERY_STALE before STALE)
+     *   Secondary: last_activity_at ASC (oldest first)
+     *   Tertiary:  Session-Id ASC (deterministic tie-breaker)
+     */
+    qsort(plans, plan_count, sizeof(ocs_cleanup_plan_t), candidate_compare);
+
+    /*
+     * Pass 2: Execute cleanup in sorted order.
+     * max_per_scan and activation budget are applied here,
+     * after sorting — so the most urgent candidates are processed first.
+     */
+    for (i = 0; i < plan_count; i++) {
+        ocs_cleanup_plan_t *plan = &plans[i];
+
+        /* Skip non-candidates */
+        if (plan->classification != OCS_LIFECYCLE_STALE &&
+            plan->classification != OCS_LIFECYCLE_VERY_STALE)
+            continue;
+        if (plan->decision == OCS_CLEANUP_BLOCKED ||
+            plan->decision == OCS_CLEANUP_ALREADY_CLOSED)
+            continue;
+
+        /*
+         * IMSI scope gate for EXECUTE domain.
+         * Clears confirmation entries if IMSI not allowed.
+         */
+        if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
+            !automatic_scope_allows(plan->imsi)) {
+            ogs_info("[ocs] periodic scan: session=%s imsi=%s "
+                     "reason=AUTOMATIC_IMSI_NOT_ALLOWED domain=%s",
+                    plan->session_id, plan->imsi, domain_str(domain));
+            clear_session_confirmations(plan->session_id,
+                    "AUTOMATIC_IMSI_NOT_ALLOWED");
+            continue;
+        }
+
+        /*
+         * Execute only if:
+         *   - domain is EXECUTE (not OBSERVE or NONE)
+         *   - decision is confirmed (not PENDING_CONFIRMATION)
+         *   - dry_run is false
+         *   - execution budget allows (max_per_scan)
+         *   - activation budget allows (max_per_activation)
+         */
+        if (domain == OCS_LIFECYCLE_CONFIRMATION_EXECUTE &&
+            plan->decision != OCS_CLEANUP_PENDING_CONFIRMATION &&
+            !dry_run) {
+            /* Check activation budget first */
+            if (!ocs_session_lifecycle_activation_budget_allows()) {
+                char fp_short[17];
+                format_fp_short(plan->fingerprint_sha256,
+                        fp_short, sizeof(fp_short));
+                ogs_info("[ocs] DEFERRED_ACTIVATION_BUDGET_EXHAUSTED "
+                         "session=%s imsi=%s decision=%s "
+                         "fingerprint=%s domain=%s "
+                         "activation_id=%s activation_attempted=%d",
+                        plan->session_id, plan->imsi,
+                        decision_str(plan->decision),
+                        fp_short, domain_str(domain),
+                        activation.activation_id,
+                        activation.attempted);
+                cleanup_deferred++;
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_LIFECYCLE_ACTIVATION_BUDGET_EXHAUSTED);
+            } else if (cleanup_attempted < max_per_scan) {
+                /* Pre-claim budget: even if claim fails,
+                 * this slot is consumed for this scan */
+                cleanup_attempted++;
+                ocs_session_lifecycle_activation_budget_consume();
+                bool claimed = execute_cleanup_plan(
+                        plan, false, "periodic");
+                if (claimed) {
+                    cleanup_claimed++;
+                    cleanup_processed++;
                 } else {
-                    /* Scan budget exhausted: defer this confirmed candidate */
-                    char fp_short[17];
-                    format_fp_short(plan.fingerprint_sha256,
-                            fp_short, sizeof(fp_short));
-                    ogs_info("[ocs] DEFERRED_MAX_PER_SCAN "
-                             "session=%s imsi=%s decision=%s "
-                             "fingerprint=%s domain=%s",
-                            plan.session_id, plan.imsi,
-                            decision_str(plan.decision),
-                            fp_short, domain_str(domain));
-                    cleanup_deferred++;
+                    cleanup_failed++;
                 }
-            } else if (domain == OCS_LIFECYCLE_CONFIRMATION_OBSERVE &&
-                       plan.decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
-                ogs_info("[ocs] DRY_RUN_CONFIRMED: session=%s decision=%s "
-                         "consecutive=%d domain=%s",
-                        plan.session_id, decision_str(plan.decision),
-                        plan.consecutive_stale_count,
-                        domain_str(domain));
+                ocs_session_lifecycle_activation_budget_record(claimed);
+            } else {
+                /* Scan budget exhausted: defer this confirmed candidate */
+                char fp_short[17];
+                format_fp_short(plan->fingerprint_sha256,
+                        fp_short, sizeof(fp_short));
+                ogs_info("[ocs] DEFERRED_MAX_PER_SCAN "
+                         "session=%s imsi=%s decision=%s "
+                         "fingerprint=%s domain=%s",
+                        plan->session_id, plan->imsi,
+                        decision_str(plan->decision),
+                        fp_short, domain_str(domain));
+                cleanup_deferred++;
             }
+        } else if (domain == OCS_LIFECYCLE_CONFIRMATION_OBSERVE &&
+                   plan->decision != OCS_CLEANUP_PENDING_CONFIRMATION) {
+            ogs_info("[ocs] DRY_RUN_CONFIRMED: session=%s decision=%s "
+                     "consecutive=%d domain=%s",
+                    plan->session_id, decision_str(plan->decision),
+                    plan->consecutive_stale_count,
+                    domain_str(domain));
         }
     }
 

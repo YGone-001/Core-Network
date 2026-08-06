@@ -1530,3 +1530,95 @@ activation_budget: 一次 Activation 窗口的累计 Claim Attempt 上限（跨�
 | `ocs_gy_lifecycle_activation_processed_total` | Activation 内累计成功 Cleanup |
 | `ocs_gy_lifecycle_activation_failed_total` | Activation 内累计 Claim 失败 |
 | `ocs_gy_lifecycle_activation_budget_exhausted_total` | Activation Budget 耗尽次数 |
+
+---
+
+## 22. Deterministic Candidate Ordering
+
+### Sort Contract
+
+Lifecycle candidates are sorted **before** `max_per_scan` and Activation Budget are applied:
+
+| Priority | Key | Direction | Rationale |
+|----------|-----|-----------|-----------|
+| Primary | Classification severity | VERY_STALE → STALE | Most urgent first |
+| Secondary | `last_activity_at` | ASC (oldest first) | Longest idle first |
+| Tertiary | `Session-Id` | ASC | Deterministic tie-breaker |
+
+### Implementation
+
+- `session-lifecycle.c`: `candidate_compare()` comparator via `qsort()`
+- Two-pass architecture: Pass 1 builds all plans → `qsort()` → Pass 2 executes
+- Sorting happens **before** budget consumption
+- Does **not** depend on MongoDB natural order or insertion order
+
+### Canonical Activity Field
+
+`last_update_at` is the canonical "last activity" field. Falls back to `started_at` if absent.
+
+---
+
+## 23. Production Support Levels
+
+### SAFE Automatic
+
+| Aspect | Status |
+|--------|--------|
+| SAFE + IMSI allowlist + max_per_scan + limited budget | **Supported** |
+| SAFE unlimited unattended | **Not Supported** |
+| SAFE `all` mode | **Not Supported** |
+| SAFE persistent budget across restart | **Not Supported** |
+
+Restart creates new Activation with new budget (process-lifecycle scoped).
+
+### SESSION_ONLY Automatic
+
+| Aspect | Status |
+|--------|--------|
+| SESSION_ONLY + allowlist + max_per_scan | **Supported** |
+| SESSION_ONLY long-running automatic | **Supported** |
+| SESSION_ONLY `all` mode | **Not Supported** |
+
+SESSION_ONLY does not modify Reservation/Balance/Usage — safe for long-running automatic.
+
+### ORPHAN Reconcile
+
+| Aspect | Status |
+|--------|--------|
+| ORPHAN manual/recovery | **Supported** |
+| ORPHAN automatic | **Not Supported** (config validation rejects `automatic: true`) |
+
+```yaml
+orphan_reconcile:
+  enabled: false
+  automatic: false    # must be false — automatic=true is FATAL
+```
+
+---
+
+## 24. Metrics: Family vs Series
+
+| Metric | Meaning |
+|--------|---------|
+| `metric_family_count` | Registered metric families (fixed per build) |
+| `active_series_count` | Active time series (dynamic, varies with label cardinality) |
+
+Baseline: `metric_family_count = 43`
+
+`active_series_count` varies based on active label combinations (IMSI, APN, decision type, etc.).
+
+---
+
+## 25. Recovery Stage Model
+
+Cleanup pipeline uses stage-based recovery:
+
+| Stage | Recovery Behavior |
+|-------|-------------------|
+| CLAIMED | Resume from reservation release |
+| RESERVATION_CLOSED | Skip reservation release, proceed to balance update |
+| BALANCE_UPDATED | Skip balance update, proceed to session close |
+| SESSION_CLOSED | Skip session close, proceed to event write |
+| EVENT_WRITTEN | Terminal — no further action |
+
+Each step is idempotent. Crash at any stage → re-scan detects `cleanup_stage` → resumes from correct point.

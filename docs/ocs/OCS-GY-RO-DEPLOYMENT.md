@@ -1089,3 +1089,125 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 \
 - 如已发生直接修改，使用此工具补录 retroactive 审计 event
 - `original_operation_at` 未知时必须为 null，不得伪造
 - `recorded_at` 是补录时间，不是原操作时间
+
+---
+
+## 24. Deterministic Candidate Ordering
+
+Session Lifecycle cleanup candidates are sorted deterministically before `max_per_scan` and Activation Budget are applied.
+
+### Sort Contract
+
+| Priority | Key | Direction | Rationale |
+|----------|-----|-----------|-----------|
+| Primary | Classification severity | VERY_STALE → STALE | Most urgent first |
+| Secondary | `last_activity_at` | ASC (oldest first) | Longest idle first |
+| Tertiary | `Session-Id` | ASC | Deterministic tie-breaker |
+
+### Implementation
+
+Sorting occurs in `session-lifecycle.c` via `qsort()` with `candidate_compare()` comparator, **after** all plans are built (Pass 1) and **before** cleanup execution (Pass 2).
+
+The sort does **not** depend on:
+- MongoDB natural order (`_id` insertion order)
+- Allowlist order
+- ObjectId ordering
+
+### Canonical Activity Field
+
+The canonical "last activity" field is `last_update_at`. If absent, falls back to `started_at`. This is the same field used for classification (inactivity calculation).
+
+---
+
+## 25. SAFE Production Support Level
+
+### Supported
+
+- SAFE Automatic with explicit IMSI allowlist
+- Decision-level APN allowlist
+- `max_per_scan` limit
+- Limited Activation Budget (`mode: limited`)
+- Operator-controlled activation window (process-lifecycle scoped)
+
+### Not Supported
+
+- SAFE unlimited unattended operation (restart resets budget)
+- SAFE `all` mode
+- SAFE persistent automatic quota across restart
+
+### Restart Semantics
+
+OCS restart creates a new Activation with a new budget. This is by design — the activation budget is process-lifecycle scoped. After restart:
+- New `activation_id` generated
+- `attempted`, `processed`, `failed` counters reset to 0
+- EXECUTE confirmation entries cleared
+- New confirmation cycle begins
+
+### Recommended Config for Controlled Batch
+
+```yaml
+session_lifecycle:
+  execution:
+    dry_run: false
+    automatic_enabled: true
+    max_per_scan: 1
+    activation_budget:
+      mode: limited
+      max_cleanup_attempts: 1
+  scope:
+    automatic_imsi_mode: allow_list
+    automatic_imsi_allowlist:
+      - "417010000000002"
+```
+
+---
+
+## 26. ORPHAN Policy
+
+ORPHAN reconcile is **manual/recovery only** in production.
+
+### Config
+
+```yaml
+policies:
+  orphan_reconcile:
+    enabled: false      # no automatic processing
+    automatic: false    # must be false
+```
+
+- `automatic: true` is **rejected** by config validation (FATAL)
+- `enabled: true` allows manual/recovery paths only
+- Production automatic ORPHAN processing is **NOT SUPPORTED**
+
+---
+
+## 27. Metrics: Family vs Series
+
+| Metric | Meaning |
+|--------|---------|
+| `metric_family_count` | Number of registered metric families (fixed per build) |
+| `active_series_count` | Number of active time series (dynamic, varies with label cardinality) |
+
+Baseline (current build): `metric_family_count = 43`
+
+`active_series_count` varies based on active label combinations (IMSI, APN, decision type, etc.).
+
+---
+
+## 28. Recovery Fault Tolerance
+
+The cleanup pipeline uses a stage-based recovery model:
+
+| Stage | Crash Recovery Behavior |
+|-------|------------------------|
+| CLAIMED | Re-scan detects `cleanup_stage=CLAIMED`, resumes from reservation release |
+| RESERVATION_CLOSED | Re-scan detects stage, skips reservation release, proceeds to balance update |
+| BALANCE_UPDATED | Re-scan detects stage, skips balance update, proceeds to session close |
+| SESSION_CLOSED | Re-scan detects stage, skips session close, proceeds to event write |
+| EVENT_WRITTEN | Terminal state — no further action |
+
+Each step is idempotent:
+- Reservation release: checks state before releasing
+- Balance update: uses version-based optimistic concurrency
+- Session close: checks current state before closing
+- Event write: uses idempotency key to prevent duplicates
