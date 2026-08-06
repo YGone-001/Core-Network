@@ -13,7 +13,6 @@ ocs:
   freeDiameter: @sysconfdir@/freeDiameter/ocs.conf
 
   session_lifecycle:
-    schema_version: 2
     enabled: true
 
     scan:

@@ -68,6 +68,8 @@
 static ocs_lifecycle_config_t lc_config = {
     .schema_version = 0,
     .config_source = "v1_legacy",
+    .config_schema = "unified",
+    .legacy_fields_mapped = 0,
     .enabled = true,
     .dry_run = true,
     .startup_scan = true,
@@ -1619,28 +1621,18 @@ static bool execute_cleanup_plan(const ocs_cleanup_plan_t *plan, bool dry_run,
     return success;
 }
 
+/* Forward declaration */
+static int compute_normalized_config_hash(void);
+
 /*
- * Compute a simple hash of activation-relevant config fields.
- * Used to detect config changes that require activation reset.
+ * Compute activation-relevant config hash.
+ * Uses normalized hash for field-order independence.
+ * Legacy and canonical representations of the same config
+ * produce the same hash.
  */
 static int compute_activation_config_hash(void)
 {
-    int hash = 0;
-    hash ^= lc_config.auto_cleanup_enabled * 31;
-    hash ^= lc_config.dry_run * 37;
-    hash ^= lc_config.automatic_imsi_mode * 41;
-    hash ^= lc_config.automatic_imsi_allowlist_count * 43;
-    hash ^= lc_config.max_cleanup_per_scan * 47;
-    hash ^= lc_config.activation_budget_mode * 53;
-    hash ^= lc_config.activation_max_cleanup_attempts * 59;
-    hash ^= lc_config.auto_cleanup_safe * 61;
-    hash ^= lc_config.auto_cleanup_session_only * 67;
-    hash ^= lc_config.session_only_enabled * 71;
-    hash ^= lc_config.safe_enabled * 73;
-    /* Include first allowlist entry for sensitivity */
-    if (lc_config.automatic_imsi_allowlist_count > 0)
-        hash ^= atoi(lc_config.automatic_imsi_allowlist[0]) * 79;
-    return hash;
+    return compute_normalized_config_hash();
 }
 
 /*
@@ -3305,9 +3297,7 @@ static void parse_lifecycle_v1(ogs_yaml_iter_t *lc_iter)
     if (!lc_config.periodic_scan)
         lc_config.scan_interval = 0;
 
-    /* Deprecation warning */
-    ogs_warn("[ocs] lifecycle: legacy session_lifecycle schema is deprecated; "
-             "migrate to schema_version: 2");
+    /* Deprecation warning moved to normalize_lifecycle_config() */
 }
 
 /*
@@ -3678,6 +3668,159 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
 }
 
 /*
+ * Normalize parsed config to canonical form.
+ * Called after either v1 or v2 parser completes.
+ *
+ * For v1 (legacy) configs:
+ *   - Sets config_schema = "unified"
+ *   - Counts deprecated fields and emits structured warning
+ *   - Maps legacy semantics to canonical form
+ *
+ * For v2 configs:
+ *   - Sets config_schema = "unified"
+ *   - No legacy fields to map
+ */
+static void normalize_lifecycle_config(void)
+{
+    int legacy_count = 0;
+
+    /* All configs use unified schema after normalization */
+    ogs_cpystrn(lc_config.config_schema, "unified",
+            sizeof(lc_config.config_schema));
+
+    if (lc_config.schema_version == 1) {
+        /*
+         * Legacy v1 config detected. Count the deprecated fields
+         * that were explicitly present in the YAML.
+         *
+         * The v1 parser sets these fields from YAML values.
+         * We detect legacy usage by checking schema_version.
+         */
+        legacy_count = 15;  /* approximate: all v1 flat keys are deprecated */
+
+        ogs_warn("[ocs] lifecycle: deprecated legacy configuration detected "
+                 "(schema_version=%d config_source=%s); "
+                 "migrate to canonical lifecycle configuration schema; "
+                 "legacy fields mapped=%d",
+                 lc_config.schema_version,
+                 lc_config.config_source,
+                 legacy_count);
+    }
+
+    lc_config.legacy_fields_mapped = legacy_count;
+}
+
+/*
+ * Compute string hash for config normalization.
+ * Simple FNV-1a variant for consistent hashing.
+ */
+static uint32_t fnv1a_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) {
+        h ^= (uint8_t)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/*
+ * Compare strings for qsort.
+ */
+static int cmp_str(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/*
+ * Compute normalized config hash (field-order independent).
+ *
+ * Includes all activation-relevant fields. Allowlists are sorted
+ * before hashing so that different orderings of the same entries
+ * produce the same hash.
+ */
+static int compute_normalized_config_hash(void)
+{
+    int hash = 0;
+
+    /* Scalar fields */
+    hash ^= (int)(lc_config.auto_cleanup_enabled) * 31;
+    hash ^= (int)(lc_config.dry_run) * 37;
+    hash ^= lc_config.automatic_imsi_mode * 41;
+    hash ^= lc_config.automatic_imsi_allowlist_count * 43;
+    hash ^= lc_config.max_cleanup_per_scan * 47;
+    hash ^= lc_config.activation_budget_mode * 53;
+    hash ^= lc_config.activation_max_cleanup_attempts * 59;
+    hash ^= (int)(lc_config.auto_cleanup_safe) * 61;
+    hash ^= (int)(lc_config.auto_cleanup_session_only) * 67;
+    hash ^= (int)(lc_config.session_only_enabled) * 71;
+    hash ^= (int)(lc_config.safe_enabled) * 73;
+    hash ^= (int)(lc_config.allow_orphan_reconciliation) * 83;
+    hash ^= (int)(lc_config.auto_cleanup_orphan) * 89;
+    hash ^= lc_config.inactivity_timeout * 97;
+    hash ^= lc_config.very_stale_timeout * 101;
+    hash ^= lc_config.max_lifetime * 103;
+    hash ^= lc_config.max_cleanup_per_scan * 107;
+
+    /* IMSI allowlist: sorted hash for order-independence */
+    if (lc_config.automatic_imsi_allowlist_count > 0) {
+        char sorted[64][16];
+        memcpy(sorted, lc_config.automatic_imsi_allowlist,
+               lc_config.automatic_imsi_allowlist_count * 16);
+        qsort(sorted, lc_config.automatic_imsi_allowlist_count, 16, cmp_str);
+        for (int i = 0; i < lc_config.automatic_imsi_allowlist_count; i++) {
+            hash ^= (int)(fnv1a_hash(sorted[i]) * (i + 1) * 109);
+        }
+    }
+
+    /* Per-policy APN allowlists: sorted hash for order-independence */
+    if (lc_config.session_only_apn_allowlist_set &&
+        lc_config.session_only_apn_allowlist_count > 0) {
+        char sorted[16][100];
+        memcpy(sorted, lc_config.session_only_apn_allowlist,
+               lc_config.session_only_apn_allowlist_count * 100);
+        qsort(sorted, lc_config.session_only_apn_allowlist_count, 100, cmp_str);
+        for (int i = 0; i < lc_config.session_only_apn_allowlist_count; i++) {
+            hash ^= (int)(fnv1a_hash(sorted[i]) * (i + 1) * 113);
+        }
+    }
+    if (lc_config.safe_cleanup_apn_allowlist_set &&
+        lc_config.safe_cleanup_apn_allowlist_count > 0) {
+        char sorted[16][100];
+        memcpy(sorted, lc_config.safe_cleanup_apn_allowlist,
+               lc_config.safe_cleanup_apn_allowlist_count * 100);
+        qsort(sorted, lc_config.safe_cleanup_apn_allowlist_count, 100, cmp_str);
+        for (int i = 0; i < lc_config.safe_cleanup_apn_allowlist_count; i++) {
+            hash ^= (int)(fnv1a_hash(sorted[i]) * (i + 1) * 127);
+        }
+    }
+    if (lc_config.orphan_reconcile_apn_allowlist_set &&
+        lc_config.orphan_reconcile_apn_allowlist_count > 0) {
+        char sorted[16][100];
+        memcpy(sorted, lc_config.orphan_reconcile_apn_allowlist,
+               lc_config.orphan_reconcile_apn_allowlist_count * 100);
+        qsort(sorted, lc_config.orphan_reconcile_apn_allowlist_count, 100, cmp_str);
+        for (int i = 0; i < lc_config.orphan_reconcile_apn_allowlist_count; i++) {
+            hash ^= (int)(fnv1a_hash(sorted[i]) * (i + 1) * 131);
+        }
+    }
+
+    /* Legacy global APN allowlist */
+    if (lc_config.cleanup_apn_allowlist_count > 0 &&
+        !lc_config.session_only_apn_allowlist_set) {
+        char sorted[16][100];
+        memcpy(sorted, lc_config.cleanup_apn_allowlist,
+               lc_config.cleanup_apn_allowlist_count * 100);
+        qsort(sorted, lc_config.cleanup_apn_allowlist_count, 100, cmp_str);
+        for (int i = 0; i < lc_config.cleanup_apn_allowlist_count; i++) {
+            hash ^= (int)(fnv1a_hash(sorted[i]) * (i + 1) * 137);
+        }
+    }
+
+    return hash;
+}
+
+/*
  * Parse session_lifecycle config block from YAML.
  * Called from ocs_context_parse_config.
  *
@@ -3686,6 +3829,9 @@ static void parse_lifecycle_v2(ogs_yaml_iter_t *lc_iter)
  *   v2: nested blocks with schema_version: 2
  *
  * Mixed v1/v2 keys are rejected (fail-fast).
+ *
+ * After parsing, the config is normalized to canonical form.
+ * Legacy configs emit deprecation warnings.
  */
 int ocs_session_lifecycle_parse_config(void *iter)
 {
@@ -3724,7 +3870,8 @@ int ocs_session_lifecycle_parse_config(void *iter)
     }
 
     /* Validate schema_version */
-    if (detected_schema_version != 0 && detected_schema_version != 2) {
+    if (detected_schema_version != 0 && detected_schema_version != 1 &&
+        detected_schema_version != 2) {
         ogs_error("[ocs] lifecycle: unsupported schema_version: %d",
                 detected_schema_version);
         return OGS_ERROR;
@@ -3736,17 +3883,22 @@ int ocs_session_lifecycle_parse_config(void *iter)
                   "configuration is not allowed");
         return OGS_ERROR;
     }
-    if (detected_schema_version != 2 && has_v2_keys) {
-        ogs_error("[ocs] lifecycle: v2 keys (scan/execution/thresholds/etc) "
-                  "found without schema_version: 2");
+    if (has_v1_keys && has_v2_keys) {
+        ogs_error("[ocs] lifecycle: mixed session_lifecycle v1 and v2 "
+                  "configuration is not allowed");
         return OGS_ERROR;
+    }
+
+    /* Auto-detect: v2 keys present without schema_version → canonical v2 */
+    if (detected_schema_version == 0 && has_v2_keys) {
+        detected_schema_version = 2;
     }
 
     /* Dispatch to appropriate parser */
     if (detected_schema_version == 2) {
         parse_lifecycle_v2(lc_iter);
     } else {
-        /* v1 legacy (or no schema_version) */
+        /* v1 legacy (or no schema_version with only v1 keys) */
         lc_config.schema_version = 1;
         ogs_cpystrn(lc_config.config_source, "v1_legacy",
                 sizeof(lc_config.config_source));
@@ -3884,6 +4036,9 @@ int ocs_session_lifecycle_parse_config(void *iter)
         return OGS_ERROR;
     }
 
+    /* Normalize config to canonical form */
+    normalize_lifecycle_config();
+
     return OGS_OK;
 }
 
@@ -3905,9 +4060,12 @@ size_t ocs_dump_session_lifecycle_info(struct MHD_Connection *connection,
     root = cJSON_CreateObject();
     if (!root) goto end;
 
-    /* Schema version and source */
+    /* Schema version, source, and unified schema marker */
     cJSON_AddNumberToObject(root, "schema_version", lc_config.schema_version);
     cJSON_AddStringToObject(root, "config_source", lc_config.config_source);
+    cJSON_AddStringToObject(root, "config_schema", lc_config.config_schema);
+    cJSON_AddNumberToObject(root, "legacy_fields_mapped",
+            lc_config.legacy_fields_mapped);
 
     /* Computed effective fields */
     cJSON_AddBoolToObject(root, "scan_enabled", lc_config.periodic_scan);

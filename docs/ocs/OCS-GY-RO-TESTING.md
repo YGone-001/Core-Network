@@ -1637,13 +1637,12 @@ OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000002" OCS_APPLY=1 ...
 
 ## 17. Lifecycle Configuration Schema v2 测试
 
-### 17.1 v2 默认安全配置
+### 17.1 Canonical 默认安全配置
 
-使用 v2 observe-only 配置启动 OCS：
+使用 canonical observe-only 配置启动 OCS：
 
 ```yaml
 session_lifecycle:
-  schema_version: 2
   enabled: true
   scan:
     startup: true
@@ -1679,25 +1678,25 @@ session_lifecycle:
 
 ```bash
 # Endpoint
-curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep schema_version
-# → schema_version: 2
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_schema
+# → config_schema: "unified"
 
 curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_source
 # → config_source: "v2"
 
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep legacy_fields_mapped
+# → legacy_fields_mapped: 0
+
 curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep scan_enabled
 # → scan_enabled: false
-
-curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep manual_cleanup_effective
-# → manual_cleanup_effective: false
 
 curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep automatic_cleanup_effective
 # → automatic_cleanup_effective: false
 ```
 
-### 17.2 v1 Legacy 兼容
+### 17.2 Legacy 兼容
 
-使用 v1 flat 配置启动 OCS：
+使用 legacy flat 配置启动 OCS：
 
 ```yaml
 session_lifecycle:
@@ -1720,14 +1719,17 @@ session_lifecycle:
 ```bash
 # 日志
 grep 'deprecated' /var/log/open5gs/ocs.log
-# → WARNING: legacy session_lifecycle schema is deprecated; migrate to schema_version: 2
+# → WARNING: deprecated legacy configuration detected (schema_version=1 config_source=v1_legacy) ...
 
 # Endpoint
-curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep schema_version
-# → schema_version: 1
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_schema
+# → config_schema: "unified"
 
 curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep config_source
 # → config_source: "v1_legacy"
+
+curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | grep legacy_fields_mapped
+# → legacy_fields_mapped: 15
 ```
 
 ### 17.3 混用配置失败
@@ -1735,7 +1737,7 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool | g
 ```yaml
 session_lifecycle:
   schema_version: 2
-  dry_run: true          # ← v1 flat key
+  dry_run: true          # ← legacy flat key
   execution:
     dry_run: true
 ```

@@ -458,8 +458,10 @@ Marker 由 OCS 进程启动时写入，包含：
 
 | 字段 | 说明 |
 |------|------|
-| `schema_version` | 配置 schema 版本（1=v1 legacy, 2=v2） |
+| `config_schema` | 配置 schema（`"unified"`） |
 | `config_source` | 配置来源（`"v1_legacy"` 或 `"v2"`） |
+| `schema_version` | 兼容字段（1=legacy, 2=canonical） |
+| `legacy_fields_mapped` | 已废弃 legacy 字段数量 |
 | `enabled` | lifecycle 总开关 |
 | `dry_run` | 只读模式 |
 | `allow_manual_cleanup` | 手动清理开关 |
@@ -467,15 +469,14 @@ Marker 由 OCS 进程启动时写入，包含：
 | `safe_cleanup_apn_allowlist` | SAFE APN 列表 |
 | `orphan_reconcile_apn_allowlist` | ORPHAN APN 列表 |
 
-**v1 和 v2 对 JS 工具透明**：无论 `ocs.yaml` 使用 v1 flat 还是 v2 nested schema，marker 中的 effective 值格式相同。
+**Legacy 和 Canonical 对 JS 工具透明**：无论 `ocs.yaml` 使用 legacy flat 还是 canonical nested schema，marker 中的 effective 值格式相同。
 
 **fail closed**：marker 缺失或 `allow_manual_cleanup=false` 时，JS 工具拒绝执行。
 
-**v2 推荐配置**：
+**Canonical 推荐配置**：
 
 ```yaml
 session_lifecycle:
-  schema_version: 2
   enabled: true
   execution:
     manual_enabled: true   # 允许 JS CLI 手动清理
@@ -484,7 +485,7 @@ session_lifecycle:
       apns: [internet]
 ```
 
-**v1 已 deprecated**：启动时输出警告，建议迁移到 v2。
+**Legacy 已 deprecated**：启动时输出警告，建议迁移到 canonical 配置。
 
 ### 命令
 

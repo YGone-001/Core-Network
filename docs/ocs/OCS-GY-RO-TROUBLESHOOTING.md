@@ -1362,7 +1362,7 @@ FATAL: unsupported session_lifecycle schema_version
 
 **原因：** `schema_version` 只支持 `1`（或省略）和 `2`。其他值（如 3）会导致启动失败。
 
-**处理：** 修改 `ocs.yaml`，将 `schema_version` 设置为 `2`，或删除该字段使用 v1 legacy。
+**处理：** 删除 `schema_version` 字段，使用 canonical nested 结构。`schema_version` 已废弃。
 
 ### 41.2 Mixed Schema
 
@@ -1373,19 +1373,19 @@ ERROR: mixed session_lifecycle v1 and v2 configuration is not allowed
 FATAL: mixed v1/v2 session_lifecycle config
 ```
 
-**原因：** `schema_version: 2` 存在时，不能同时出现 v1 flat key（如 `dry_run`、`startup_scan`）。
+**原因：** 不能同时出现 legacy flat key（如 `dry_run`、`startup_scan`）和 canonical nested block（如 `execution`、`scan`）。
 
 **示例错误配置：**
 
 ```yaml
 session_lifecycle:
   schema_version: 2
-  dry_run: true          # ← v1 key, 不允许
+  dry_run: true          # ← legacy key, 不允许
   execution:
     dry_run: true
 ```
 
-**处理：** 删除所有 v1 flat key，只保留 v2 nested 结构。
+**处理：** 删除所有 legacy flat key，只保留 canonical nested 结构。
 
 ### 41.3 Unknown Key
 
@@ -1445,12 +1445,12 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | python3 -m json.tool
 **日志：**
 
 ```
-WARNING: legacy session_lifecycle schema is deprecated; migrate to schema_version: 2
+WARNING: deprecated legacy configuration detected (schema_version=1 config_source=v1_legacy) ...
 ```
 
-**原因：** v1 flat schema 仍然可用，但已废弃。
+**原因：** Legacy flat schema 仍然可用，但已废弃。
 
-**处理：** 建议迁移到 v2 nested schema。v1 暂不删除。
+**处理：** 建议迁移到 canonical nested schema。`schema_version` 字段已废弃，删除即可。
 
 ### 41.8 Startup Cleanup 错误
 
@@ -1513,9 +1513,9 @@ ERROR: legacy automatic cleanup requires schema_version: 2 and automatic_imsi_mo
 FATAL: Open5GS initialization failed. Aborted
 ```
 
-**原因：** v1 schema 不支持 automatic cleanup。
+**原因：** Legacy schema 不支持 automatic cleanup。
 
-**处理：** 迁移到 `schema_version: 2` 并配置 `scope.automatic_imsi_mode`。
+**处理：** 迁移到 canonical nested schema 并配置 `scope.automatic_imsi_mode`。
 
 ### 41.13 inactivity_timeout 低于最小值
 

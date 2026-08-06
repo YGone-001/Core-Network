@@ -208,6 +208,8 @@ typedef struct ocs_lifecycle_summary_s {
 typedef struct ocs_lifecycle_config_s {
     int schema_version;             /* 0=unspecified(v1), 2=v2 */
     char config_source[16];         /* "v1_legacy" or "v2" */
+    char config_schema[16];         /* "unified" for canonical config */
+    int legacy_fields_mapped;       /* count of deprecated v1 fields mapped */
     bool enabled;
     bool dry_run;
     bool startup_scan;

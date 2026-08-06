@@ -341,11 +341,10 @@ OCS 内置一个 session lifecycle scanner，可在启动时扫描 active sessio
 
 ### ocs.yaml 配置
 
-#### v2 Schema（推荐）
+#### Canonical Lifecycle Configuration（推荐）
 
 ```yaml
 session_lifecycle:
-  schema_version: 2
   enabled: true
 
   scan:
@@ -399,7 +398,7 @@ session_lifecycle:
 #    blocked_backoff: 3600
 ```
 
-#### v1 Legacy（仍然兼容，已废弃）
+#### Legacy Configuration（仍然兼容，已废弃）
 
 ```yaml
 session_lifecycle:
@@ -428,13 +427,13 @@ session_lifecycle:
     - internet
 ```
 
-> **注意**：v1 legacy schema 已废弃，启动时会输出警告。建议迁移到 v2。
+> **注意**：Legacy flat key schema 已废弃，启动时会输出警告。新部署请使用 Canonical 配置格式。
+> `schema_version` 字段已废弃，不再需要。系统自动从配置结构检测格式。
 
-### v2 参数说明
+### Canonical 配置参数说明
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `schema_version` | — | 必须为 `2`（v2 嵌套 schema） |
 | `enabled` | true | lifecycle 总开关 |
 | `scan.startup` | true | OCS 启动时执行一次只读扫描 |
 | `scan.interval` | 0 | 周期扫描间隔（秒），0=关闭周期扫描 |
