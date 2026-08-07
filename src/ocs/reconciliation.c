@@ -148,6 +148,8 @@ static int64_t bson_get_int64(const bson_t *doc, const char *field)
             return bson_iter_int64(&iter);
         if (BSON_ITER_HOLDS_INT32(&iter))
             return bson_iter_int32(&iter);
+        if (BSON_ITER_HOLDS_DOUBLE(&iter))
+            return (int64_t)bson_iter_double(&iter);
     }
     return 0;
 }
@@ -160,6 +162,8 @@ static int bson_get_int32(const bson_t *doc, const char *field)
             return bson_iter_int32(&iter);
         if (BSON_ITER_HOLDS_INT64(&iter))
             return (int)bson_iter_int64(&iter);
+        if (BSON_ITER_HOLDS_DOUBLE(&iter))
+            return (int)bson_iter_double(&iter);
     }
     return 0;
 }
@@ -227,8 +231,13 @@ static void add_anomaly(ocs_recon_subscriber_result_t *result,
         const char *expected, const char *actual,
         const char *explanation, int64_t age_seconds)
 {
-    if (result->anomaly_count >= OCS_RECON_MAX_ANOMALIES)
+    /* Always count the anomaly for metrics, even if array is full */
+    result->total_anomalies_detected++;
+
+    if (result->anomaly_count >= OCS_RECON_MAX_ANOMALIES) {
+        result->anomalies_truncated = true;
         return;
+    }
 
     ocs_recon_anomaly_t *a = &result->anomalies[result->anomaly_count++];
     memset(a, 0, sizeof(*a));
@@ -487,26 +496,33 @@ static void check_reservation_linking(
  * Invariant R3 — Reservation state vs session state matrix
  * ──────────────────────────────────────────────────────────────────── */
 
+static bool is_terminal_reservation_state(const char *state)
+{
+    return (strcmp(state, "released") == 0 ||
+            strcmp(state, "settled") == 0 ||
+            strcmp(state, "orphaned") == 0);
+}
+
 static void check_reservation_session_state(
         const recon_reservation_t *resv, int resv_count,
         const recon_session_t *sess, int sess_count,
         const char *imsi, ocs_recon_subscriber_result_t *result)
 {
+    /* Part A: Active reservation + closed/closing session */
     for (int i = 0; i < resv_count; i++) {
         if (strcmp(resv[i].state, "active") != 0)
             continue;
 
-        /* Find matching session */
         for (int j = 0; j < sess_count; j++) {
             if (strcmp(sess[j].session_id, resv[i].session_id) != 0)
                 continue;
 
             /* Closed session with active reservation */
             if (strcmp(sess[j].state, "closed") == 0) {
-                /* Check if this is a legitimate lifecycle recovery in progress */
+                /* Allow mid-recovery (cleanup_token present,
+                 * not yet EVENT_WRITTEN) */
                 if (sess[j].has_cleanup_token &&
                     strcmp(sess[j].cleanup_stage, "EVENT_WRITTEN") != 0) {
-                    /* Mid-recovery — skip, not an anomaly */
                     continue;
                 }
                 char expl[512];
@@ -521,6 +537,34 @@ static void check_reservation_session_state(
                             expl, 0);
             }
             break;
+        }
+    }
+
+    /* Part B: Active session + terminal reservation (released/settled/orphaned) */
+    for (int j = 0; j < sess_count; j++) {
+        if (strcmp(sess[j].state, "active") != 0)
+            continue;
+
+        /* Find any terminal reservation for this session */
+        for (int i = 0; i < resv_count; i++) {
+            if (strcmp(resv[i].session_id, sess[j].session_id) != 0)
+                continue;
+            if (!is_terminal_reservation_state(resv[i].state))
+                continue;
+
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Active Gy session %s has terminal reservation "
+                     "(state=%s, reserved=%" PRId64 ")",
+                     sess[j].session_id, resv[i].state,
+                     resv[i].reserved_octets);
+            add_anomaly(result,
+                        OCS_ANOMALY_ACTIVE_SESSION_WITH_TERMINAL_RESERVATION,
+                        imsi, sess[j].session_id, resv[i].session_id, NULL,
+                        "active reservation",
+                        resv[i].state,
+                        expl, 0);
+            break;  /* one terminal reservation is enough */
         }
     }
 }
@@ -879,15 +923,40 @@ static void check_gy_invariants(
             }
         }
 
+        /* Active Gy session without active reservation */
         if (strcmp(sess[i].state, "active") == 0 && !has_active_reservation) {
             char expl[512];
             snprintf(expl, sizeof(expl),
-                     "Active Gy session %s has no active reservation",
-                     sess[i].session_id);
+                     "Active Gy session %s has no active reservation "
+                     "(age=%" PRId64 "s, last_activity=%s)",
+                     sess[i].session_id,
+                     (int64_t)time(NULL) - sess[i].last_update_epoch,
+                     sess[i].last_update_at);
             add_anomaly(result,
                         OCS_ANOMALY_GY_ACTIVE_SESSION_WITHOUT_RESERVATION,
                         sess[i].imsi, sess[i].session_id, NULL, NULL,
                         "has active reservation", "no active reservation",
+                        expl,
+                        (int64_t)time(NULL) - sess[i].last_update_epoch);
+        }
+
+        /* Closed Gy session with active reservation
+         * (Gy-specific complement to CLOSED_SESSION_WITH_ACTIVE_RESERVATION) */
+        if (strcmp(sess[i].state, "closed") == 0 && has_active_reservation) {
+            /* Allow mid-recovery */
+            if (sess[i].has_cleanup_token &&
+                strcmp(sess[i].cleanup_stage, "EVENT_WRITTEN") != 0)
+                continue;
+
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Closed Gy session %s still has active reservation "
+                     "(cleanup_stage=%s)",
+                     sess[i].session_id, sess[i].cleanup_stage);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "no active reservation", "active reservation exists",
                         expl, 0);
         }
     }
@@ -1232,7 +1301,7 @@ int ocs_reconcile_subscriber(const char *imsi,
     result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
                           (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
 
-    /* Update metrics */
+    /* Update metrics — use total_anomalies_detected for accurate counting */
     ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_SUBSCRIBERS_CHECKED);
     if (result->warning_count > 0)
         ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_WARNING,
@@ -1243,9 +1312,9 @@ int ocs_reconcile_subscriber(const char *imsi,
     if (result->critical_count > 0)
         ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_CRITICAL,
                                     result->critical_count);
-    if (result->anomaly_count > 0)
+    if (result->total_anomalies_detected > 0)
         ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_ANOMALIES,
-                                    result->anomaly_count);
+                                    result->total_anomalies_detected);
 
     /* Cleanup heap-allocated arrays */
     ogs_free(sessions);
@@ -1325,6 +1394,10 @@ static size_t build_subscriber_json(const char *imsi,
                             result.usage_record_count);
     cJSON_AddNumberToObject(summary, "event_count", result.event_count);
     cJSON_AddNumberToObject(summary, "anomaly_count", result.anomaly_count);
+    cJSON_AddNumberToObject(summary, "total_anomalies_detected",
+                            result.total_anomalies_detected);
+    cJSON_AddBoolToObject(summary, "anomalies_truncated",
+                          result.anomalies_truncated);
     cJSON_AddNumberToObject(summary, "warning_count", result.warning_count);
     cJSON_AddNumberToObject(summary, "error_count", result.error_count);
     cJSON_AddNumberToObject(summary, "critical_count", result.critical_count);

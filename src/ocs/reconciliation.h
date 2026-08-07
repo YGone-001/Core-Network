@@ -147,7 +147,9 @@ typedef struct ocs_recon_subscriber_result_s {
     int usage_record_count;
     int event_count;
 
-    int anomaly_count;
+    int anomaly_count;          /* anomalies stored (capped at OCS_RECON_MAX_ANOMALIES) */
+    int total_anomalies_detected; /* all anomalies detected (may exceed cap) */
+    bool anomalies_truncated;   /* true if total > OCS_RECON_MAX_ANOMALIES */
     int warning_count;
     int error_count;
     int critical_count;
