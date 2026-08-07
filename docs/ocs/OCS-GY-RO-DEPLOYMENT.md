@@ -1210,3 +1210,52 @@ Each step is idempotent:
 - Balance update: uses version-based optimistic concurrency
 - Session close: checks current state before closing
 - Event write: uses idempotency key to prevent duplicates
+
+---
+
+## 29. Billing Reconciliation Engine
+
+Phase 34.1 引入只读 Reconciliation Engine，对 subscriber / balance / reservation / session / usage / event 进行一致性检查。
+
+### HTTP API
+
+```bash
+# 单用户详细检查
+curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" | jq .
+
+# 全局摘要
+curl -s "http://127.0.0.17:9090/reconciliation" | jq .
+```
+
+### 核心保证
+
+| 保证 | 说明 |
+|------|------|
+| READ ONLY | 不修改任何 MongoDB 文档 |
+| DETERMINISTIC | 相同数据快照 → 相同结果 |
+| IDEMPOTENT | 重复扫描产生相同 anomaly ID |
+| EXPLAINABLE | 每个异常包含人类可读解释 |
+
+### Anomaly Severity
+
+| 级别 | 含义 |
+|------|------|
+| INFO | 合法但值得观察 |
+| WARNING | 可能是瞬态或历史数据问题 |
+| ERROR | 明确数据不一致 |
+| CRITICAL | 明确账务错误（balance invariant / double charge） |
+
+### 主要 Anomaly 类型
+
+| 类型 | 严重性 | 说明 |
+|------|--------|------|
+| BALANCE_ACCOUNTING_MISMATCH | CRITICAL | balance 等式不成立 |
+| BALANCE_RESERVED_MISMATCH | CRITICAL | reservation sum != balance.data_reserved |
+| ACTIVE_RESERVATION_WITHOUT_SESSION | ERROR | orphan reservation |
+| CLOSED_SESSION_WITH_ACTIVE_RESERVATION | ERROR | 状态不一致 |
+| STUCK_CLOSING_SESSION | WARNING | closing session 超时 |
+| MISSING_LIFECYCLE_EVENT | ERROR | 期望的 event 未找到 |
+| SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE | CRITICAL | SESSION_ONLY 修改了 balance |
+| DUPLICATE_USAGE_RECORD | ERROR | 重复 usage |
+
+详细文档见 `docs/ocs/OCS-RECONCILIATION.md`。

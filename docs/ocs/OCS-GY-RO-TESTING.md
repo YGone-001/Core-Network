@@ -2232,3 +2232,92 @@ SESSION_ONLY fixture 的 Recovery 回归：
 - Usage 修改 = 0
 - Session close exactly once
 - Event exactly once
+
+---
+
+## 22. Reconciliation Engine 测试
+
+### 22.1 Per-Subscriber Reconciliation
+
+```bash
+curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" | jq .
+```
+
+验证：
+- `status` 字段存在（OK/WARNING/ERROR/CRITICAL）
+- `summary` 包含所有计数字段
+- `anomalies` 数组包含详细异常信息
+- 每个 anomaly 有 `anomaly_id`（SHA-256 hex）
+- 每个 anomaly 有 `type`、`severity`、`explanation`
+
+### 22.2 Global Summary
+
+```bash
+curl -s "http://127.0.0.17:9090/reconciliation" | jq .
+```
+
+验证：
+- `checked_subscribers` = 生产 subscriber 数量
+- `ok_subscribers + warning_subscribers + error_subscribers + critical_subscribers` = `checked_subscribers`
+- `duration_ms` > 0
+
+### 22.3 Stable Anomaly ID
+
+对同一 IMSI 执行10次 reconciliation：
+```bash
+for i in $(seq 110); do
+  curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" | jq -r '.reconciliation.anomalies[0].anomaly_id'
+done | sort -u
+```
+
+验证：所有 anomaly_id 完全一致。
+
+### 22.4 Read-Only Verification
+
+对生产 IMSI 执行 reconciliation 前后对比 MongoDB：
+```bash
+# Before
+mongosh open5gs --eval '
+  db.ocs_balances.findOne({imsi:"417010000000003"}).version
+  db.ocs_sessions.countDocuments({imsi:"417010000000003"})
+  db.ocs_reservations.countDocuments({imsi:"417010000000003"})
+  db.ocs_usage_records.countDocuments({imsi:"417010000000003"})
+  db.ocs_events.countDocuments({imsi:"417010000000003"})
+'
+
+# Run reconciliation
+curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" > /dev/null
+
+# After — must be identical
+mongosh open5gs --eval '
+  db.ocs_balances.findOne({imsi:"417010000000003"}).version
+  db.ocs_sessions.countDocuments({imsi:"417010000000003"})
+  db.ocs_reservations.countDocuments({imsi:"417010000000003"})
+  db.ocs_usage_records.countDocuments({imsi:"417010000000003"})
+  db.ocs_events.countDocuments({imsi:"417010000000003"})
+'
+```
+
+### 22.5 Billing-Check Parity
+
+Balance invariant 和 reservation sum 检查必须与 `/billing-check` 一致：
+```bash
+curl -s "http://127.0.0.17:9090/billing-check" | jq '.billing_check.ok'
+curl -s "http://127.0.0.17:9090/reconciliation" | jq '.reconciliation.critical_subscribers'
+```
+
+如果 `billing_check.ok=true`，则 `critical_subscribers` 应为0。
+
+### 22.6 Metrics
+
+```bash
+curl -s "http://127.0.0.17:9090/metrics" | grep ocs_reconciliation
+```
+
+验证新增 metrics：
+- `ocs_reconciliation_runs_total`
+- `ocs_reconciliation_subscribers_checked_total`
+- `ocs_reconciliation_anomalies_total`
+- `ocs_reconciliation_warning_total`
+- `ocs_reconciliation_error_total`
+- `ocs_reconciliation_critical_total`

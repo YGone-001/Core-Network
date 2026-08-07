@@ -1236,6 +1236,35 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 
 **注意**：`/billing-check` 只做检查，不会修复数据库。需要修复时仍使用 `ocs-check-billing.js` 的 `OCS_FIX=1` 或人工处理。
 
+### Reconciliation Engine（Phase 34.1）
+
+只读 Reconciliation Engine，比 `/billing-check` 更全面的账务一致性检查。
+
+```bash
+# 单用户详细检查
+curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" | jq .
+
+# 全局摘要
+curl -s "http://127.0.0.17:9090/reconciliation" | jq .
+```
+
+与 `/billing-check` 的区别：
+
+| 特性 | /billing-check | /reconciliation |
+|------|-----------------|-----------------|
+| Balance invariant | ✅ | ✅ |
+| Reservation sum | ✅ | ✅ |
+| Session state合法性 | ❌ | ✅ |
+| Lifecycle Event完整性 | ❌ | ✅ |
+| SAFE/SESSION_ONLY Event检查 | ❌ | ✅ |
+| Usage idempotency | ✅ | ✅ |
+| Usage值合法性 | ❌ | ✅ |
+| Gy/Ro/SMS特定检查 | 部分 | ✅ |
+| Anomaly ID稳定性 | ❌ | ✅（SHA-256） |
+| 全局摘要 | ❌ | ✅ |
+
+**注意**：`/reconciliation` 只做检查，不修复数据库。
+
 ### Tariff Info 查询
 
 查看 tariff plans 与 tariff rules（只读，不修改 tariff plan）。
