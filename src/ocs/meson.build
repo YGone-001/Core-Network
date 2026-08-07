@@ -32,6 +32,7 @@ libocs_sources = files('''
     usage-info.h
     event-info.h
     billing-check.h
+    reconciliation.h
     tariff-info.h
     tariff-check.h
     session-lifecycle.h
@@ -52,6 +53,7 @@ libocs_sources = files('''
     usage-info.c
     event-info.c
     billing-check.c
+    reconciliation.c
     tariff-info.c
     tariff-check.c
     session-lifecycle.c

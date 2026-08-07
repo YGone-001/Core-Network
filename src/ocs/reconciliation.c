@@ -1,0 +1,1489 @@
+/*
+ * Copyright (C) 2026 by YGone
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * Billing Reconciliation Engine — READ ONLY
+ *
+ * Performs deterministic, idempotent consistency checks across
+ * subscriber / balance / reservation / session / usage / event data.
+ *
+ * NEVER writes to MongoDB.  Detect → Classify → Explain → Report.
+ *
+ * HTTP endpoint:
+ *   GET /reconciliation              — global summary
+ *   GET /reconciliation/{imsi}       — per-subscriber detail
+ *   (also: GET /reconciliation?imsi=...)
+ */
+
+#include <string.h>
+#include <stdbool.h>
+#include <time.h>
+
+#include "ogs-core.h"
+#include "ogs-crypt.h"
+#include "ocs-context.h"
+#include "ocs-db.h"
+#include "reconciliation.h"
+
+#include "sbi/openapi/external/cJSON.h"
+
+#include <mongoc/mongoc.h>
+#include <microhttpd.h>
+
+/* Restore OCS log domain after ogs-metrics.h redefined it */
+#undef OGS_LOG_DOMAIN
+#define OGS_LOG_DOMAIN __ocs_log_domain
+
+/* ────────────────────────────────────────────────────────────────────
+ * Anomaly type metadata
+ * ──────────────────────────────────────────────────────────────────── */
+
+typedef struct {
+    const char *name;
+    ocs_recon_severity_t severity;
+} anomaly_meta_t;
+
+static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
+    [OCS_ANOMALY_BALANCE_ACCOUNTING_MISMATCH] =
+        { "BALANCE_ACCOUNTING_MISMATCH", OCS_RECON_CRITICAL },
+    [OCS_ANOMALY_BALANCE_RESERVED_MISMATCH] =
+        { "BALANCE_RESERVED_MISMATCH", OCS_RECON_CRITICAL },
+    [OCS_ANOMALY_BALANCE_AVAILABLE_MISMATCH] =
+        { "BALANCE_AVAILABLE_MISMATCH", OCS_RECON_CRITICAL },
+
+    [OCS_ANOMALY_ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER] =
+        { "ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER", OCS_RECON_ERROR },
+    [OCS_ANOMALY_ACTIVE_RESERVATION_WITHOUT_SESSION] =
+        { "ACTIVE_RESERVATION_WITHOUT_SESSION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_SESSION_REFERENCES_MISSING_RESERVATION] =
+        { "SESSION_REFERENCES_MISSING_RESERVATION", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION] =
+        { "CLOSED_SESSION_WITH_ACTIVE_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_ACTIVE_SESSION_WITH_TERMINAL_RESERVATION] =
+        { "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_UNKNOWN_SESSION_STATE] =
+        { "UNKNOWN_SESSION_STATE", OCS_RECON_ERROR },
+    [OCS_ANOMALY_STUCK_CLOSING_SESSION] =
+        { "STUCK_CLOSING_SESSION", OCS_RECON_WARNING },
+    [OCS_ANOMALY_CLOSED_SESSION_INCOMPLETE_LIFECYCLE] =
+        { "CLOSED_SESSION_INCOMPLETE_LIFECYCLE", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_MISSING_LIFECYCLE_EVENT] =
+        { "MISSING_LIFECYCLE_EVENT", OCS_RECON_ERROR },
+    [OCS_ANOMALY_DUPLICATE_LIFECYCLE_EVENT] =
+        { "DUPLICATE_LIFECYCLE_EVENT", OCS_RECON_ERROR },
+    [OCS_ANOMALY_LIFECYCLE_EVENT_SESSION_MISMATCH] =
+        { "LIFECYCLE_EVENT_SESSION_MISMATCH", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_SAFE_EVENT_ACCOUNTING_MISMATCH] =
+        { "SAFE_EVENT_ACCOUNTING_MISMATCH", OCS_RECON_CRITICAL },
+    [OCS_ANOMALY_SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE] =
+        { "SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE", OCS_RECON_CRITICAL },
+    [OCS_ANOMALY_ORPHAN_RECONCILE_ACCOUNTING_MISMATCH] =
+        { "ORPHAN_RECONCILE_ACCOUNTING_MISMATCH", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_DUPLICATE_USAGE_RECORD] =
+        { "DUPLICATE_USAGE_RECORD", OCS_RECON_ERROR },
+    [OCS_ANOMALY_ORPHAN_USAGE_RECORD] =
+        { "ORPHAN_USAGE_RECORD", OCS_RECON_WARNING },
+    [OCS_ANOMALY_INVALID_USAGE_VALUE] =
+        { "INVALID_USAGE_VALUE", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_GY_ACTIVE_SESSION_WITHOUT_RESERVATION] =
+        { "GY_ACTIVE_SESSION_WITHOUT_RESERVATION", OCS_RECON_WARNING },
+    [OCS_ANOMALY_GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION] =
+        { "GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_RO_VOICE_NEGATIVE_USAGE] =
+        { "RO_VOICE_NEGATIVE_USAGE", OCS_RECON_ERROR },
+
+    [OCS_ANOMALY_DUPLICATE_SMS_CHARGE_EVENT] =
+        { "DUPLICATE_SMS_CHARGE_EVENT", OCS_RECON_ERROR },
+    [OCS_ANOMALY_ORPHAN_SMS_USAGE] =
+        { "ORPHAN_SMS_USAGE", OCS_RECON_WARNING },
+};
+
+static const char *anomaly_type_name(ocs_recon_anomaly_type_t t)
+{
+    if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX && anomaly_meta[t].name)
+        return anomaly_meta[t].name;
+    return "UNKNOWN";
+}
+
+static ocs_recon_severity_t anomaly_type_severity(ocs_recon_anomaly_type_t t)
+{
+    if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
+        return anomaly_meta[t].severity;
+    return OCS_RECON_ERROR;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * BSON helpers (same pattern as billing-check.c)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static int64_t bson_get_int64(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field)) {
+        if (BSON_ITER_HOLDS_INT64(&iter))
+            return bson_iter_int64(&iter);
+        if (BSON_ITER_HOLDS_INT32(&iter))
+            return bson_iter_int32(&iter);
+    }
+    return 0;
+}
+
+static int bson_get_int32(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field)) {
+        if (BSON_ITER_HOLDS_INT32(&iter))
+            return bson_iter_int32(&iter);
+        if (BSON_ITER_HOLDS_INT64(&iter))
+            return (int)bson_iter_int64(&iter);
+    }
+    return 0;
+}
+
+static const char *bson_get_utf8(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field) &&
+        BSON_ITER_HOLDS_UTF8(&iter))
+        return bson_iter_utf8(&iter, NULL);
+    return "";
+}
+
+static bool bson_get_bool(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field) &&
+        BSON_ITER_HOLDS_BOOL(&iter))
+        return bson_iter_bool(&iter);
+    return false;
+}
+
+/* bson_has_field is provided by libbson */
+
+/* ────────────────────────────────────────────────────────────────────
+ * Stable anomaly ID (SHA-256)
+ *
+ * Deterministic: same inputs → same ID across scans.
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void compute_anomaly_id(ocs_recon_anomaly_type_t type,
+        const char *imsi, const char *session_id,
+        const char *reservation_id, const char *extra_key,
+        char out[65])
+{
+    ogs_sha256_ctx ctx;
+    uint8_t digest[OGS_SHA256_DIGEST_SIZE];
+    const char *name = anomaly_type_name(type);
+
+    ogs_sha256_init(&ctx);
+    ogs_sha256_update(&ctx, (const uint8_t *)name, (uint32_t)strlen(name));
+    if (imsi)
+        ogs_sha256_update(&ctx, (const uint8_t *)imsi, (uint32_t)strlen(imsi));
+    if (session_id)
+        ogs_sha256_update(&ctx, (const uint8_t *)session_id, (uint32_t)strlen(session_id));
+    if (reservation_id)
+        ogs_sha256_update(&ctx, (const uint8_t *)reservation_id, (uint32_t)strlen(reservation_id));
+    if (extra_key)
+        ogs_sha256_update(&ctx, (const uint8_t *)extra_key, (uint32_t)strlen(extra_key));
+    ogs_sha256_final(&ctx, digest);
+
+    for (int i = 0; i < OGS_SHA256_DIGEST_SIZE; i++)
+        snprintf(out + i * 2, 3, "%02x", digest[i]);
+    out[64] = '\0';
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Anomaly injection helper
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void add_anomaly(ocs_recon_subscriber_result_t *result,
+        ocs_recon_anomaly_type_t type,
+        const char *imsi, const char *session_id,
+        const char *reservation_id, const char *extra_key,
+        const char *expected, const char *actual,
+        const char *explanation, int64_t age_seconds)
+{
+    if (result->anomaly_count >= OCS_RECON_MAX_ANOMALIES)
+        return;
+
+    ocs_recon_anomaly_t *a = &result->anomalies[result->anomaly_count++];
+    memset(a, 0, sizeof(*a));
+
+    a->type = type;
+    a->severity = anomaly_type_severity(type);
+    a->age_seconds = age_seconds;
+
+    compute_anomaly_id(type, imsi, session_id, reservation_id,
+                       extra_key, a->anomaly_id);
+
+    if (imsi) ogs_cpystrn(a->imsi, imsi, sizeof(a->imsi));
+    if (session_id) ogs_cpystrn(a->session_id, session_id, sizeof(a->session_id));
+    if (reservation_id) ogs_cpystrn(a->reservation_id, reservation_id, sizeof(a->reservation_id));
+
+    if (expected) ogs_cpystrn(a->expected, expected, sizeof(a->expected));
+    if (actual) ogs_cpystrn(a->actual, actual, sizeof(a->actual));
+    if (explanation) ogs_cpystrn(a->explanation, explanation, sizeof(a->explanation));
+
+    switch (a->severity) {
+    case OCS_RECON_WARNING: result->warning_count++; break;
+    case OCS_RECON_ERROR:   result->error_count++;   break;
+    case OCS_RECON_CRITICAL: result->critical_count++; break;
+    default: break;
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * ISO time helper
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void get_iso_now(char *buf, size_t len)
+{
+    time_t now;
+    struct tm tm;
+    time(&now);
+    gmtime_r(&now, &tm);
+    snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02dZ",
+             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+             tm.tm_hour, tm.tm_min, tm.tm_sec);
+}
+
+/*
+ * Parse ISO 8601 timestamp to time_t.
+ * Returns 0 on parse failure.
+ */
+static time_t parse_iso_time(const char *s)
+{
+    if (!s || !*s) return 0;
+    struct tm tm;
+    memset(&tm, 0, sizeof(tm));
+    if (sscanf(s, "%d-%d-%dT%d:%d:%d",
+               &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
+               &tm.tm_hour, &tm.tm_min, &tm.tm_sec) >= 3) {
+        tm.tm_year -= 1900;
+        tm.tm_mon -= 1;
+        return timegm(&tm);
+    }
+    return 0;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * In-memory data structures for cross-referencing
+ * ──────────────────────────────────────────────────────────────────── */
+
+/* Lightweight session descriptor for in-memory correlation */
+typedef struct {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char state[16];
+    char cleanup_stage[32];
+    char cleanup_token[64];
+    char cleanup_decision[64];
+    char last_update_at[32];
+    char created_at[32];
+    int64_t last_update_epoch;
+    bool has_cleanup_token;
+    bool is_gy;                 /* true if interface_type is empty or "Gy" */
+    bool is_ro_voice;
+    bool is_ro_sms;
+    bool has_reservation_ref;   /* session references a reservation */
+    int64_t used_total;
+} recon_session_t;
+
+/* Lightweight reservation descriptor */
+typedef struct {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char state[16];
+    char charging_type[32];
+    int64_t reserved_octets;
+    int64_t used_octets;
+    bool final_unit;
+} recon_reservation_t;
+
+/* Lightweight usage record descriptor */
+typedef struct {
+    char session_id[256];
+    char imsi[16];
+    char apn[100];
+    char charging_type[32];
+    char cc_request_type[16];
+    int cc_request_number;
+    int64_t total_octets;
+    int64_t used_seconds;
+    bool charged;
+} recon_usage_t;
+
+/* Lifecycle event descriptor */
+typedef struct {
+    char imsi[16];
+    char session_id[256];
+    char cleanup_token[64];
+    char cleanup_decision[64];
+    char event_type[32];
+    char action[32];
+    int64_t delta;
+    bool reservation_updated;
+    bool balance_update_performed;
+    bool usage_created;
+    int64_t released_bytes;
+} recon_event_t;
+
+/* Max records per subscriber scan */
+#define RECON_MAX_SESSIONS      2048
+#define RECON_MAX_RESERVATIONS  4096
+#define RECON_MAX_USAGE         4096
+#define RECON_MAX_EVENTS        2048
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant B1 — Balance basic equation
+ * total == used + reserved + available
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_balance_invariant(const char *imsi,
+        const bson_t *bal_doc, ocs_recon_subscriber_result_t *result)
+{
+    int64_t total   = bson_get_int64(bal_doc, "data_total");
+    int64_t used    = bson_get_int64(bal_doc, "data_used");
+    int64_t reserved = bson_get_int64(bal_doc, "data_reserved");
+    int64_t available = bson_get_int64(bal_doc, "data_available");
+    int64_t sum = used + reserved + available;
+
+    if (total != sum) {
+        char expected_s[64], actual_s[64], expl[256];
+        snprintf(expected_s, sizeof(expected_s),
+                 "total=%" PRId64, sum);
+        snprintf(actual_s, sizeof(actual_s),
+                 "total=%" PRId64, total);
+        snprintf(expl, sizeof(expl),
+                 "data_total(%" PRId64 ") != data_used(%" PRId64
+                 ") + data_reserved(%" PRId64 ") + data_available(%" PRId64
+                 "), delta=%" PRId64,
+                 total, used, reserved, available, total - sum);
+        add_anomaly(result, OCS_ANOMALY_BALANCE_ACCOUNTING_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant B2 — Active reservation sum
+ * SUM(active reservations) == balance.data_reserved
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_reservation_sum(int64_t active_reservation_sum,
+        int64_t balance_reserved, const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    if (active_reservation_sum != balance_reserved) {
+        char expected_s[64], actual_s[64], expl[256];
+        snprintf(expected_s, sizeof(expected_s),
+                 "reserved_sum=%" PRId64, balance_reserved);
+        snprintf(actual_s, sizeof(actual_s),
+                 "reserved_sum=%" PRId64, active_reservation_sum);
+        snprintf(expl, sizeof(expl),
+                 "active_reservation_sum(%" PRId64
+                 ") != balance.data_reserved(%" PRId64
+                 "), delta=%" PRId64,
+                 active_reservation_sum, balance_reserved,
+                 active_reservation_sum - balance_reserved);
+        add_anomaly(result, OCS_ANOMALY_BALANCE_RESERVED_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant B3 — Available value
+ * available == total - used - reserved
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_available_value(const bson_t *bal_doc, const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    int64_t total     = bson_get_int64(bal_doc, "data_total");
+    int64_t used      = bson_get_int64(bal_doc, "data_used");
+    int64_t reserved  = bson_get_int64(bal_doc, "data_reserved");
+    int64_t available = bson_get_int64(bal_doc, "data_available");
+    int64_t expected  = total - used - reserved;
+
+    if (available != expected) {
+        char expected_s[64], actual_s[64], expl[256];
+        snprintf(expected_s, sizeof(expected_s),
+                 "available=%" PRId64, expected);
+        snprintf(actual_s, sizeof(actual_s),
+                 "available=%" PRId64, available);
+        snprintf(expl, sizeof(expl),
+                 "data_available(%" PRId64
+                 ") != data_total(%" PRId64 ") - data_used(%" PRId64
+                 ") - data_reserved(%" PRId64 ") = %" PRId64,
+                 available, total, used, reserved, expected);
+        add_anomaly(result, OCS_ANOMALY_BALANCE_AVAILABLE_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant R1 — Active reservation must have valid subscriber + session
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_reservation_linking(
+        const recon_reservation_t *resv, int resv_count,
+        const recon_session_t *sess, int sess_count,
+        const char *imsi, ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < resv_count; i++) {
+        if (strcmp(resv[i].state, "active") != 0)
+            continue;
+
+        /* Find matching session */
+        bool found_session = false;
+        for (int j = 0; j < sess_count; j++) {
+            if (strcmp(sess[j].session_id, resv[i].session_id) == 0) {
+                found_session = true;
+                break;
+            }
+        }
+
+        if (!found_session) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Active reservation for session %s has no matching session",
+                     resv[i].session_id);
+            add_anomaly(result, OCS_ANOMALY_ACTIVE_RESERVATION_WITHOUT_SESSION,
+                        imsi, resv[i].session_id, resv[i].session_id, NULL,
+                        "session exists", "session not found", expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant R3 — Reservation state vs session state matrix
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_reservation_session_state(
+        const recon_reservation_t *resv, int resv_count,
+        const recon_session_t *sess, int sess_count,
+        const char *imsi, ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < resv_count; i++) {
+        if (strcmp(resv[i].state, "active") != 0)
+            continue;
+
+        /* Find matching session */
+        for (int j = 0; j < sess_count; j++) {
+            if (strcmp(sess[j].session_id, resv[i].session_id) != 0)
+                continue;
+
+            /* Closed session with active reservation */
+            if (strcmp(sess[j].state, "closed") == 0) {
+                /* Check if this is a legitimate lifecycle recovery in progress */
+                if (sess[j].has_cleanup_token &&
+                    strcmp(sess[j].cleanup_stage, "EVENT_WRITTEN") != 0) {
+                    /* Mid-recovery — skip, not an anomaly */
+                    continue;
+                }
+                char expl[512];
+                snprintf(expl, sizeof(expl),
+                         "Closed session %s still has active reservation "
+                         "(cleanup_stage=%s)",
+                         sess[j].session_id, sess[j].cleanup_stage);
+                add_anomaly(result,
+                            OCS_ANOMALY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION,
+                            imsi, sess[j].session_id, resv[i].session_id, NULL,
+                            "no active reservation", "active reservation exists",
+                            expl, 0);
+            }
+            break;
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant S1 — Session state legality
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_session_states(
+        const recon_session_t *sess, int sess_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (strcmp(sess[i].state, "active") == 0 ||
+            strcmp(sess[i].state, "closing") == 0 ||
+            strcmp(sess[i].state, "closed") == 0)
+            continue;
+
+        char expl[512];
+        snprintf(expl, sizeof(expl),
+                 "Session %s has unknown state '%s'",
+                 sess[i].session_id, sess[i].state);
+        add_anomaly(result, OCS_ANOMALY_UNKNOWN_SESSION_STATE,
+                    sess[i].imsi, sess[i].session_id, NULL, NULL,
+                    "active|closing|closed", sess[i].state, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant S2 — Stuck closing session
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_stuck_closing(
+        const recon_session_t *sess, int sess_count,
+        int closing_timeout, time_t now,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (strcmp(sess[i].state, "closing") != 0)
+            continue;
+
+        time_t last_update = parse_iso_time(sess[i].last_update_at);
+        if (last_update == 0) last_update = parse_iso_time(sess[i].created_at);
+        if (last_update == 0) continue;
+
+        int64_t age = (int64_t)(now - last_update);
+        if (age > closing_timeout) {
+            char expected_s[64], actual_s[64], expl[512];
+            snprintf(expected_s, sizeof(expected_s),
+                     "age <= %d seconds", closing_timeout);
+            snprintf(actual_s, sizeof(actual_s),
+                     "age = %" PRId64 " seconds", age);
+            snprintf(expl, sizeof(expl),
+                     "Closing session %s stuck for %" PRId64
+                     "s (timeout=%ds, cleanup_stage=%s)",
+                     sess[i].session_id, age, closing_timeout,
+                     sess[i].cleanup_stage);
+            add_anomaly(result, OCS_ANOMALY_STUCK_CLOSING_SESSION,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        expected_s, actual_s, expl, age);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant S3 — Closed session incomplete lifecycle
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_closed_lifecycle(
+        const recon_session_t *sess, int sess_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (strcmp(sess[i].state, "closed") != 0)
+            continue;
+        if (!sess[i].has_cleanup_token)
+            continue;
+
+        /* Lifecycle-managed closed session must have EVENT_WRITTEN */
+        if (strcmp(sess[i].cleanup_stage, "EVENT_WRITTEN") != 0) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Closed session %s has cleanup_token=%s but "
+                     "cleanup_stage=%s (expected EVENT_WRITTEN)",
+                     sess[i].session_id, sess[i].cleanup_token,
+                     sess[i].cleanup_stage);
+            add_anomaly(result,
+                        OCS_ANOMALY_CLOSED_SESSION_INCOMPLETE_LIFECYCLE,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "EVENT_WRITTEN", sess[i].cleanup_stage, expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant E1 — Lifecycle event uniqueness (by cleanup_token)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_event_uniqueness(
+        const recon_event_t *events, int event_count,
+        const recon_session_t *sess, int sess_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    /* For each session with a cleanup_token, count matching events */
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].has_cleanup_token)
+            continue;
+        if (strcmp(sess[i].state, "closed") != 0)
+            continue;
+
+        int match_count = 0;
+        for (int j = 0; j < event_count; j++) {
+            if (events[j].cleanup_token[0] &&
+                strcmp(events[j].cleanup_token, sess[i].cleanup_token) == 0)
+                match_count++;
+        }
+
+        if (match_count == 0) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Closed session %s has cleanup_token=%s but "
+                     "no matching lifecycle event found",
+                     sess[i].session_id, sess[i].cleanup_token);
+            add_anomaly(result, OCS_ANOMALY_MISSING_LIFECYCLE_EVENT,
+                        sess[i].imsi, sess[i].session_id, NULL,
+                        sess[i].cleanup_token,
+                        "1 event", "0 events", expl, 0);
+        } else if (match_count > 1) {
+            char expected_s[64], actual_s[64], expl[512];
+            snprintf(expected_s, sizeof(expected_s), "1 event");
+            snprintf(actual_s, sizeof(actual_s), "%d events", match_count);
+            snprintf(expl, sizeof(expl),
+                     "Closed session %s has cleanup_token=%s with "
+                     "%d lifecycle events (expected exactly 1)",
+                     sess[i].session_id, sess[i].cleanup_token,
+                     match_count);
+            add_anomaly(result, OCS_ANOMALY_DUPLICATE_LIFECYCLE_EVENT,
+                        sess[i].imsi, sess[i].session_id, NULL,
+                        sess[i].cleanup_token,
+                        expected_s, actual_s, expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant E2 — Event/session consistency
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_event_session_consistency(
+        const recon_event_t *events, int event_count,
+        const recon_session_t *sess, int sess_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < event_count; i++) {
+        if (!events[i].cleanup_token[0])
+            continue;
+
+        /* Find matching session */
+        for (int j = 0; j < sess_count; j++) {
+            if (strcmp(sess[j].session_id, events[i].session_id) == 0) {
+                /* Check cleanup_token match */
+                if (sess[j].has_cleanup_token &&
+                    strcmp(sess[j].cleanup_token, events[i].cleanup_token) != 0) {
+                    char expl[512];
+                    snprintf(expl, sizeof(expl),
+                             "Event cleanup_token=%s != session cleanup_token=%s",
+                             events[i].cleanup_token, sess[j].cleanup_token);
+                    add_anomaly(result,
+                                OCS_ANOMALY_LIFECYCLE_EVENT_SESSION_MISMATCH,
+                                events[i].imsi, events[i].session_id, NULL,
+                                events[i].cleanup_token,
+                                sess[j].cleanup_token, events[i].cleanup_token,
+                                expl, 0);
+                }
+                break;
+            }
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant E3 — SAFE event accounting
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_safe_event_accounting(
+        const recon_event_t *events, int event_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < event_count; i++) {
+        if (strcmp(events[i].cleanup_decision, "SAFE") != 0)
+            continue;
+
+        /* SAFE must have: reservation_updated=true,
+         * balance_update_performed=true, usage_created=false */
+        if (!events[i].reservation_updated ||
+            !events[i].balance_update_performed ||
+            events[i].usage_created) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "SAFE event for session %s: "
+                     "reservation_updated=%s, balance_update_performed=%s, "
+                     "usage_created=%s (expected true/true/false)",
+                     events[i].session_id,
+                     events[i].reservation_updated ? "true" : "false",
+                     events[i].balance_update_performed ? "true" : "false",
+                     events[i].usage_created ? "true" : "false");
+            add_anomaly(result, OCS_ANOMALY_SAFE_EVENT_ACCOUNTING_MISMATCH,
+                        events[i].imsi, events[i].session_id, NULL,
+                        events[i].cleanup_token,
+                        "reserv_updated=true,bal_updated=true,usage=false",
+                        "mismatch", expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant E4 — SESSION_ONLY event accounting
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_session_only_event_accounting(
+        const recon_event_t *events, int event_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < event_count; i++) {
+        if (strcmp(events[i].cleanup_decision, "SESSION_ONLY") != 0)
+            continue;
+
+        /* SESSION_ONLY must NOT modify balance or reservation */
+        if (events[i].reservation_updated ||
+            events[i].balance_update_performed) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "SESSION_ONLY event for session %s: "
+                     "reservation_updated=%s, balance_update_performed=%s "
+                     "(expected both false)",
+                     events[i].session_id,
+                     events[i].reservation_updated ? "true" : "false",
+                     events[i].balance_update_performed ? "true" : "false");
+            add_anomaly(result,
+                        OCS_ANOMALY_SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE,
+                        events[i].imsi, events[i].session_id, NULL,
+                        events[i].cleanup_token,
+                        "reserv_updated=false,bal_updated=false",
+                        "unexpected write", expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant E5 — ORPHAN reconcile event accounting
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_orphan_event_accounting(
+        const recon_event_t *events, int event_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < event_count; i++) {
+        if (strcmp(events[i].cleanup_decision, "ORPHAN_RECONCILE") != 0)
+            continue;
+
+        /* ORPHAN: released_bytes should be 0 (metadata-only),
+         * balance should not change */
+        if (events[i].released_bytes != 0 ||
+            events[i].balance_update_performed) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "ORPHAN_RECONCILE event for session %s: "
+                     "released_bytes=%" PRId64 ", balance_update_performed=%s "
+                     "(expected 0/false)",
+                     events[i].session_id,
+                     events[i].released_bytes,
+                     events[i].balance_update_performed ? "true" : "false");
+            add_anomaly(result,
+                        OCS_ANOMALY_ORPHAN_RECONCILE_ACCOUNTING_MISMATCH,
+                        events[i].imsi, events[i].session_id, NULL,
+                        events[i].cleanup_token,
+                        "released=0,bal_updated=false",
+                        "mismatch", expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant U1 — Usage idempotency (duplicate detection)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_usage_idempotency(
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    /* Check for duplicate business keys:
+     * (session_id, cc_request_type, cc_request_number) */
+    for (int i = 0; i < usage_count; i++) {
+        for (int j = i + 1; j < usage_count; j++) {
+            if (strcmp(usage[i].session_id, usage[j].session_id) == 0 &&
+                strcmp(usage[i].cc_request_type, usage[j].cc_request_type) == 0 &&
+                usage[i].cc_request_number == usage[j].cc_request_number) {
+                char extra[300], expl[512];
+                snprintf(extra, sizeof(extra), "%s:%s:%d",
+                         usage[i].session_id, usage[i].cc_request_type,
+                         usage[i].cc_request_number);
+                snprintf(expl, sizeof(expl),
+                         "Duplicate usage: session=%s type=%s number=%d",
+                         usage[i].session_id, usage[i].cc_request_type,
+                         usage[i].cc_request_number);
+                add_anomaly(result, OCS_ANOMALY_DUPLICATE_USAGE_RECORD,
+                            usage[i].imsi, usage[i].session_id, NULL, extra,
+                            "unique", "duplicate", expl, 0);
+                break; /* only report once per pair */
+            }
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant U3 — Usage value legality
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_usage_values(
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < usage_count; i++) {
+        if (usage[i].total_octets < 0) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "total_octets=%" PRId64, usage[i].total_octets);
+            snprintf(expl, sizeof(expl),
+                     "Usage record for session %s has negative total_octets=%" PRId64,
+                     usage[i].session_id, usage[i].total_octets);
+            add_anomaly(result, OCS_ANOMALY_INVALID_USAGE_VALUE,
+                        usage[i].imsi, usage[i].session_id, NULL, NULL,
+                        "total_octets >= 0", actual_s, expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant Gy — Gy database-side checks
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_gy_invariants(
+        const recon_session_t *sess, int sess_count,
+        const recon_reservation_t *resv, int resv_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_gy) continue;
+
+        bool has_active_reservation = false;
+        for (int j = 0; j < resv_count; j++) {
+            if (strcmp(resv[j].session_id, sess[i].session_id) == 0 &&
+                strcmp(resv[j].state, "active") == 0) {
+                has_active_reservation = true;
+                break;
+            }
+        }
+
+        if (strcmp(sess[i].state, "active") == 0 && !has_active_reservation) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Active Gy session %s has no active reservation",
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_ACTIVE_SESSION_WITHOUT_RESERVATION,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "has active reservation", "no active reservation",
+                        expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant Ro Voice — basic integrity
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_ro_voice_invariants(
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < usage_count; i++) {
+        if (strcmp(usage[i].charging_type, "voice") != 0)
+            continue;
+
+        if (usage[i].used_seconds < 0) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "used_seconds=%" PRId64, usage[i].used_seconds);
+            snprintf(expl, sizeof(expl),
+                     "Voice usage for session %s has negative used_seconds=%" PRId64,
+                     usage[i].session_id, usage[i].used_seconds);
+            add_anomaly(result, OCS_ANOMALY_RO_VOICE_NEGATIVE_USAGE,
+                        usage[i].imsi, usage[i].session_id, NULL, NULL,
+                        "used_seconds >= 0", actual_s, expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Invariant Ro SMS — basic integrity
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_ro_sms_invariants(
+        const recon_usage_t *usage, int usage_count,
+        const recon_event_t *events, int event_count,
+        const char *imsi, ocs_recon_subscriber_result_t *result)
+{
+    /* Check SMS event idempotency — duplicate SMS charge events */
+    for (int i = 0; i < event_count; i++) {
+        if (strcmp(events[i].event_type, "sms_charge") != 0 &&
+            strcmp(events[i].action, "sms_charge") != 0)
+            continue;
+
+        for (int j = i + 1; j < event_count; j++) {
+            if (strcmp(events[j].event_type, "sms_charge") != 0 &&
+                strcmp(events[j].action, "sms_charge") != 0)
+                continue;
+
+            if (strcmp(events[i].session_id, events[j].session_id) == 0) {
+                char extra[300], expl[512];
+                snprintf(extra, sizeof(extra), "sms:%s", events[i].session_id);
+                snprintf(expl, sizeof(expl),
+                         "Duplicate SMS charge event for session %s",
+                         events[i].session_id);
+                add_anomaly(result, OCS_ANOMALY_DUPLICATE_SMS_CHARGE_EVENT,
+                            imsi, events[i].session_id, NULL, extra,
+                            "unique", "duplicate", expl, 0);
+                break;
+            }
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Main reconciliation — single subscriber
+ * ──────────────────────────────────────────────────────────────────── */
+
+int ocs_reconcile_subscriber(const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    struct timespec ts_start, ts_end;
+
+    if (!result) return OGS_ERROR;
+    memset(result, 0, sizeof(*result));
+    if (imsi) ogs_cpystrn(result->imsi, imsi, sizeof(result->imsi));
+
+    clock_gettime(CLOCK_MONOTONIC, &ts_start);
+
+    /* ── Step 1: Read balance ──────────────────────────────────────── */
+    int64_t balance_data_reserved = 0;
+    bool has_balance = false;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_balance_coll(), query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        result->balance_count++;
+        has_balance = true;
+        balance_data_reserved = bson_get_int64(doc, "data_reserved");
+
+        /* B1: Balance accounting */
+        check_balance_invariant(imsi, doc, result);
+        /* B3: Available value */
+        check_available_value(doc, imsi, result);
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    /* ── Step 2: Read sessions ─────────────────────────────────────── */
+    recon_session_t *sessions = ogs_calloc(RECON_MAX_SESSIONS, sizeof(recon_session_t));
+    int sess_count = 0;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_session_coll(), query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc) &&
+           sess_count < RECON_MAX_SESSIONS) {
+        recon_session_t *s = &sessions[sess_count++];
+        memset(s, 0, sizeof(*s));
+
+        ogs_cpystrn(s->session_id, bson_get_utf8(doc, "session_id"),
+                    sizeof(s->session_id));
+        ogs_cpystrn(s->imsi, bson_get_utf8(doc, "imsi"), sizeof(s->imsi));
+        ogs_cpystrn(s->apn, bson_get_utf8(doc, "apn"), sizeof(s->apn));
+        ogs_cpystrn(s->state, bson_get_utf8(doc, "state"), sizeof(s->state));
+        ogs_cpystrn(s->cleanup_stage, bson_get_utf8(doc, "cleanup_stage"),
+                    sizeof(s->cleanup_stage));
+        ogs_cpystrn(s->cleanup_token, bson_get_utf8(doc, "cleanup_token"),
+                    sizeof(s->cleanup_token));
+        ogs_cpystrn(s->cleanup_decision, bson_get_utf8(doc, "cleanup_decision"),
+                    sizeof(s->cleanup_decision));
+        ogs_cpystrn(s->last_update_at, bson_get_utf8(doc, "last_update_at"),
+                    sizeof(s->last_update_at));
+        ogs_cpystrn(s->created_at, bson_get_utf8(doc, "started_at"),
+                    sizeof(s->created_at));
+
+        s->has_cleanup_token = (s->cleanup_token[0] != '\0');
+        s->used_total = bson_get_int64(doc, "used_total");
+        s->last_update_epoch = (int64_t)parse_iso_time(s->last_update_at);
+
+        /* Determine charging interface */
+        const char *iface = bson_get_utf8(doc, "interface_type");
+        s->is_gy = (!iface[0] || strcmp(iface, "Gy") == 0);
+        s->is_ro_voice = (strcmp(iface, "Ro") == 0 &&
+                          strstr(bson_get_utf8(doc, "service_context_id"),
+                                 "voice") != NULL);
+        s->is_ro_sms = (strcmp(iface, "Ro") == 0 &&
+                        strstr(bson_get_utf8(doc, "service_context_id"),
+                               "sms") != NULL);
+
+        result->session_count++;
+        if (strcmp(s->state, "active") == 0) result->active_session_count++;
+        if (strcmp(s->state, "closing") == 0) result->closing_session_count++;
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    /* ── Step 3: Read reservations ─────────────────────────────────── */
+    recon_reservation_t *reservations = ogs_calloc(RECON_MAX_RESERVATIONS, sizeof(recon_reservation_t));
+    int resv_count = 0;
+    int64_t active_reservation_sum = 0;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_reservation_coll(), query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc) &&
+           resv_count < RECON_MAX_RESERVATIONS) {
+        recon_reservation_t *r = &reservations[resv_count++];
+        memset(r, 0, sizeof(*r));
+
+        ogs_cpystrn(r->session_id, bson_get_utf8(doc, "session_id"),
+                    sizeof(r->session_id));
+        ogs_cpystrn(r->imsi, bson_get_utf8(doc, "imsi"), sizeof(r->imsi));
+        ogs_cpystrn(r->apn, bson_get_utf8(doc, "apn"), sizeof(r->apn));
+        ogs_cpystrn(r->state, bson_get_utf8(doc, "state"), sizeof(r->state));
+        ogs_cpystrn(r->charging_type, bson_get_utf8(doc, "charging_type"),
+                    sizeof(r->charging_type));
+        r->reserved_octets = bson_get_int64(doc, "reserved_octets");
+        r->used_octets = bson_get_int64(doc, "used_octets");
+        r->final_unit = bson_get_bool(doc, "final_unit");
+
+        result->reservation_count++;
+        if (strcmp(r->state, "active") == 0) {
+            result->active_reservation_count++;
+            active_reservation_sum += r->reserved_octets;
+        }
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    /* ── Step 4: Read usage records ────────────────────────────────── */
+    recon_usage_t *usage = ogs_calloc(RECON_MAX_USAGE, sizeof(recon_usage_t));
+    int usage_count = 0;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_usage_coll(), query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc) &&
+           usage_count < RECON_MAX_USAGE) {
+        recon_usage_t *u = &usage[usage_count++];
+        memset(u, 0, sizeof(*u));
+
+        ogs_cpystrn(u->session_id, bson_get_utf8(doc, "session_id"),
+                    sizeof(u->session_id));
+        ogs_cpystrn(u->imsi, bson_get_utf8(doc, "imsi"), sizeof(u->imsi));
+        ogs_cpystrn(u->apn, bson_get_utf8(doc, "apn"), sizeof(u->apn));
+        ogs_cpystrn(u->charging_type, bson_get_utf8(doc, "charging_type"),
+                    sizeof(u->charging_type));
+        ogs_cpystrn(u->cc_request_type, bson_get_utf8(doc, "cc_request_type"),
+                    sizeof(u->cc_request_type));
+        u->cc_request_number = bson_get_int32(doc, "cc_request_number");
+        u->total_octets = bson_get_int64(doc, "total_octets");
+        u->used_seconds = bson_get_int64(doc, "used_seconds");
+        u->charged = bson_get_bool(doc, "charged");
+
+        result->usage_record_count++;
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    /* ── Step 5: Read events ───────────────────────────────────────── */
+    recon_event_t *events = ogs_calloc(RECON_MAX_EVENTS, sizeof(recon_event_t));
+    int event_count = 0;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    opts = BCON_NEW("sort", "{", "created_at", BCON_INT32(1), "}");
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_event_coll(), query, opts, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc) &&
+           event_count < RECON_MAX_EVENTS) {
+        recon_event_t *e = &events[event_count++];
+        memset(e, 0, sizeof(*e));
+
+        ogs_cpystrn(e->imsi, bson_get_utf8(doc, "imsi"), sizeof(e->imsi));
+        ogs_cpystrn(e->session_id, bson_get_utf8(doc, "session_id"),
+                    sizeof(e->session_id));
+        ogs_cpystrn(e->cleanup_token, bson_get_utf8(doc, "cleanup_token"),
+                    sizeof(e->cleanup_token));
+        ogs_cpystrn(e->cleanup_decision, bson_get_utf8(doc, "cleanup_decision"),
+                    sizeof(e->cleanup_decision));
+        ogs_cpystrn(e->event_type, bson_get_utf8(doc, "event_type"),
+                    sizeof(e->event_type));
+        ogs_cpystrn(e->action, bson_get_utf8(doc, "action"),
+                    sizeof(e->action));
+        e->delta = bson_get_int64(doc, "delta");
+        e->reservation_updated = bson_get_bool(doc, "reservation_updated");
+        e->balance_update_performed = bson_get_bool(doc, "balance_update_performed");
+        e->usage_created = bson_get_bool(doc, "usage_created");
+        e->released_bytes = bson_get_int64(doc, "released_bytes");
+
+        result->event_count++;
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    /* ── Step 6: Run invariant checks ──────────────────────────────── */
+
+    /* B2: Reservation sum */
+    if (has_balance) {
+        check_reservation_sum(active_reservation_sum, balance_data_reserved,
+                              imsi, result);
+    }
+
+    /* R1: Reservation linking */
+    check_reservation_linking(reservations, resv_count,
+                              sessions, sess_count, imsi, result);
+
+    /* R3: Reservation-session state matrix */
+    check_reservation_session_state(reservations, resv_count,
+                                    sessions, sess_count, imsi, result);
+
+    /* S1: Session state legality */
+    check_session_states(sessions, sess_count, result);
+
+    /* S2: Stuck closing (use 300s default closing_timeout) */
+    {
+        time_t now;
+        time(&now);
+        check_stuck_closing(sessions, sess_count, 300, now, result);
+    }
+
+    /* S3: Closed session incomplete lifecycle */
+    check_closed_lifecycle(sessions, sess_count, result);
+
+    /* E1: Event uniqueness */
+    check_event_uniqueness(events, event_count, sessions, sess_count, result);
+
+    /* E2: Event-session consistency */
+    check_event_session_consistency(events, event_count,
+                                    sessions, sess_count, result);
+
+    /* E3: SAFE event accounting */
+    check_safe_event_accounting(events, event_count, result);
+
+    /* E4: SESSION_ONLY event accounting */
+    check_session_only_event_accounting(events, event_count, result);
+
+    /* E5: ORPHAN event accounting */
+    check_orphan_event_accounting(events, event_count, result);
+
+    /* U1: Usage idempotency */
+    check_usage_idempotency(usage, usage_count, result);
+
+    /* U3: Usage value legality */
+    check_usage_values(usage, usage_count, result);
+
+    /* Gy: Gy-specific checks */
+    check_gy_invariants(sessions, sess_count,
+                        reservations, resv_count, result);
+
+    /* Ro Voice: voice usage checks */
+    check_ro_voice_invariants(usage, usage_count, result);
+
+    /* Ro SMS: SMS checks */
+    check_ro_sms_invariants(usage, usage_count, events, event_count,
+                            imsi, result);
+
+    /* ── Step 7: Determine overall status ──────────────────────────── */
+    if (result->critical_count > 0)
+        result->status = OCS_RECON_SUB_CRITICAL;
+    else if (result->error_count > 0)
+        result->status = OCS_RECON_SUB_ERROR;
+    else if (result->warning_count > 0)
+        result->status = OCS_RECON_SUB_WARNING;
+    else
+        result->status = OCS_RECON_SUB_OK;
+
+    result->anomaly_count = result->warning_count +
+                            result->error_count +
+                            result->critical_count;
+
+    get_iso_now(result->checked_at, sizeof(result->checked_at));
+
+    clock_gettime(CLOCK_MONOTONIC, &ts_end);
+    result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
+                          (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
+
+    /* Cleanup heap-allocated arrays */
+    ogs_free(sessions);
+    ogs_free(reservations);
+    ogs_free(usage);
+    ogs_free(events);
+
+    return OGS_OK;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Helper: severity name
+ * ──────────────────────────────────────────────────────────────────── */
+
+static const char *severity_name(ocs_recon_severity_t s)
+{
+    switch (s) {
+    case OCS_RECON_OK:       return "OK";
+    case OCS_RECON_INFO:     return "INFO";
+    case OCS_RECON_WARNING:  return "WARNING";
+    case OCS_RECON_ERROR:    return "ERROR";
+    case OCS_RECON_CRITICAL: return "CRITICAL";
+    default: return "UNKNOWN";
+    }
+}
+
+static const char *subscriber_status_name(ocs_recon_subscriber_status_t s)
+{
+    switch (s) {
+    case OCS_RECON_SUB_OK:       return "OK";
+    case OCS_RECON_SUB_WARNING:  return "WARNING";
+    case OCS_RECON_SUB_ERROR:    return "ERROR";
+    case OCS_RECON_SUB_CRITICAL: return "CRITICAL";
+    default: return "UNKNOWN";
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * HTTP: GET /reconciliation?imsi=...  (per-subscriber detail)
+ * GET /reconciliation                 (global summary)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static size_t build_subscriber_json(const char *imsi,
+        char *buf, size_t buflen)
+{
+    ocs_recon_subscriber_result_t result;
+
+    if (ocs_reconcile_subscriber(imsi, &result) != OGS_OK) {
+        const char *err = "{\"error\":\"reconciliation query failed\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) { buf[0] = '\0'; return 0; }
+
+    cJSON *recon = cJSON_CreateObject();
+    cJSON_AddStringToObject(recon, "imsi", result.imsi);
+    cJSON_AddStringToObject(recon, "status",
+                            subscriber_status_name(result.status));
+
+    cJSON *summary = cJSON_CreateObject();
+    cJSON_AddNumberToObject(summary, "balance_count", result.balance_count);
+    cJSON_AddNumberToObject(summary, "session_count", result.session_count);
+    cJSON_AddNumberToObject(summary, "active_session_count",
+                            result.active_session_count);
+    cJSON_AddNumberToObject(summary, "closing_session_count",
+                            result.closing_session_count);
+    cJSON_AddNumberToObject(summary, "reservation_count",
+                            result.reservation_count);
+    cJSON_AddNumberToObject(summary, "active_reservation_count",
+                            result.active_reservation_count);
+    cJSON_AddNumberToObject(summary, "usage_record_count",
+                            result.usage_record_count);
+    cJSON_AddNumberToObject(summary, "event_count", result.event_count);
+    cJSON_AddNumberToObject(summary, "anomaly_count", result.anomaly_count);
+    cJSON_AddNumberToObject(summary, "warning_count", result.warning_count);
+    cJSON_AddNumberToObject(summary, "error_count", result.error_count);
+    cJSON_AddNumberToObject(summary, "critical_count", result.critical_count);
+    cJSON_AddStringToObject(summary, "checked_at", result.checked_at);
+    cJSON_AddNumberToObject(summary, "duration_ms", (double)result.duration_ms);
+    cJSON_AddItemToObjectCS(recon, "summary", summary);
+
+    cJSON *anomalies = cJSON_CreateArray();
+    for (int i = 0; i < result.anomaly_count; i++) {
+        const ocs_recon_anomaly_t *a = &result.anomalies[i];
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "anomaly_id", a->anomaly_id);
+        cJSON_AddStringToObject(item, "type", anomaly_type_name(a->type));
+        cJSON_AddStringToObject(item, "severity", severity_name(a->severity));
+        if (a->imsi[0])
+            cJSON_AddStringToObject(item, "imsi", a->imsi);
+        if (a->session_id[0])
+            cJSON_AddStringToObject(item, "session_id", a->session_id);
+        if (a->reservation_id[0])
+            cJSON_AddStringToObject(item, "reservation_id", a->reservation_id);
+        if (a->expected[0])
+            cJSON_AddStringToObject(item, "expected", a->expected);
+        if (a->actual[0])
+            cJSON_AddStringToObject(item, "actual", a->actual);
+        if (a->explanation[0])
+            cJSON_AddStringToObject(item, "explanation", a->explanation);
+        if (a->age_seconds > 0)
+            cJSON_AddNumberToObject(item, "age_seconds",
+                                    (double)a->age_seconds);
+        cJSON_AddItemToArray(anomalies, item);
+    }
+    cJSON_AddItemToObjectCS(recon, "anomalies", anomalies);
+
+    cJSON_AddItemToObjectCS(root, "reconciliation", recon);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) { buf[0] = '\0'; return 0; }
+
+    size_t len = strlen(json_str);
+    if (len >= buflen) {
+        len = buflen - 1;
+        memcpy(buf, json_str, len);
+        buf[len] = '\0';
+    } else {
+        memcpy(buf, json_str, len + 1);
+    }
+    ogs_free(json_str);
+    return len;
+}
+
+static size_t build_global_summary_json(char *buf, size_t buflen)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query;
+    mongoc_cursor_t *cursor;
+    const bson_t *doc;
+    struct timespec ts_start, ts_end;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts_start);
+
+    ocs_recon_global_summary_t summary;
+    memset(&summary, 0, sizeof(summary));
+
+    /* Collect all subscriber IMSIs */
+    char imsi_list[4096][16];
+    int imsi_count = 0;
+
+    query = bson_new();
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)ocs_db_get_subscriber_coll(),
+            query, NULL, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc) && imsi_count < 4096) {
+        ogs_cpystrn(imsi_list[imsi_count],
+                    bson_get_utf8(doc, "imsi"), 16);
+        imsi_count++;
+    }
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    /* Reconcile each subscriber */
+    for (int i = 0; i < imsi_count; i++) {
+        ocs_recon_subscriber_result_t result;
+        if (ocs_reconcile_subscriber(imsi_list[i], &result) != OGS_OK)
+            continue;
+
+        summary.checked_subscribers++;
+        switch (result.status) {
+        case OCS_RECON_SUB_OK:       summary.ok_subscribers++; break;
+        case OCS_RECON_SUB_WARNING:  summary.warning_subscribers++; break;
+        case OCS_RECON_SUB_ERROR:    summary.error_subscribers++; break;
+        case OCS_RECON_SUB_CRITICAL: summary.critical_subscribers++; break;
+        }
+
+        summary.total_anomalies += result.anomaly_count;
+        summary.total_warnings += result.warning_count;
+        summary.total_errors += result.error_count;
+        summary.total_critical += result.critical_count;
+    }
+
+    get_iso_now(summary.checked_at, sizeof(summary.checked_at));
+
+    clock_gettime(CLOCK_MONOTONIC, &ts_end);
+    summary.duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
+                          (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
+
+    /* Build JSON */
+    cJSON *root = cJSON_CreateObject();
+    if (!root) { buf[0] = '\0'; return 0; }
+
+    cJSON *recon = cJSON_CreateObject();
+    cJSON_AddNumberToObject(recon, "checked_subscribers",
+                            summary.checked_subscribers);
+    cJSON_AddNumberToObject(recon, "ok_subscribers",
+                            summary.ok_subscribers);
+    cJSON_AddNumberToObject(recon, "warning_subscribers",
+                            summary.warning_subscribers);
+    cJSON_AddNumberToObject(recon, "error_subscribers",
+                            summary.error_subscribers);
+    cJSON_AddNumberToObject(recon, "critical_subscribers",
+                            summary.critical_subscribers);
+    cJSON_AddNumberToObject(recon, "total_anomalies",
+                            summary.total_anomalies);
+    cJSON_AddNumberToObject(recon, "total_warnings",
+                            summary.total_warnings);
+    cJSON_AddNumberToObject(recon, "total_errors",
+                            summary.total_errors);
+    cJSON_AddNumberToObject(recon, "total_critical",
+                            summary.total_critical);
+    cJSON_AddStringToObject(recon, "checked_at", summary.checked_at);
+    cJSON_AddNumberToObject(recon, "duration_ms",
+                            (double)summary.duration_ms);
+
+    cJSON_AddItemToObjectCS(root, "reconciliation", recon);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) { buf[0] = '\0'; return 0; }
+
+    size_t len = strlen(json_str);
+    if (len >= buflen) {
+        len = buflen - 1;
+        memcpy(buf, json_str, len);
+        buf[len] = '\0';
+    } else {
+        memcpy(buf, json_str, len + 1);
+    }
+    ogs_free(json_str);
+    return len;
+}
+
+size_t ocs_dump_reconciliation(struct MHD_Connection *connection,
+        char *buf, size_t buflen, size_t page, size_t page_size)
+{
+    if (!buf || buflen == 0) return 0;
+
+    /* Check for ?imsi= query param */
+    const char *imsi = NULL;
+    if (connection)
+        imsi = MHD_lookup_connection_value(connection,
+                                           MHD_GET_ARGUMENT_KIND, "imsi");
+    if (imsi && !*imsi) imsi = NULL;
+
+    /* Also check path-based /reconciliation/{imsi} */
+    /* (MHD handles routing, so imsi comes from query param) */
+
+    if (imsi)
+        return build_subscriber_json(imsi, buf, buflen);
+
+    return build_global_summary_json(buf, buflen);
+}

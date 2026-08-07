@@ -290,6 +290,37 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_gy_lifecycle_activation_budget_exhausted_total",
         .description = "Total candidates blocked by activation budget exhaustion",
     },
+    /* Reconciliation counters */
+    [OCS_METR_GLOB_CTR_RECONCILIATION_RUNS] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_runs_total",
+        .description = "Total reconciliation scans performed",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_SUBSCRIBERS_CHECKED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_subscribers_checked_total",
+        .description = "Total subscribers checked by reconciliation",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_ANOMALIES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_anomalies_total",
+        .description = "Total anomalies detected by reconciliation",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_WARNING] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_warning_total",
+        .description = "Total WARNING anomalies detected",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_ERROR] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_error_total",
+        .description = "Total ERROR anomalies detected",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_CRITICAL] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_critical_total",
+        .description = "Total CRITICAL anomalies detected",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)
