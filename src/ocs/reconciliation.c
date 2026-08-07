@@ -40,6 +40,7 @@
 #include "ocs-context.h"
 #include "ocs-db.h"
 #include "reconciliation.h"
+#include "metrics.h"
 
 #include "sbi/openapi/external/cJSON.h"
 
@@ -1231,6 +1232,21 @@ int ocs_reconcile_subscriber(const char *imsi,
     result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
                           (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
 
+    /* Update metrics */
+    ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_SUBSCRIBERS_CHECKED);
+    if (result->warning_count > 0)
+        ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_WARNING,
+                                    result->warning_count);
+    if (result->error_count > 0)
+        ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_ERROR,
+                                    result->error_count);
+    if (result->critical_count > 0)
+        ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_CRITICAL,
+                                    result->critical_count);
+    if (result->anomaly_count > 0)
+        ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RECONCILIATION_ANOMALIES,
+                                    result->anomaly_count);
+
     /* Cleanup heap-allocated arrays */
     ogs_free(sessions);
     ogs_free(reservations);
@@ -1464,6 +1480,10 @@ static size_t build_global_summary_json(char *buf, size_t buflen)
         memcpy(buf, json_str, len + 1);
     }
     ogs_free(json_str);
+
+    /* Update metrics */
+    ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_RUNS);
+
     return len;
 }
 
