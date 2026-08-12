@@ -86,6 +86,10 @@ typedef enum ocs_metric_type_global_s {
     OCS_METR_GLOB_CTR_RECONCILIATION_WARNING,
     OCS_METR_GLOB_CTR_RECONCILIATION_ERROR,
     OCS_METR_GLOB_CTR_RECONCILIATION_CRITICAL,
+    /* Global reconciliation scanner counters */
+    OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCANS,
+    OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_FAILURES,
+    OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_DURATION,
     _OCS_METR_GLOB_MAX,
 } ocs_metric_type_global_t;
 extern ogs_metrics_inst_t *ocs_metrics_inst_global[_OCS_METR_GLOB_MAX];

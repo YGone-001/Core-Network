@@ -111,7 +111,7 @@ typedef struct ocs_recon_anomaly_s {
     ocs_recon_anomaly_type_t type;
     ocs_recon_severity_t severity;
 
-    char imsi[16];
+    char imsi[64];
     char session_id[256];
     char reservation_id[256];
     char usage_id[256];
@@ -133,7 +133,7 @@ typedef struct ocs_recon_anomaly_s {
  * Subscriber reconciliation result.
  */
 typedef struct ocs_recon_subscriber_result_s {
-    char imsi[16];
+    char imsi[64];
     ocs_recon_subscriber_status_t status;
 
     int balance_count;

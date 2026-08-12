@@ -1,0 +1,102 @@
+/*
+ * Copyright (C) 2026 by YGone
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * Global Reconciliation Scanner — batch orchestration.
+ *
+ * Enumerates all subscribers, batch-reads data, delegates to the
+ * existing per-subscriber reconciliation engine (reconciliation.c).
+ *
+ * READ-ONLY on business data.  No writes to any MongoDB collection.
+ */
+
+#ifndef OCS_RECONCILIATION_SCANNER_H
+#define OCS_RECONCILIATION_SCANNER_H
+
+#include "reconciliation.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Forward declarations */
+struct MHD_Connection;
+
+/* Batch size for subscriber scanning */
+#define OCS_RECON_BATCH_SIZE 100
+
+/* Max subscribers per global scan */
+#define OCS_RECON_MAX_SUBSCRIBERS 65536
+
+/* Scan ID max length */
+#define OCS_RECON_SCAN_ID_LEN 64
+
+/*
+ * Global scan result.
+ */
+typedef struct ocs_recon_scan_result_s {
+    char     scan_id[OCS_RECON_SCAN_ID_LEN];
+    char     started_at[32];
+    char     completed_at[32];
+    int64_t  duration_ms;
+
+    int      subscribers_total;
+    int      subscribers_checked;
+    int      ok_count;
+    int      warning_count;
+    int      error_count;
+    int      critical_count;
+
+    int      anomaly_count;
+    int      warning_anomaly_count;
+    int      error_anomaly_count;
+    int      critical_anomaly_count;
+} ocs_recon_scan_result_t;
+
+/*
+ * Run a full global reconciliation scan.
+ *
+ * Reads all subscribers from ocs_subscribers (or test_db.ocs_subscribers),
+ * then batch-reads related data, and runs the per-subscriber reconciliation
+ * engine for each.
+ *
+ * result: populated with scan summary (must not be NULL).
+ * test_db: if non-NULL, scan this DB instead of production.
+ *
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ * READ-ONLY — no database writes.
+ */
+int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
+                               const char *test_db);
+
+/*
+ * HTTP endpoint handler for /reconciliation/scan.
+ * Triggers a manual global scan and returns JSON result.
+ *
+ * Returns MHD_YES or MHD_NO.
+ */
+size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
+                                     char *buf, size_t buflen,
+                                     size_t page, size_t page_size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OCS_RECONCILIATION_SCANNER_H */

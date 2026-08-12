@@ -321,6 +321,22 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_reconciliation_critical_total",
         .description = "Total CRITICAL anomalies detected",
     },
+    /* Global reconciliation scanner counters */
+    [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCANS] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_global_scans_total",
+        .description = "Total global reconciliation scans performed",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_FAILURES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_global_scan_failures_total",
+        .description = "Total global reconciliation scan failures",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_DURATION] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_global_scan_duration_seconds",
+        .description = "Total global reconciliation scan duration in seconds",
+    },
 };
 
 int ocs_metrics_init_inst_global(void)

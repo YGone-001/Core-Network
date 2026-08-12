@@ -37,6 +37,7 @@
 #include "event-info.h"
 #include "billing-check.h"
 #include "reconciliation.h"
+#include "reconciliation-scanner.h"
 #include "tariff-info.h"
 #include "tariff-check.h"
 #include "session-lifecycle.h"
@@ -113,6 +114,7 @@ int ocs_initialize(void)
     ogs_metrics_register_custom_ep_conn(ocs_dump_event_info, "/event-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_billing_check, "/billing-check");
     ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation, "/reconciliation");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation_scan, "/reconciliation/scan");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_info, "/tariff-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_check, "/tariff-check");
 
