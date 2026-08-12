@@ -48,6 +48,25 @@ typedef enum ocs_recon_anomaly_status_e {
 } ocs_recon_anomaly_status_t;
 
 /*
+ * Stabilization state — tracks anomaly maturity for age-based escalation.
+ *
+ * TRANSIENT:   age <= 300s — may be a transient glitch
+ * CONFIRMED:   age > 300s  — persists beyond grace period
+ * LONG_LIVED:  age > 3600s — long-lived anomaly, likely systemic
+ */
+typedef enum ocs_recon_stabilization_state_e {
+    OCS_RECON_STAB_TRANSIENT = 0,
+    OCS_RECON_STAB_CONFIRMED,
+    OCS_RECON_STAB_LONG_LIVED,
+} ocs_recon_stabilization_state_t;
+
+/*
+ * Age escalation thresholds (seconds).
+ */
+#define OCS_RECON_AGE_CONFIRMED_SECS    300     /* 5 minutes */
+#define OCS_RECON_AGE_LONG_LIVED_SECS   3600    /* 1 hour */
+
+/*
  * Resolution: how many consecutive complete scans an anomaly must be
  * missing before it transitions to RESOLVED.
  */
@@ -60,6 +79,8 @@ typedef struct ocs_recon_anomaly_history_s {
     char     anomaly_id[65];            /* stable SHA-256 hex */
     ocs_recon_anomaly_type_t type;
     ocs_recon_severity_t severity_base; /* severity at first detection */
+    ocs_recon_severity_t severity_effective; /* age-adjusted severity */
+    ocs_recon_stabilization_state_t stabilization_state;
 
     char     imsi[64];
     char     session_id[256];
@@ -67,6 +88,7 @@ typedef struct ocs_recon_anomaly_history_s {
     char     extra_key[256];
 
     ocs_recon_anomaly_status_t status;
+    int64_t  age_seconds;               /* anomaly age (from detection or session) */
     char     first_seen_at[32];         /* ISO-8601 */
     char     last_seen_at[32];          /* ISO-8601 */
     int      observation_count;         /* total times observed */
@@ -114,6 +136,31 @@ int ocs_recon_history_update(const char *scan_id, bool scan_success,
 size_t ocs_dump_reconciliation_history(struct MHD_Connection *connection,
                                         char *buf, size_t buflen,
                                         size_t page, size_t page_size);
+
+/*
+ * Compute effective severity and stabilization state for an anomaly.
+ *
+ * For age-escalated types (currently only GY_ACTIVE_SESSION_WITHOUT_RESERVATION):
+ *   age <= 300s  → effective=WARNING, state=TRANSIENT
+ *   age > 300s   → effective=WARNING, state=CONFIRMED
+ *   age > 3600s  → effective=ERROR,   state=LONG_LIVED
+ *
+ * For all other types:
+ *   effective = base severity, state = TRANSIENT (not age-dependent)
+ *
+ * out_state: if non-NULL, receives the stabilization state.
+ * Returns the effective severity.
+ */
+ocs_recon_severity_t ocs_recon_compute_effective_severity(
+        ocs_recon_anomaly_type_t type,
+        ocs_recon_severity_t severity_base,
+        int64_t age_seconds,
+        ocs_recon_stabilization_state_t *out_state);
+
+/*
+ * Return human-readable name for a stabilization state.
+ */
+const char *ocs_recon_stabilization_state_name(ocs_recon_stabilization_state_t s);
 
 #ifdef __cplusplus
 }

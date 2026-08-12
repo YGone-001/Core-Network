@@ -77,6 +77,51 @@ static const char *anomaly_status_name(ocs_recon_anomaly_status_t s)
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * Stabilization state name
+ * ──────────────────────────────────────────────────────────────────── */
+
+const char *ocs_recon_stabilization_state_name(ocs_recon_stabilization_state_t s)
+{
+    switch (s) {
+    case OCS_RECON_STAB_TRANSIENT:  return "TRANSIENT";
+    case OCS_RECON_STAB_CONFIRMED:  return "CONFIRMED";
+    case OCS_RECON_STAB_LONG_LIVED: return "LONG_LIVED";
+    default: return "UNKNOWN";
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Effective severity computation
+ *
+ * Only GY_ACTIVE_SESSION_WITHOUT_RESERVATION gets age escalation.
+ * All other types use base severity immediately.
+ * ──────────────────────────────────────────────────────────────────── */
+
+ocs_recon_severity_t ocs_recon_compute_effective_severity(
+        ocs_recon_anomaly_type_t type,
+        ocs_recon_severity_t severity_base,
+        int64_t age_seconds,
+        ocs_recon_stabilization_state_t *out_state)
+{
+    if (type == OCS_ANOMALY_GY_ACTIVE_SESSION_WITHOUT_RESERVATION) {
+        if (age_seconds > OCS_RECON_AGE_LONG_LIVED_SECS) {
+            if (out_state) *out_state = OCS_RECON_STAB_LONG_LIVED;
+            return OCS_RECON_ERROR;
+        } else if (age_seconds > OCS_RECON_AGE_CONFIRMED_SECS) {
+            if (out_state) *out_state = OCS_RECON_STAB_CONFIRMED;
+            return OCS_RECON_WARNING;
+        } else {
+            if (out_state) *out_state = OCS_RECON_STAB_TRANSIENT;
+            return OCS_RECON_WARNING;
+        }
+    }
+
+    /* All other types: effective = base, state = TRANSIENT */
+    if (out_state) *out_state = OCS_RECON_STAB_TRANSIENT;
+    return severity_base;
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * BSON read helpers
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -101,6 +146,18 @@ static int bson_get_int32(const bson_t *doc, const char *field)
     return 0;
 }
 
+static int64_t bson_get_int64(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field)) {
+        if (BSON_ITER_HOLDS_INT64(&iter))
+            return bson_iter_int64(&iter);
+        if (BSON_ITER_HOLDS_INT32(&iter))
+            return (int64_t)bson_iter_int32(&iter);
+    }
+    return 0;
+}
+
 /* ────────────────────────────────────────────────────────────────────
  * History record: read from MongoDB
  * ──────────────────────────────────────────────────────────────────── */
@@ -110,11 +167,14 @@ typedef struct {
     char     anomaly_id[65];
     int      type;
     int      severity_base;
+    int      severity_effective;
+    int      stabilization_state;
     char     imsi[64];
     char     session_id[256];
     char     reservation_id[256];
     char     extra_key[256];
     int      status;
+    int64_t  age_seconds;
     char     first_seen_at[32];
     char     last_seen_at[32];
     int      observation_count;
@@ -147,6 +207,8 @@ static bool read_history_record(mongoc_collection_t *coll,
 
         rec->type = bson_get_int32(doc, "type");
         rec->severity_base = bson_get_int32(doc, "severity_base");
+        rec->severity_effective = bson_get_int32(doc, "severity_effective");
+        rec->stabilization_state = bson_get_int32(doc, "stabilization_state");
 
         s = bson_get_utf8(doc, "imsi");
         if (s) ogs_cpystrn(rec->imsi, s, sizeof(rec->imsi));
@@ -158,6 +220,7 @@ static bool read_history_record(mongoc_collection_t *coll,
         if (s) ogs_cpystrn(rec->extra_key, s, sizeof(rec->extra_key));
 
         rec->status = bson_get_int32(doc, "status");
+        rec->age_seconds = bson_get_int64(doc, "age_seconds");
 
         s = bson_get_utf8(doc, "first_seen_at");
         if (s) ogs_cpystrn(rec->first_seen_at, s, sizeof(rec->first_seen_at));
@@ -197,11 +260,14 @@ static void upsert_history_record(mongoc_collection_t *coll,
             "anomaly_id", BCON_UTF8(rec->anomaly_id),
             "type", BCON_INT32(rec->type),
             "severity_base", BCON_INT32(rec->severity_base),
+            "severity_effective", BCON_INT32(rec->severity_effective),
+            "stabilization_state", BCON_INT32(rec->stabilization_state),
             "imsi", BCON_UTF8(rec->imsi),
             "session_id", BCON_UTF8(rec->session_id),
             "reservation_id", BCON_UTF8(rec->reservation_id),
             "extra_key", BCON_UTF8(rec->extra_key),
             "status", BCON_INT32(rec->status),
+            "age_seconds", BCON_INT64(rec->age_seconds),
             "first_seen_at", BCON_UTF8(rec->first_seen_at),
             "last_seen_at", BCON_UTF8(rec->last_seen_at),
             "observation_count", BCON_INT32(rec->observation_count),
@@ -266,6 +332,7 @@ static void upsert_history_record(mongoc_collection_t *coll,
 static void process_anomaly_seen(mongoc_collection_t *coll,
                                   const char *anomaly_id,
                                   int type, int severity_base,
+                                  int64_t age_seconds,
                                   const char *imsi,
                                   const char *session_id,
                                   const char *reservation_id,
@@ -282,6 +349,16 @@ static void process_anomaly_seen(mongoc_collection_t *coll,
         ogs_cpystrn(rec.anomaly_id, anomaly_id, sizeof(rec.anomaly_id));
         rec.type = type;
         rec.severity_base = severity_base;
+        rec.age_seconds = age_seconds;
+
+        /* Compute effective severity and stabilization state */
+        ocs_recon_stabilization_state_t stab;
+        rec.severity_effective = (int)ocs_recon_compute_effective_severity(
+                (ocs_recon_anomaly_type_t)type,
+                (ocs_recon_severity_t)severity_base,
+                age_seconds, &stab);
+        rec.stabilization_state = (int)stab;
+
         if (imsi) ogs_cpystrn(rec.imsi, imsi, sizeof(rec.imsi));
         if (session_id) ogs_cpystrn(rec.session_id, session_id, sizeof(rec.session_id));
         if (reservation_id) ogs_cpystrn(rec.reservation_id, reservation_id, sizeof(rec.reservation_id));
@@ -297,8 +374,10 @@ static void process_anomaly_seen(mongoc_collection_t *coll,
         ogs_cpystrn(rec.last_scan_id, scan_id, sizeof(rec.last_scan_id));
 
         upsert_history_record(coll, &rec);
-        ogs_debug("[history] NEW anomaly %s → OPEN (scan=%s)",
-                  anomaly_id, scan_id);
+        ogs_debug("[history] NEW anomaly %s → OPEN (scan=%s, eff_sev=%s, stab=%s)",
+                  anomaly_id, scan_id,
+                  ocs_recon_severity_name((ocs_recon_severity_t)rec.severity_effective),
+                  ocs_recon_stabilization_state_name(stab));
         return;
     }
 
@@ -315,25 +394,47 @@ static void process_anomaly_seen(mongoc_collection_t *coll,
         rec.reopened_count++;
         rec.consecutive_scans = 1;
         rec.resolution_missing_scans = 0;
+        rec.age_seconds = age_seconds;
         ogs_cpystrn(rec.last_seen_at, now_iso, sizeof(rec.last_seen_at));
         ogs_cpystrn(rec.last_scan_id, scan_id, sizeof(rec.last_scan_id));
         rec.observation_count++;
 
+        /* Recompute effective severity with latest age */
+        ocs_recon_stabilization_state_t stab;
+        rec.severity_effective = (int)ocs_recon_compute_effective_severity(
+                (ocs_recon_anomaly_type_t)rec.type,
+                (ocs_recon_severity_t)rec.severity_base,
+                age_seconds, &stab);
+        rec.stabilization_state = (int)stab;
+
         upsert_history_record(coll, &rec);
-        ogs_info("[history] REOPEN anomaly %s → OPEN (reopened=%d, scan=%s)",
-                 anomaly_id, rec.reopened_count, scan_id);
+        ogs_info("[history] REOPEN anomaly %s → OPEN (reopened=%d, scan=%s, eff_sev=%s, stab=%s)",
+                 anomaly_id, rec.reopened_count, scan_id,
+                 ocs_recon_severity_name((ocs_recon_severity_t)rec.severity_effective),
+                 ocs_recon_stabilization_state_name(stab));
         return;
     }
 
     /* Rule 2: OPEN → still OPEN, update counters */
     rec.observation_count++;
     rec.consecutive_scans++;
+    rec.age_seconds = age_seconds;
     ogs_cpystrn(rec.last_seen_at, now_iso, sizeof(rec.last_seen_at));
     ogs_cpystrn(rec.last_scan_id, scan_id, sizeof(rec.last_scan_id));
 
+    /* Recompute effective severity with latest age */
+    ocs_recon_stabilization_state_t stab;
+    rec.severity_effective = (int)ocs_recon_compute_effective_severity(
+            (ocs_recon_anomaly_type_t)rec.type,
+            (ocs_recon_severity_t)rec.severity_base,
+            age_seconds, &stab);
+    rec.stabilization_state = (int)stab;
+
     upsert_history_record(coll, &rec);
-    ogs_debug("[history] PERSISTING anomaly %s (obs=%d, consec=%d, scan=%s)",
-              anomaly_id, rec.observation_count, rec.consecutive_scans, scan_id);
+    ogs_debug("[history] PERSISTING anomaly %s (obs=%d, consec=%d, scan=%s, eff_sev=%s, stab=%s)",
+              anomaly_id, rec.observation_count, rec.consecutive_scans, scan_id,
+              ocs_recon_severity_name((ocs_recon_severity_t)rec.severity_effective),
+              ocs_recon_stabilization_state_name(stab));
 }
 
 /*
@@ -461,6 +562,7 @@ int ocs_recon_history_update(const char *scan_id, bool scan_success,
 
         process_anomaly_seen(coll, a->anomaly_id,
                 (int)a->type, (int)a->severity,
+                a->age_seconds,
                 a->imsi, a->session_id, a->reservation_id,
                 NULL, /* extra_key not in per-subscriber anomaly */
                 scan_id, now_iso);
@@ -472,6 +574,7 @@ int ocs_recon_history_update(const char *scan_id, bool scan_success,
 
         process_anomaly_seen(coll, a->anomaly_id,
                 (int)a->type, (int)a->severity,
+                0, /* deferred anomalies don't carry age */
                 a->imsi, a->session_id, a->reservation_id,
                 a->usage_id, /* use usage_id as extra_key */
                 scan_id, now_iso);
@@ -578,6 +681,19 @@ static size_t build_history_json(mongoc_collection_t *coll,
         int sev = bson_get_int32(doc, "severity_base");
         cJSON_AddStringToObject(item, "severity_base",
                 ocs_recon_severity_name((ocs_recon_severity_t)sev));
+
+        int sev_eff = bson_get_int32(doc, "severity_effective");
+        cJSON_AddStringToObject(item, "severity_effective",
+                ocs_recon_severity_name((ocs_recon_severity_t)sev_eff));
+
+        int stab = bson_get_int32(doc, "stabilization_state");
+        cJSON_AddStringToObject(item, "stabilization_state",
+                ocs_recon_stabilization_state_name(
+                    (ocs_recon_stabilization_state_t)stab));
+
+        int64_t age = bson_get_int64(doc, "age_seconds");
+        if (age > 0)
+            cJSON_AddNumberToObject(item, "age_seconds", (double)age);
 
         s = bson_get_utf8(doc, "imsi");
         if (s) cJSON_AddStringToObject(item, "imsi", s);
