@@ -127,7 +127,7 @@ typedef struct ocs_recon_anomaly_s {
 /*
  * Max anomalies per subscriber scan.
  */
-#define OCS_RECON_MAX_ANOMALIES 256
+#define OCS_RECON_MAX_ANOMALIES 512
 
 /*
  * Subscriber reconciliation result.
@@ -185,7 +185,7 @@ typedef struct ocs_recon_global_summary_s {
  * Returns OGS_OK on success, OGS_ERROR on query failure.
  */
 int ocs_reconcile_subscriber(const char *imsi,
-        ocs_recon_subscriber_result_t *result);
+        ocs_recon_subscriber_result_t *result, const char *test_db);
 
 /*
  * HTTP endpoint handlers.

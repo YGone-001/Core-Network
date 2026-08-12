@@ -33,12 +33,14 @@
 
 #include <string.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <time.h>
 
 #include "ogs-core.h"
 #include "ogs-crypt.h"
 #include "ocs-context.h"
 #include "ocs-db.h"
+#include "ogs-dbi.h"
 #include "reconciliation.h"
 #include "metrics.h"
 
@@ -50,6 +52,9 @@
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
+
+/* API return cap: max anomalies returned per subscriber (sort-before-truncate) */
+#define OCS_RECON_API_RETURN_CAP 256
 
 /* ────────────────────────────────────────────────────────────────────
  * Anomaly type metadata
@@ -262,6 +267,46 @@ static void add_anomaly(ocs_recon_subscriber_result_t *result,
     case OCS_RECON_ERROR:   result->error_count++;   break;
     case OCS_RECON_CRITICAL: result->critical_count++; break;
     default: break;
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Deterministic anomaly sort
+ *
+ * Order: severity DESC → type ASC → session_id ASC
+ *        → reservation_id ASC → anomaly_id ASC
+ * ──────────────────────────────────────────────────────────────────── */
+
+static int anomaly_comparator(const void *a, const void *b)
+{
+    const ocs_recon_anomaly_t *x = (const ocs_recon_anomaly_t *)a;
+    const ocs_recon_anomaly_t *y = (const ocs_recon_anomaly_t *)b;
+
+    /* Severity: higher severity first (DESC) */
+    if (x->severity != y->severity)
+        return y->severity - x->severity;
+
+    /* Type: ascending by enum value */
+    if (x->type != y->type)
+        return (int)x->type - (int)y->type;
+
+    /* Session ID: lexicographic ascending */
+    int cmp = strcmp(x->session_id, y->session_id);
+    if (cmp != 0) return cmp;
+
+    /* Reservation ID: lexicographic ascending */
+    cmp = strcmp(x->reservation_id, y->reservation_id);
+    if (cmp != 0) return cmp;
+
+    /* Anomaly ID (SHA-256 hex): lexicographic ascending tie-breaker */
+    return strcmp(x->anomaly_id, y->anomaly_id);
+}
+
+static void sort_anomalies(ocs_recon_subscriber_result_t *result)
+{
+    if (result->anomaly_count > 1) {
+        qsort(result->anomalies, result->anomaly_count,
+              sizeof(ocs_recon_anomaly_t), anomaly_comparator);
     }
 }
 
@@ -1028,7 +1073,7 @@ static void check_ro_sms_invariants(
  * ──────────────────────────────────────────────────────────────────── */
 
 int ocs_reconcile_subscriber(const char *imsi,
-        ocs_recon_subscriber_result_t *result)
+        ocs_recon_subscriber_result_t *result, const char *test_db)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query = NULL;
@@ -1036,12 +1081,41 @@ int ocs_reconcile_subscriber(const char *imsi,
     mongoc_cursor_t *cursor = NULL;
     const bson_t *doc = NULL;
     struct timespec ts_start, ts_end;
+    bool use_test_db = (test_db && test_db[0]);
+
+/* Helper: pick test or production collection */
+#define RECON_COLL(prod_getter, test_coll) \
+    (use_test_db ? (const void *)(test_coll) : (prod_getter)())
+
+    /* Test DB collections (created on demand, destroyed at end) */
+    mongoc_collection_t *test_subscriber_coll = NULL;
+    mongoc_collection_t *test_balance_coll = NULL;
+    mongoc_collection_t *test_session_coll = NULL;
+    mongoc_collection_t *test_reservation_coll = NULL;
+    mongoc_collection_t *test_usage_coll = NULL;
+    mongoc_collection_t *test_event_coll = NULL;
 
     if (!result) return OGS_ERROR;
     memset(result, 0, sizeof(*result));
     if (imsi) ogs_cpystrn(result->imsi, imsi, sizeof(result->imsi));
 
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
+
+    if (use_test_db) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        test_subscriber_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_subscribers");
+        test_balance_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_balances");
+        test_session_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_sessions");
+        test_reservation_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_reservations");
+        test_usage_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_usage_records");
+        test_event_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_events");
+    }
 
     /* ── Step 1: Read balance ──────────────────────────────────────── */
     int64_t balance_data_reserved = 0;
@@ -1051,7 +1125,7 @@ int ocs_reconcile_subscriber(const char *imsi,
     ogs_thread_mutex_lock(&ctx->db_lock);
 
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_balance_coll(), query, NULL, NULL);
+            (mongoc_collection_t *)RECON_COLL(ocs_db_get_balance_coll, test_balance_coll), query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc)) {
         result->balance_count++;
@@ -1072,7 +1146,7 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_session_coll(), query, NULL, NULL);
+            (mongoc_collection_t *)RECON_COLL(ocs_db_get_session_coll, test_session_coll), query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc) &&
            sess_count < RECON_MAX_SESSIONS) {
@@ -1123,7 +1197,7 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_reservation_coll(), query, NULL, NULL);
+            (mongoc_collection_t *)RECON_COLL(ocs_db_get_reservation_coll, test_reservation_coll), query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc) &&
            resv_count < RECON_MAX_RESERVATIONS) {
@@ -1156,7 +1230,7 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_usage_coll(), query, NULL, NULL);
+            (mongoc_collection_t *)RECON_COLL(ocs_db_get_usage_coll, test_usage_coll), query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc) &&
            usage_count < RECON_MAX_USAGE) {
@@ -1188,7 +1262,7 @@ int ocs_reconcile_subscriber(const char *imsi,
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
     opts = BCON_NEW("sort", "{", "created_at", BCON_INT32(1), "}");
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_event_coll(), query, opts, NULL);
+            (mongoc_collection_t *)RECON_COLL(ocs_db_get_event_coll, test_event_coll), query, opts, NULL);
 
     while (mongoc_cursor_next(cursor, &doc) &&
            event_count < RECON_MAX_EVENTS) {
@@ -1281,7 +1355,23 @@ int ocs_reconcile_subscriber(const char *imsi,
     check_ro_sms_invariants(usage, usage_count, events, event_count,
                             imsi, result);
 
-    /* ── Step 7: Determine overall status ──────────────────────────── */
+    /* ── Step 7: Sort ALL detected anomalies, then cap returned count ─ */
+    result->anomaly_count = result->total_anomalies_detected;
+
+    /* Storage cap (should never exceed with current add_anomaly guard) */
+    if (result->anomaly_count > OCS_RECON_MAX_ANOMALIES)
+        result->anomaly_count = OCS_RECON_MAX_ANOMALIES;
+
+    /* Sort BEFORE truncating to API return limit */
+    sort_anomalies(result);
+
+    /* API return cap: return top 256 by sorted order, report total */
+    if (result->total_anomalies_detected > OCS_RECON_API_RETURN_CAP)
+        result->anomalies_truncated = true;
+    if (result->anomaly_count > OCS_RECON_API_RETURN_CAP)
+        result->anomaly_count = OCS_RECON_API_RETURN_CAP;
+
+    /* ── Step 8: Determine overall status ──────────────────────────── */
     if (result->critical_count > 0)
         result->status = OCS_RECON_SUB_CRITICAL;
     else if (result->error_count > 0)
@@ -1290,10 +1380,6 @@ int ocs_reconcile_subscriber(const char *imsi,
         result->status = OCS_RECON_SUB_WARNING;
     else
         result->status = OCS_RECON_SUB_OK;
-
-    result->anomaly_count = result->warning_count +
-                            result->error_count +
-                            result->critical_count;
 
     get_iso_now(result->checked_at, sizeof(result->checked_at));
 
@@ -1321,6 +1407,14 @@ int ocs_reconcile_subscriber(const char *imsi,
     ogs_free(reservations);
     ogs_free(usage);
     ogs_free(events);
+
+    /* Cleanup test DB collections */
+    if (test_subscriber_coll) mongoc_collection_destroy(test_subscriber_coll);
+    if (test_balance_coll) mongoc_collection_destroy(test_balance_coll);
+    if (test_session_coll) mongoc_collection_destroy(test_session_coll);
+    if (test_reservation_coll) mongoc_collection_destroy(test_reservation_coll);
+    if (test_usage_coll) mongoc_collection_destroy(test_usage_coll);
+    if (test_event_coll) mongoc_collection_destroy(test_event_coll);
 
     return OGS_OK;
 }
@@ -1358,11 +1452,11 @@ static const char *subscriber_status_name(ocs_recon_subscriber_status_t s)
  * ──────────────────────────────────────────────────────────────────── */
 
 static size_t build_subscriber_json(const char *imsi,
-        char *buf, size_t buflen)
+        char *buf, size_t buflen, const char *test_db)
 {
     ocs_recon_subscriber_result_t result;
 
-    if (ocs_reconcile_subscriber(imsi, &result) != OGS_OK) {
+    if (ocs_reconcile_subscriber(imsi, &result, test_db) != OGS_OK) {
         const char *err = "{\"error\":\"reconciliation query failed\"}";
         size_t len = strlen(err);
         if (len >= buflen) len = buflen - 1;
@@ -1393,8 +1487,9 @@ static size_t build_subscriber_json(const char *imsi,
     cJSON_AddNumberToObject(summary, "usage_record_count",
                             result.usage_record_count);
     cJSON_AddNumberToObject(summary, "event_count", result.event_count);
-    cJSON_AddNumberToObject(summary, "anomaly_count", result.anomaly_count);
-    cJSON_AddNumberToObject(summary, "total_anomalies_detected",
+    cJSON_AddNumberToObject(summary, "anomaly_count_returned",
+                            result.anomaly_count);
+    cJSON_AddNumberToObject(summary, "anomaly_count_total",
                             result.total_anomalies_detected);
     cJSON_AddBoolToObject(summary, "anomalies_truncated",
                           result.anomalies_truncated);
@@ -1450,13 +1545,16 @@ static size_t build_subscriber_json(const char *imsi,
     return len;
 }
 
-static size_t build_global_summary_json(char *buf, size_t buflen)
+static size_t build_global_summary_json(char *buf, size_t buflen,
+                                        const char *test_db)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *query;
     mongoc_cursor_t *cursor;
     const bson_t *doc;
     struct timespec ts_start, ts_end;
+    bool use_test_db = (test_db && test_db[0]);
+    mongoc_collection_t *test_subscriber_coll = NULL;
 
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
 
@@ -1467,11 +1565,19 @@ static size_t build_global_summary_json(char *buf, size_t buflen)
     char imsi_list[4096][16];
     int imsi_count = 0;
 
+    if (use_test_db) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        test_subscriber_coll = mongoc_client_get_collection(
+                client, test_db, "ocs_subscribers");
+    }
+
     query = bson_new();
     ogs_thread_mutex_lock(&ctx->db_lock);
 
     cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)ocs_db_get_subscriber_coll(),
+            (mongoc_collection_t *)(use_test_db ?
+                (const void *)test_subscriber_coll :
+                ocs_db_get_subscriber_coll()),
             query, NULL, NULL);
 
     while (mongoc_cursor_next(cursor, &doc) && imsi_count < 4096) {
@@ -1487,7 +1593,7 @@ static size_t build_global_summary_json(char *buf, size_t buflen)
     /* Reconcile each subscriber */
     for (int i = 0; i < imsi_count; i++) {
         ocs_recon_subscriber_result_t result;
-        if (ocs_reconcile_subscriber(imsi_list[i], &result) != OGS_OK)
+        if (ocs_reconcile_subscriber(imsi_list[i], &result, test_db) != OGS_OK)
             continue;
 
         summary.checked_subscribers++;
@@ -1554,6 +1660,8 @@ static size_t build_global_summary_json(char *buf, size_t buflen)
     }
     ogs_free(json_str);
 
+    if (test_subscriber_coll) mongoc_collection_destroy(test_subscriber_coll);
+
     /* Update metrics */
     ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_RUNS);
 
@@ -1572,11 +1680,15 @@ size_t ocs_dump_reconciliation(struct MHD_Connection *connection,
                                            MHD_GET_ARGUMENT_KIND, "imsi");
     if (imsi && !*imsi) imsi = NULL;
 
-    /* Also check path-based /reconciliation/{imsi} */
-    /* (MHD handles routing, so imsi comes from query param) */
+    /* Check for ?test_db= query param (test isolation) */
+    const char *test_db = NULL;
+    if (connection)
+        test_db = MHD_lookup_connection_value(connection,
+                                              MHD_GET_ARGUMENT_KIND, "test_db");
+    if (test_db && !*test_db) test_db = NULL;
 
     if (imsi)
-        return build_subscriber_json(imsi, buf, buflen);
+        return build_subscriber_json(imsi, buf, buflen, test_db);
 
-    return build_global_summary_json(buf, buflen);
+    return build_global_summary_json(buf, buflen, test_db);
 }
