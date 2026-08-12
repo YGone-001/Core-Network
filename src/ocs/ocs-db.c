@@ -32,6 +32,7 @@ static struct {
         void *reservation;  /* mongoc_collection_t* for ocs_reservations */
         void *event;        /* mongoc_collection_t* for ocs_events */
         void *config;       /* mongoc_collection_t* for ocs_config */
+        void *recon_anomaly; /* mongoc_collection_t* for ocs_reconciliation_anomalies */
     } collection;
 } db_state;
 
@@ -120,12 +121,21 @@ int ocs_db_init(void)
         return OGS_ERROR;
     }
 
+    db_state.collection.recon_anomaly =
+        mongoc_client_get_collection(client, ogs_mongoc()->name,
+                "ocs_reconciliation_anomalies");
+    if (!db_state.collection.recon_anomaly) {
+        ogs_error("Failed to open ocs_reconciliation_anomalies collection");
+        return OGS_ERROR;
+    }
+
     db_state.initialized = true;
 
     ogs_info("[ocs] MongoDB collections initialized: "
              "ocs_sessions, ocs_usage_records, "
              "ocs_subscribers, ocs_balances, ocs_tariff_plans, "
-             "ocs_reservations, ocs_events, ocs_config");
+             "ocs_reservations, ocs_events, ocs_config, "
+             "ocs_reconciliation_anomalies");
 
     return OGS_OK;
 }
@@ -156,6 +166,9 @@ void ocs_db_final(void)
     if (db_state.collection.config)
         mongoc_collection_destroy(
                 (mongoc_collection_t *)db_state.collection.config);
+    if (db_state.collection.recon_anomaly)
+        mongoc_collection_destroy(
+                (mongoc_collection_t *)db_state.collection.recon_anomaly);
 
     db_state.initialized = false;
 }
@@ -360,6 +373,7 @@ void *ocs_db_get_balance_coll(void) { return db_state.collection.balance; }
 void *ocs_db_get_reservation_coll(void) { return db_state.collection.reservation; }
 void *ocs_db_get_event_coll(void) { return db_state.collection.event; }
 void *ocs_db_get_tariff_plan_coll(void) { return db_state.collection.tariff_plan; }
+void *ocs_db_get_recon_anomaly_coll(void) { return db_state.collection.recon_anomaly; }
 
 int ocs_db_list_subscribers(const char *imsi,
         ocs_db_subscriber_t *out, size_t max_out, size_t *total_count)

@@ -39,6 +39,7 @@
 #include "ogs-dbi.h"
 #include "reconciliation.h"
 #include "reconciliation-scanner.h"
+#include "reconciliation-history.h"
 #include "metrics.h"
 
 #include "sbi/openapi/external/cJSON.h"
@@ -75,13 +76,14 @@ static void scanner_iso_now(char *buf, size_t len)
 
 static void generate_scan_id(char *buf, size_t len)
 {
-    time_t now;
+    struct timespec ts;
     struct tm tm;
-    time(&now);
-    gmtime_r(&now, &tm);
-    snprintf(buf, len, "scan-%04d%02d%02d%02d%02d%02d",
+    clock_gettime(CLOCK_REALTIME, &ts);
+    gmtime_r(&ts.tv_sec, &tm);
+    snprintf(buf, len, "scan-%04d%02d%02d%02d%02d%02d%03ld",
              tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-             tm.tm_hour, tm.tm_min, tm.tm_sec);
+             tm.tm_hour, tm.tm_min, tm.tm_sec,
+             ts.tv_nsec / 1000000);
 }
 
 /* ────────────────────────────────────────────────────────────────────
@@ -197,15 +199,10 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
     result->subscribers_total = total_subscribers;
 
     if (total_subscribers == 0) {
-        ogs_info("[scanner] %s No subscribers found", result->scan_id);
-        clock_gettime(CLOCK_MONOTONIC, &ts_end);
-        result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
-                              (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
-        scanner_iso_now(result->completed_at, sizeof(result->completed_at));
-        return OGS_OK;
-    }
-
-    ogs_info("[scanner] %s Starting global scan: %d subscribers, batch_size=%d",
+        ogs_info("[scanner] %s No subscribers found — running deferred checks only",
+                 result->scan_id);
+    } else {
+        ogs_info("[scanner] %s Starting global scan: %d subscribers, batch_size=%d",
              result->scan_id, total_subscribers, OCS_RECON_BATCH_SIZE);
 
     /* Step 2: Process in batches */
@@ -254,13 +251,31 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
             result->warning_anomaly_count += sub_result.warning_count;
             result->error_anomaly_count += sub_result.error_count;
             result->critical_anomaly_count += sub_result.critical_count;
+
+            /* Collect anomalies for history tracking */
+            for (int j = 0; j < sub_result.anomaly_count &&
+                     result->collected_anomaly_count < OCS_RECON_MAX_COLLECTED_ANOMALIES;
+                 j++) {
+                result->collected_anomalies[result->collected_anomaly_count++]
+                    = sub_result.anomalies[j];
+            }
         }
     }
+    } /* end else (total_subscribers > 0) */
 
     /* Step 4: Run deferred global checks */
     run_deferred_checks(result, test_db);
 
-    /* Step 5: Finalize */
+    /* Scan completed successfully */
+    result->success = true;
+
+    /* Step 5: Update anomaly history */
+    ocs_recon_history_update(result->scan_id, result->success,
+            result->collected_anomalies, result->collected_anomaly_count,
+            result->deferred_anomalies, result->deferred_anomaly_count,
+            test_db);
+
+    /* Step 6: Finalize */
     clock_gettime(CLOCK_MONOTONIC, &ts_end);
     result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
                           (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
@@ -838,10 +853,21 @@ size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
                                               "test_db");
     if (test_db && !*test_db) test_db = NULL;
 
-    ocs_recon_scan_result_t result;
-    int rv = ocs_reconcile_global_scan(&result, test_db);
+    /* Heap-allocate: struct is ~9MB due to anomaly arrays */
+    ocs_recon_scan_result_t *result = ogs_calloc(1, sizeof(*result));
+    if (!result) {
+        const char *err = "{\"error\":\"out of memory\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    int rv = ocs_reconcile_global_scan(result, test_db);
 
     if (rv != OGS_OK) {
+        ogs_free(result);
         const char *err = "{\"error\":\"global scan failed\"}";
         size_t len = strlen(err);
         if (len >= buflen) len = buflen - 1;
@@ -850,5 +876,7 @@ size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
         return len;
     }
 
-    return build_scan_json(&result, buf, buflen);
+    size_t ret = build_scan_json(result, buf, buflen);
+    ogs_free(result);
+    return ret;
 }

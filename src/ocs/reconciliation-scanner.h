@@ -70,6 +70,9 @@ typedef struct ocs_recon_deferred_anomaly_s {
 /* Max deferred anomalies per scan */
 #define OCS_RECON_MAX_DEFERRED_ANOMALIES 2048
 
+/* Max subscriber anomalies collected for history tracking */
+#define OCS_RECON_MAX_COLLECTED_ANOMALIES 4096
+
 /*
  * Global scan result.
  */
@@ -78,6 +81,7 @@ typedef struct ocs_recon_scan_result_s {
     char     started_at[32];
     char     completed_at[32];
     int64_t  duration_ms;
+    bool     success;                   /* true if scan completed fully */
 
     int      subscribers_total;
     int      subscribers_checked;
@@ -106,6 +110,11 @@ typedef struct ocs_recon_scan_result_s {
 
     ocs_recon_deferred_anomaly_t
              deferred_anomalies[OCS_RECON_MAX_DEFERRED_ANOMALIES];
+
+    /* Collected per-subscriber anomalies for history tracking (Phase 34.2.3) */
+    int      collected_anomaly_count;
+    ocs_recon_anomaly_t
+             collected_anomalies[OCS_RECON_MAX_COLLECTED_ANOMALIES];
 } ocs_recon_scan_result_t;
 
 /*
