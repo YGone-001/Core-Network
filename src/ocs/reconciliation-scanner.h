@@ -48,6 +48,29 @@ struct MHD_Connection;
 #define OCS_RECON_SCAN_ID_LEN 64
 
 /*
+ * Global deferred check anomaly.
+ * These are cross-subscriber reverse checks that cannot be done per-IMSI.
+ */
+typedef struct ocs_recon_deferred_anomaly_s {
+    char     anomaly_id[65];
+    ocs_recon_anomaly_type_t type;
+    ocs_recon_severity_t severity;
+
+    char     imsi[64];
+    char     session_id[256];
+    char     reservation_id[256];
+    char     usage_id[256];
+    char     event_id[256];
+
+    char     expected[128];
+    char     actual[128];
+    char     explanation[256];
+} ocs_recon_deferred_anomaly_t;
+
+/* Max deferred anomalies per scan */
+#define OCS_RECON_MAX_DEFERRED_ANOMALIES 2048
+
+/*
  * Global scan result.
  */
 typedef struct ocs_recon_scan_result_s {
@@ -63,10 +86,26 @@ typedef struct ocs_recon_scan_result_s {
     int      error_count;
     int      critical_count;
 
+    /* Per-subscriber anomaly totals (from Phase 34.2.1) */
     int      anomaly_count;
     int      warning_anomaly_count;
     int      error_anomaly_count;
     int      critical_anomaly_count;
+
+    /* Deferred global check results (Phase 34.2.2) */
+    int      deferred_anomaly_count;
+    int      deferred_warning_count;
+    int      deferred_error_count;
+    int      deferred_critical_count;
+    bool     deferred_truncated;
+
+    int      orphan_reservations;
+    int      orphan_usage_records;
+    int      orphan_sms_usage;
+    int      session_ref_not_checkable;
+
+    ocs_recon_deferred_anomaly_t
+             deferred_anomalies[OCS_RECON_MAX_DEFERRED_ANOMALIES];
 } ocs_recon_scan_result_t;
 
 /*

@@ -127,14 +127,14 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
         { "ORPHAN_SMS_USAGE", OCS_RECON_WARNING },
 };
 
-static const char *anomaly_type_name(ocs_recon_anomaly_type_t t)
+const char *ocs_recon_anomaly_type_name(ocs_recon_anomaly_type_t t)
 {
     if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX && anomaly_meta[t].name)
         return anomaly_meta[t].name;
     return "UNKNOWN";
 }
 
-static ocs_recon_severity_t anomaly_type_severity(ocs_recon_anomaly_type_t t)
+ocs_recon_severity_t ocs_recon_anomaly_type_severity(ocs_recon_anomaly_type_t t)
 {
     if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
         return anomaly_meta[t].severity;
@@ -199,14 +199,14 @@ static bool bson_get_bool(const bson_t *doc, const char *field)
  * Deterministic: same inputs → same ID across scans.
  * ──────────────────────────────────────────────────────────────────── */
 
-static void compute_anomaly_id(ocs_recon_anomaly_type_t type,
+void ocs_recon_compute_anomaly_id(ocs_recon_anomaly_type_t type,
         const char *imsi, const char *session_id,
         const char *reservation_id, const char *extra_key,
         char out[65])
 {
     ogs_sha256_ctx ctx;
     uint8_t digest[OGS_SHA256_DIGEST_SIZE];
-    const char *name = anomaly_type_name(type);
+    const char *name = ocs_recon_anomaly_type_name(type);
 
     ogs_sha256_init(&ctx);
     ogs_sha256_update(&ctx, (const uint8_t *)name, (uint32_t)strlen(name));
@@ -248,10 +248,10 @@ static void add_anomaly(ocs_recon_subscriber_result_t *result,
     memset(a, 0, sizeof(*a));
 
     a->type = type;
-    a->severity = anomaly_type_severity(type);
+    a->severity = ocs_recon_anomaly_type_severity(type);
     a->age_seconds = age_seconds;
 
-    compute_anomaly_id(type, imsi, session_id, reservation_id,
+    ocs_recon_compute_anomaly_id(type, imsi, session_id, reservation_id,
                        extra_key, a->anomaly_id);
 
     if (imsi) ogs_cpystrn(a->imsi, imsi, sizeof(a->imsi));
@@ -1423,7 +1423,7 @@ int ocs_reconcile_subscriber(const char *imsi,
  * Helper: severity name
  * ──────────────────────────────────────────────────────────────────── */
 
-static const char *severity_name(ocs_recon_severity_t s)
+const char *ocs_recon_severity_name(ocs_recon_severity_t s)
 {
     switch (s) {
     case OCS_RECON_OK:       return "OK";
@@ -1505,8 +1505,8 @@ static size_t build_subscriber_json(const char *imsi,
         const ocs_recon_anomaly_t *a = &result.anomalies[i];
         cJSON *item = cJSON_CreateObject();
         cJSON_AddStringToObject(item, "anomaly_id", a->anomaly_id);
-        cJSON_AddStringToObject(item, "type", anomaly_type_name(a->type));
-        cJSON_AddStringToObject(item, "severity", severity_name(a->severity));
+        cJSON_AddStringToObject(item, "type", ocs_recon_anomaly_type_name(a->type));
+        cJSON_AddStringToObject(item, "severity", ocs_recon_severity_name(a->severity));
         if (a->imsi[0])
             cJSON_AddStringToObject(item, "imsi", a->imsi);
         if (a->session_id[0])

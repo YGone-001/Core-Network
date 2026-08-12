@@ -50,6 +50,10 @@
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
 
+/* Forward declaration */
+static void run_deferred_checks(ocs_recon_scan_result_t *result,
+                                 const char *test_db);
+
 /* ────────────────────────────────────────────────────────────────────
  * ISO time helper
  * ──────────────────────────────────────────────────────────────────── */
@@ -253,7 +257,10 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
         }
     }
 
-    /* Step 4: Finalize */
+    /* Step 4: Run deferred global checks */
+    run_deferred_checks(result, test_db);
+
+    /* Step 5: Finalize */
     clock_gettime(CLOCK_MONOTONIC, &ts_end);
     result->duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
                           (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
@@ -296,6 +303,421 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * Deferred global anomaly checks (Phase 34.2.2)
+ *
+ * These are cross-subscriber reverse checks that cannot be done
+ * per-IMSI.  They scan entire collections looking for orphaned data.
+ *
+ * READ-ONLY on all business collections.
+ * ──────────────────────────────────────────────────────────────────── */
+
+/*
+ * Add a deferred anomaly to the scan result.
+ */
+static void add_deferred_anomaly(ocs_recon_scan_result_t *result,
+        ocs_recon_anomaly_type_t type,
+        const char *imsi, const char *session_id,
+        const char *reservation_id, const char *usage_id,
+        const char *event_id,
+        const char *expected, const char *actual,
+        const char *explanation)
+{
+    if (result->deferred_anomaly_count >= OCS_RECON_MAX_DEFERRED_ANOMALIES) {
+        result->deferred_truncated = true;
+        return;
+    }
+
+    ocs_recon_deferred_anomaly_t *a =
+        &result->deferred_anomalies[result->deferred_anomaly_count];
+
+    ocs_recon_compute_anomaly_id(type, imsi, session_id,
+                                 reservation_id, usage_id,
+                                 a->anomaly_id);
+    a->type = type;
+    a->severity = ocs_recon_anomaly_type_severity(type);
+
+    if (imsi) ogs_cpystrn(a->imsi, imsi, sizeof(a->imsi));
+    if (session_id) ogs_cpystrn(a->session_id, session_id, sizeof(a->session_id));
+    if (reservation_id) ogs_cpystrn(a->reservation_id, reservation_id, sizeof(a->reservation_id));
+    if (usage_id) ogs_cpystrn(a->usage_id, usage_id, sizeof(a->usage_id));
+    if (event_id) ogs_cpystrn(a->event_id, event_id, sizeof(a->event_id));
+    if (expected) ogs_cpystrn(a->expected, expected, sizeof(a->expected));
+    if (actual) ogs_cpystrn(a->actual, actual, sizeof(a->actual));
+    if (explanation) ogs_cpystrn(a->explanation, explanation, sizeof(a->explanation));
+
+    result->deferred_anomaly_count++;
+    switch (a->severity) {
+    case OCS_RECON_WARNING:
+        result->deferred_warning_count++;
+        break;
+    case OCS_RECON_ERROR:
+        result->deferred_error_count++;
+        break;
+    case OCS_RECON_CRITICAL:
+        result->deferred_critical_count++;
+        break;
+    case OCS_RECON_OK:
+    case OCS_RECON_INFO:
+    default:
+        break;
+    }
+}
+
+/*
+ * Helper: get a test collection or production collection.
+ */
+static mongoc_collection_t *get_collection(const char *test_db,
+                                           const char *coll_name,
+                                           void *(*prod_getter)(void))
+{
+    if (test_db && test_db[0]) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        return mongoc_client_get_collection(client, test_db, coll_name);
+    }
+    return (mongoc_collection_t *)prod_getter();
+}
+
+/*
+ * Check 1: ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER
+ *
+ * Scan all ocs_reservations where state=active.
+ * For each, check if the subscriber exists in ocs_subscribers.
+ * If not → ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER (ERROR).
+ *
+ * Definition: A reservation is "orphaned" if its IMSI has no
+ * corresponding document in ocs_subscribers.  This indicates
+ * either a subscriber deletion without reservation cleanup,
+ * or a data corruption event.
+ */
+static void check_orphan_reservations(ocs_recon_scan_result_t *result,
+                                       const char *test_db)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+
+    mongoc_collection_t *res_coll = get_collection(test_db,
+            "ocs_reservations", ocs_db_get_reservation_coll);
+    mongoc_collection_t *sub_coll = get_collection(test_db,
+            "ocs_subscribers", ocs_db_get_subscriber_coll);
+
+    if (!res_coll || !sub_coll) {
+        ogs_error("[scanner] Failed to open collections for orphan reservation check");
+        return;
+    }
+
+    query = BCON_NEW("state", BCON_UTF8("active"));
+    opts = BCON_NEW("sort", "{", "imsi", BCON_INT32(1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(res_coll, query, opts, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        bson_iter_t iter;
+        const char *imsi = NULL;
+        const char *session_id = NULL;
+
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            imsi = bson_iter_utf8(&iter, NULL);
+
+        if (bson_iter_init_find(&iter, doc, "session_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            session_id = bson_iter_utf8(&iter, NULL);
+
+        if (!imsi || !imsi[0]) continue;
+
+        /* Check if subscriber exists */
+        bson_t *sub_query = BCON_NEW("imsi", BCON_UTF8(imsi));
+        mongoc_cursor_t *sub_cursor = mongoc_collection_find_with_opts(
+                sub_coll, sub_query, NULL, NULL);
+        const bson_t *sub_doc = NULL;
+        bool found = mongoc_cursor_next(sub_cursor, &sub_doc);
+        mongoc_cursor_destroy(sub_cursor);
+        bson_destroy(sub_query);
+
+        if (!found) {
+            char explanation[256];
+            snprintf(explanation, sizeof(explanation),
+                     "Active reservation for IMSI=%s session=%s but subscriber not found in ocs_subscribers",
+                     imsi, session_id ? session_id : "(null)");
+
+            add_deferred_anomaly(result,
+                    OCS_ANOMALY_ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER,
+                    imsi, session_id, NULL, NULL, NULL,
+                    "subscriber exists",
+                    "subscriber missing",
+                    explanation);
+
+            result->orphan_reservations++;
+        }
+    }
+
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    if (test_db && res_coll) mongoc_collection_destroy(res_coll);
+    if (test_db && sub_coll) mongoc_collection_destroy(sub_coll);
+}
+
+/*
+ * Check 2: ORPHAN_USAGE_RECORD
+ *
+ * Scan all ocs_usage_records.
+ * For each, verify:
+ *   (a) IMSI exists in ocs_subscribers, AND
+ *   (b) session_id exists in ocs_sessions
+ * If either check fails → ORPHAN_USAGE_RECORD (WARNING).
+ *
+ * Definition: A usage record is "orphaned" if:
+ *   - Its IMSI has no corresponding subscriber, OR
+ *   - Its session_id has no corresponding session document
+ *
+ * This covers both "subscriber deleted but usage remained" and
+ * "session cleaned up but usage record lingered" scenarios.
+ */
+static void check_orphan_usage_records(ocs_recon_scan_result_t *result,
+                                        const char *test_db)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+
+    mongoc_collection_t *usage_coll = get_collection(test_db,
+            "ocs_usage_records", ocs_db_get_usage_coll);
+    mongoc_collection_t *sub_coll = get_collection(test_db,
+            "ocs_subscribers", ocs_db_get_subscriber_coll);
+    mongoc_collection_t *sess_coll = get_collection(test_db,
+            "ocs_sessions", ocs_db_get_session_coll);
+
+    if (!usage_coll || !sub_coll || !sess_coll) {
+        ogs_error("[scanner] Failed to open collections for orphan usage check");
+        return;
+    }
+
+    query = bson_new();
+    opts = BCON_NEW("sort", "{", "imsi", BCON_INT32(1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(usage_coll, query, opts, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        bson_iter_t iter;
+        const char *imsi = NULL;
+        const char *session_id = NULL;
+
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            imsi = bson_iter_utf8(&iter, NULL);
+
+        if (bson_iter_init_find(&iter, doc, "session_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            session_id = bson_iter_utf8(&iter, NULL);
+
+        if (!imsi || !imsi[0]) continue;
+
+        bool sub_missing = false;
+        bool sess_missing = false;
+
+        /* Check (a): subscriber exists */
+        bson_t *sub_query = BCON_NEW("imsi", BCON_UTF8(imsi));
+        mongoc_cursor_t *sub_cursor = mongoc_collection_find_with_opts(
+                sub_coll, sub_query, NULL, NULL);
+        const bson_t *sub_doc = NULL;
+        if (!mongoc_cursor_next(sub_cursor, &sub_doc))
+            sub_missing = true;
+        mongoc_cursor_destroy(sub_cursor);
+        bson_destroy(sub_query);
+
+        /* Check (b): session exists */
+        if (session_id && session_id[0]) {
+            bson_t *sess_query = BCON_NEW("session_id", BCON_UTF8(session_id));
+            mongoc_cursor_t *sess_cursor = mongoc_collection_find_with_opts(
+                    sess_coll, sess_query, NULL, NULL);
+            const bson_t *sess_doc = NULL;
+            if (!mongoc_cursor_next(sess_cursor, &sess_doc))
+                sess_missing = true;
+            mongoc_cursor_destroy(sess_cursor);
+            bson_destroy(sess_query);
+        }
+
+        if (sub_missing || sess_missing) {
+            char explanation[256];
+            snprintf(explanation, sizeof(explanation),
+                     "Usage record IMSI=%s session=%s: subscriber_%s session_%s",
+                     imsi, session_id ? session_id : "(null)",
+                     sub_missing ? "missing" : "ok",
+                     sess_missing ? "missing" : "ok");
+
+            add_deferred_anomaly(result,
+                    OCS_ANOMALY_ORPHAN_USAGE_RECORD,
+                    imsi, session_id, NULL, NULL, NULL,
+                    "subscriber and session exist",
+                    sub_missing ? "subscriber missing" : "session missing",
+                    explanation);
+
+            result->orphan_usage_records++;
+        }
+    }
+
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    if (test_db && usage_coll) mongoc_collection_destroy(usage_coll);
+    if (test_db && sub_coll) mongoc_collection_destroy(sub_coll);
+    if (test_db && sess_coll) mongoc_collection_destroy(sess_coll);
+}
+
+/*
+ * Check 3: ORPHAN_SMS_USAGE
+ *
+ * Scan all ocs_events where event_type relates to SMS.
+ * For each, verify the IMSI exists in ocs_subscribers.
+ * If not → ORPHAN_SMS_USAGE (WARNING).
+ *
+ * Definition: An SMS event is "orphaned" if its IMSI has no
+ * corresponding document in ocs_subscribers.
+ *
+ * SMS events are identified by event_type containing "sms" or "SMS",
+ * or by the presence of sms-related fields (sms_total, sms_used).
+ * We use field presence detection, NOT string matching on event_type.
+ */
+static void check_orphan_sms_usage(ocs_recon_scan_result_t *result,
+                                    const char *test_db)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+
+    mongoc_collection_t *event_coll = get_collection(test_db,
+            "ocs_events", ocs_db_get_event_coll);
+    mongoc_collection_t *sub_coll = get_collection(test_db,
+            "ocs_subscribers", ocs_db_get_subscriber_coll);
+
+    if (!event_coll || !sub_coll) {
+        ogs_error("[scanner] Failed to open collections for orphan SMS check");
+        return;
+    }
+
+    /*
+     * Select events that have SMS-related fields.
+     * This avoids string guessing on event_type.
+     * An event is SMS-related if it has "sms_total" or "sms_used" fields.
+     */
+    query = BCON_NEW("$or", "[",
+        "{", "sms_total", "{", "$exists", BCON_BOOL(true), "}", "}",
+        "{", "sms_used", "{", "$exists", BCON_BOOL(true), "}", "}",
+    "]");
+    opts = BCON_NEW("sort", "{", "imsi", BCON_INT32(1), "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    cursor = mongoc_collection_find_with_opts(event_coll, query, opts, NULL);
+
+    while (mongoc_cursor_next(cursor, &doc)) {
+        bson_iter_t iter;
+        const char *imsi = NULL;
+
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            imsi = bson_iter_utf8(&iter, NULL);
+
+        if (!imsi || !imsi[0]) continue;
+
+        /* Check if subscriber exists */
+        bson_t *sub_query = BCON_NEW("imsi", BCON_UTF8(imsi));
+        mongoc_cursor_t *sub_cursor = mongoc_collection_find_with_opts(
+                sub_coll, sub_query, NULL, NULL);
+        const bson_t *sub_doc = NULL;
+        bool found = mongoc_cursor_next(sub_cursor, &sub_doc);
+        mongoc_cursor_destroy(sub_cursor);
+        bson_destroy(sub_query);
+
+        if (!found) {
+            /* Get event_id for anomaly key */
+            const char *event_id = NULL;
+            if (bson_iter_init_find(&iter, doc, "_id") &&
+                BSON_ITER_HOLDS_OID(&iter)) {
+                const bson_oid_t *oid = bson_iter_oid(&iter);
+                char oid_str[25];
+                bson_oid_to_string(oid, oid_str);
+                event_id = oid_str;
+            }
+
+            char explanation[256];
+            snprintf(explanation, sizeof(explanation),
+                     "SMS event for IMSI=%s but subscriber not found in ocs_subscribers",
+                     imsi);
+
+            add_deferred_anomaly(result,
+                    OCS_ANOMALY_ORPHAN_SMS_USAGE,
+                    imsi, NULL, NULL, NULL, event_id,
+                    "subscriber exists",
+                    "subscriber missing",
+                    explanation);
+
+            result->orphan_sms_usage++;
+        }
+    }
+
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    if (test_db && event_coll) mongoc_collection_destroy(event_coll);
+    if (test_db && sub_coll) mongoc_collection_destroy(sub_coll);
+}
+
+/*
+ * Run all deferred global checks.
+ * Called after per-subscriber scan completes.
+ */
+static void run_deferred_checks(ocs_recon_scan_result_t *result,
+                                 const char *test_db)
+{
+    ogs_info("[scanner] %s Running deferred global checks", result->scan_id);
+
+    check_orphan_reservations(result, test_db);
+    check_orphan_usage_records(result, test_db);
+    check_orphan_sms_usage(result, test_db);
+
+    /*
+     * SESSION_REFERENCES_MISSING_RESERVATION: NOT_CHECKABLE
+     *
+     * This check would require scanning sessions and verifying each
+     * has a matching reservation.  However, the current schema does
+     * not store a reservation reference on the session document.
+     * A session may have zero or multiple reservations (multi-rating-group),
+     * so there is no 1:1 mapping to validate without schema changes.
+     *
+     * Marking as not checkable rather than guessing.
+     */
+    result->session_ref_not_checkable = 1;
+
+    ogs_info("[scanner] %s Deferred checks complete: orphan_res=%d orphan_usage=%d orphan_sms=%d",
+             result->scan_id,
+             result->orphan_reservations,
+             result->orphan_usage_records,
+             result->orphan_sms_usage);
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * HTTP endpoint: GET /reconciliation/scan
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -328,6 +750,60 @@ static size_t build_scan_json(const ocs_recon_scan_result_t *result,
                             result->error_anomaly_count);
     cJSON_AddNumberToObject(scan, "critical_anomalies",
                             result->critical_anomaly_count);
+
+    /* Deferred global check results */
+    cJSON_AddNumberToObject(scan, "deferred_anomaly_count",
+                            result->deferred_anomaly_count);
+    cJSON_AddNumberToObject(scan, "deferred_warning_count",
+                            result->deferred_warning_count);
+    cJSON_AddNumberToObject(scan, "deferred_error_count",
+                            result->deferred_error_count);
+    cJSON_AddNumberToObject(scan, "deferred_critical_count",
+                            result->deferred_critical_count);
+    cJSON_AddBoolToObject(scan, "deferred_truncated",
+                          result->deferred_truncated);
+
+    cJSON_AddNumberToObject(scan, "orphan_reservations",
+                            result->orphan_reservations);
+    cJSON_AddNumberToObject(scan, "orphan_usage_records",
+                            result->orphan_usage_records);
+    cJSON_AddNumberToObject(scan, "orphan_sms_usage",
+                            result->orphan_sms_usage);
+    cJSON_AddNumberToObject(scan, "session_ref_not_checkable",
+                            result->session_ref_not_checkable);
+
+    /* Deferred anomalies detail array */
+    if (result->deferred_anomaly_count > 0) {
+        cJSON *arr = cJSON_CreateArray();
+        for (int i = 0; i < result->deferred_anomaly_count; i++) {
+            const ocs_recon_deferred_anomaly_t *a =
+                &result->deferred_anomalies[i];
+            cJSON *item = cJSON_CreateObject();
+            cJSON_AddStringToObject(item, "anomaly_id", a->anomaly_id);
+            cJSON_AddStringToObject(item, "type",
+                    ocs_recon_anomaly_type_name(a->type));
+            cJSON_AddStringToObject(item, "severity",
+                    ocs_recon_severity_name(a->severity));
+            if (a->imsi[0])
+                cJSON_AddStringToObject(item, "imsi", a->imsi);
+            if (a->session_id[0])
+                cJSON_AddStringToObject(item, "session_id", a->session_id);
+            if (a->reservation_id[0])
+                cJSON_AddStringToObject(item, "reservation_id", a->reservation_id);
+            if (a->usage_id[0])
+                cJSON_AddStringToObject(item, "usage_id", a->usage_id);
+            if (a->event_id[0])
+                cJSON_AddStringToObject(item, "event_id", a->event_id);
+            if (a->expected[0])
+                cJSON_AddStringToObject(item, "expected", a->expected);
+            if (a->actual[0])
+                cJSON_AddStringToObject(item, "actual", a->actual);
+            if (a->explanation[0])
+                cJSON_AddStringToObject(item, "explanation", a->explanation);
+            cJSON_AddItemToArray(arr, item);
+        }
+        cJSON_AddItemToObjectCS(scan, "deferred_anomalies", arr);
+    }
 
     cJSON_AddItemToObjectCS(root, "global_scan", scan);
 

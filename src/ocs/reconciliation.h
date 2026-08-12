@@ -188,6 +188,18 @@ int ocs_reconcile_subscriber(const char *imsi,
         ocs_recon_subscriber_result_t *result, const char *test_db);
 
 /*
+ * Shared utility: anomaly type name and stable ID computation.
+ * Used by both per-subscriber engine and global scanner.
+ */
+const char *ocs_recon_anomaly_type_name(ocs_recon_anomaly_type_t t);
+ocs_recon_severity_t ocs_recon_anomaly_type_severity(ocs_recon_anomaly_type_t t);
+const char *ocs_recon_severity_name(ocs_recon_severity_t s);
+void ocs_recon_compute_anomaly_id(ocs_recon_anomaly_type_t type,
+        const char *imsi, const char *session_id,
+        const char *reservation_id, const char *extra_key,
+        char out[65]);
+
+/*
  * HTTP endpoint handlers.
  */
 size_t ocs_dump_reconciliation(struct MHD_Connection *connection,
