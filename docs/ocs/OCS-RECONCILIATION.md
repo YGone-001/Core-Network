@@ -151,16 +151,42 @@ Each anomaly gets a deterministic SHA-256 based ID:
 SHA256(anomaly_type + imsi + session_id + reservation_id + extra_key)
 ```
 
-Same anomaly across multiple scans always produces the same ID. Verified with10 consecutive scans producing identical IDs.
+### Identity Fields (changes → different ID)
+- anomaly_type, IMSI, session_id, reservation_id, extra_key
+
+### Non-Identity Fields (changes → same ID)
+- severity, expected, actual, explanation, checked_at
+
+### Verified Properties
+- Repeated scan ×10 → identical anomaly_id
+- Session identity change (A→B) → different anomaly_id
+- Reservation identity change (A→B) → different anomaly_id
+- Description-only change (expected/actual) → same anomaly_id
 
 ## Anomaly Truncation
 
-When a subscriber has more than256 anomalies (OCS_RECON_MAX_ANOMALIES):
+When a subscriber has more than 256 anomalies (OCS_RECON_API_RETURN_CAP):
 
-- `anomaly_count`: number of anomalies stored in the response (capped at256)
-- `total_anomalies_detected`: actual total detected (may exceed256)
-- `anomalies_truncated`: `true` if total >256
-- Metrics use `total_anomalies_detected` for accurate counting
+1. All anomalies are detected and stored (up to OCS_RECON_MAX_ANOMALIES=512)
+2. All detected anomalies are sorted deterministically (sort-before-truncate)
+3. Only the top 256 by sorted order are returned
+4. Metrics use `total_anomalies_detected` for accurate counting
+
+API fields:
+- `anomaly_count_returned`: number of anomalies in the response (capped at 256)
+- `anomaly_count_total`: actual total detected (may exceed 256)
+- `anomalies_truncated`: `true` if total > 256
+
+## Deterministic Ordering
+
+Anomalies are sorted by:
+1. Severity DESC (CRITICAL > ERROR > WARNING)
+2. Type ASC (enum value)
+3. Session ID ASC (lexicographic)
+4. Reservation ID ASC (lexicographic)
+5. Anomaly ID ASC (SHA-256 hex, tie-breaker)
+
+This ordering is applied BEFORE truncation to ensure consistent top-256 selection.
 
 ## Metrics
 
@@ -173,48 +199,69 @@ When a subscriber has more than256 anomalies (OCS_RECON_MAX_ANOMALIES):
 | `ocs_reconciliation_error_total` | counter | ERROR anomalies |
 | `ocs_reconciliation_critical_total` | counter | CRITICAL anomalies |
 
-## Runtime-Tested Anomaly Coverage
+## Anomaly Coverage Classification (25 types)
 
-| Anomaly Type | Test | Status |
-|--------------|------|--------|
-| BALANCE_ACCOUNTING_MISMATCH | T2 | RUNTIME_TESTED |
-| BALANCE_RESERVED_MISMATCH | T3 | RUNTIME_TESTED |
-| BALANCE_AVAILABLE_MISMATCH | T4 | RUNTIME_TESTED |
-| ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER | T5 | NOT_CHECKABLE (per-subscriber scan) |
-| ACTIVE_RESERVATION_WITHOUT_SESSION | T6 | RUNTIME_TESTED |
-| SESSION_REFERENCES_MISSING_RESERVATION | T7 | NOT_CHECKABLE (no explicit reservation_id in schema) |
-| ACTIVE_SESSION_WITH_TERMINAL_RESERVATION | T9a/b/c | RUNTIME_TESTED |
-| CLOSED_SESSION_WITH_ACTIVE_RESERVATION | T8 | RUNTIME_TESTED |
-| UNKNOWN_SESSION_STATE | T10 | RUNTIME_TESTED |
-| STUCK_CLOSING_SESSION | T11 | RUNTIME_TESTED |
-| CLOSED_SESSION_INCOMPLETE_LIFECYCLE | T12 | RUNTIME_TESTED |
-| MISSING_LIFECYCLE_EVENT | T13 | RUNTIME_TESTED |
-| DUPLICATE_LIFECYCLE_EVENT | T14 | RUNTIME_TESTED |
-| LIFECYCLE_EVENT_SESSION_MISMATCH | T15 | RUNTIME_TESTED |
-| SAFE_EVENT_ACCOUNTING_MISMATCH | T16 | RUNTIME_TESTED |
-| SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE | T17 | RUNTIME_TESTED |
-| ORPHAN_RECONCILE_ACCOUNTING_MISMATCH | T19 | RUNTIME_TESTED |
-| DUPLICATE_USAGE_RECORD | T20 | RUNTIME_TESTED |
-| ORPHAN_USAGE_RECORD | T21 | DEFERRED |
-| INVALID_USAGE_VALUE | T22 | RUNTIME_TESTED |
-| GY_ACTIVE_SESSION_WITHOUT_RESERVATION | T23 | RUNTIME_TESTED |
-| GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION | T24 | RUNTIME_TESTED |
-| RO_VOICE_NEGATIVE_USAGE | — | NOT_TESTED (no voice fixture) |
-| DUPLICATE_SMS_CHARGE_EVENT | T25 | RUNTIME_TESTED |
-| ORPHAN_SMS_USAGE | T26 | DEFERRED |
+### RUNTIME_TESTED (21)
+
+| Anomaly Type | Test |
+|--------------|------|
+| BALANCE_ACCOUNTING_MISMATCH | T2/T4 |
+| BALANCE_RESERVED_MISMATCH | T3 |
+| BALANCE_AVAILABLE_MISMATCH | T4 |
+| ACTIVE_RESERVATION_WITHOUT_SESSION | T6 |
+| CLOSED_SESSION_WITH_ACTIVE_RESERVATION | T8 |
+| ACTIVE_SESSION_WITH_TERMINAL_RESERVATION | T9 |
+| UNKNOWN_SESSION_STATE | T10 |
+| STUCK_CLOSING_SESSION | T11 |
+| CLOSED_SESSION_INCOMPLETE_LIFECYCLE | T12 |
+| MISSING_LIFECYCLE_EVENT | T13 |
+| DUPLICATE_LIFECYCLE_EVENT | T14 |
+| LIFECYCLE_EVENT_SESSION_MISMATCH | T15 |
+| SAFE_EVENT_ACCOUNTING_MISMATCH | T16 |
+| SESSION_ONLY_UNEXPECTED_ACCOUNTING_WRITE | T17 |
+| ORPHAN_RECONCILE_ACCOUNTING_MISMATCH | T18/T19 |
+| DUPLICATE_USAGE_RECORD | T20 |
+| INVALID_USAGE_VALUE | T22 |
+| GY_ACTIVE_SESSION_WITHOUT_RESERVATION | T23 |
+| GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION | T24 |
+| DUPLICATE_SMS_CHARGE_EVENT | T25 |
+| RO_VOICE_NEGATIVE_USAGE | T27 |
+
+### DEFERRED_TO_GLOBAL_SCAN (3)
+
+| Anomaly Type | Reason |
+|--------------|--------|
+| ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER | Per-subscriber scan cannot find orphan reservations |
+| ORPHAN_USAGE_RECORD | Requires cross-subscriber orphan detection |
+| ORPHAN_SMS_USAGE | Requires cross-subscriber orphan SMS detection |
+
+### NOT_CHECKABLE_WITH_CURRENT_SCHEMA (1)
+
+| Anomaly Type | Reason |
+|--------------|--------|
+| SESSION_REFERENCES_MISSING_RESERVATION | No explicit reservation_id field on session document |
 
 ## Testing
 
 ```bash
-# Run full test suite
+# Run full test suite (isolated test DB: open5gs_reconciliation_test)
 bash misc/tools/test-reconciliation.sh
 
-# Per-subscriber
+# Per-subscriber (production)
 curl -s "http://127.0.0.17:9090/reconciliation?imsi=001" | jq .
+
+# Per-subscriber (test DB override)
+curl -s "http://127.0.0.17:9090/reconciliation?imsi=001&test_db=open5gs_reconciliation_test" | jq .
 
 # Global summary
 curl -s "http://127.0.0.17:9090/reconciliation" | jq .
 ```
+
+### Test Database Isolation
+
+All destructive test fixtures use `open5gs_reconciliation_test` via `?test_db=` query parameter.
+The test script **refuses** to run if `DB=open5gs` (production guard: `REFUSED_PRODUCTION_DATABASE`).
+After tests complete, the test database is dropped via `db.dropDatabase()`.
 
 ## Known Limitations
 

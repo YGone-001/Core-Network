@@ -2321,3 +2321,24 @@ curl -s "http://127.0.0.17:9090/metrics" | grep ocs_reconciliation
 - `ocs_reconciliation_warning_total`
 - `ocs_reconciliation_error_total`
 - `ocs_reconciliation_critical_total`
+
+### 22.7 Test Database Isolation (Phase 34.1.2)
+
+所有 Reconciliation fixture 测试使用隔离数据库 `open5gs_reconciliation_test`，通过 `?test_db=` HTTP 参数实现。
+
+**生产保护：** 测试脚本检测 `DB=open5gs` 时输出 `REFUSED_PRODUCTION_DATABASE` 并退出。
+
+**运行测试：**
+```bash
+# 默认使用隔离 DB
+bash misc/tools/test-reconciliation.sh
+
+# 手动指定测试 DB
+RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
+```
+
+**清理：** 测试完成后自动 `db.dropDatabase()` 删除测试数据库。
+
+**Anomaly ID 稳定性：** 身份字段（type, imsi, session_id, reservation_id, extra_key）决定 ID；非身份字段（severity, expected, actual, explanation）变化不影响 ID。
+
+**排序：** severity DESC → type ASC → session_id ASC → reservation_id ASC → anomaly_id ASC。排序在截断前执行，确保300+异常时返回一致的top256。
