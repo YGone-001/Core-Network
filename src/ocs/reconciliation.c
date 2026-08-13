@@ -85,7 +85,9 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
     [OCS_ANOMALY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION] =
         { "CLOSED_SESSION_WITH_ACTIVE_RESERVATION", OCS_RECON_ERROR },
     [OCS_ANOMALY_ACTIVE_SESSION_WITH_TERMINAL_RESERVATION] =
-        { "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION", OCS_RECON_ERROR },
+        { "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION", OCS_RECON_ERROR },  /* deprecated: false positive */
+    [OCS_ANOMALY_GY_MULTIPLE_ACTIVE_RESERVATIONS] =
+        { "GY_MULTIPLE_ACTIVE_RESERVATIONS", OCS_RECON_ERROR },
 
     [OCS_ANOMALY_UNKNOWN_SESSION_STATE] =
         { "UNKNOWN_SESSION_STATE", OCS_RECON_ERROR },
@@ -543,13 +545,6 @@ static void check_reservation_linking(
  * Invariant R3 — Reservation state vs session state matrix
  * ──────────────────────────────────────────────────────────────────── */
 
-static bool is_terminal_reservation_state(const char *state)
-{
-    return (strcmp(state, "released") == 0 ||
-            strcmp(state, "settled") == 0 ||
-            strcmp(state, "orphaned") == 0);
-}
-
 static void check_reservation_session_state(
         const recon_reservation_t *resv, int resv_count,
         const recon_session_t *sess, int sess_count,
@@ -587,33 +582,9 @@ static void check_reservation_session_state(
         }
     }
 
-    /* Part B: Active session + terminal reservation (released/settled/orphaned) */
-    for (int j = 0; j < sess_count; j++) {
-        if (strcmp(sess[j].state, "active") != 0)
-            continue;
-
-        /* Find any terminal reservation for this session */
-        for (int i = 0; i < resv_count; i++) {
-            if (strcmp(resv[i].session_id, sess[j].session_id) != 0)
-                continue;
-            if (!is_terminal_reservation_state(resv[i].state))
-                continue;
-
-            char expl[512];
-            snprintf(expl, sizeof(expl),
-                     "Active Gy session %s has terminal reservation "
-                     "(state=%s, reserved=%" PRId64 ")",
-                     sess[j].session_id, resv[i].state,
-                     resv[i].reserved_octets);
-            add_anomaly(result,
-                        OCS_ANOMALY_ACTIVE_SESSION_WITH_TERMINAL_RESERVATION,
-                        imsi, sess[j].session_id, resv[i].session_id, NULL,
-                        "active reservation",
-                        resv[i].state,
-                        expl, 0);
-            break;  /* one terminal reservation is enough */
-        }
-    }
+    /* Part B removed: historical settled reservations are NORMAL in Gy
+     * CCR-U cycle. Only active reservation count matters (checked in
+     * Gy-specific invariants below). */
 }
 
 /* ────────────────────────────────────────────────────────────────────
@@ -961,14 +932,31 @@ static void check_gy_invariants(
     for (int i = 0; i < sess_count; i++) {
         if (!sess[i].is_gy) continue;
 
-        bool has_active_reservation = false;
+        /* Count active reservations for this session */
+        int active_resv_count = 0;
         for (int j = 0; j < resv_count; j++) {
             if (strcmp(resv[j].session_id, sess[i].session_id) == 0 &&
                 strcmp(resv[j].state, "active") == 0) {
-                has_active_reservation = true;
-                break;
+                active_resv_count++;
             }
         }
+
+        /* Multiple active reservations (should be at most 1) */
+        if (strcmp(sess[i].state, "active") == 0 && active_resv_count > 1) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Active Gy session %s has %d active reservations "
+                     "(expected at most 1)",
+                     sess[i].session_id, active_resv_count);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_MULTIPLE_ACTIVE_RESERVATIONS,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "at most 1 active reservation",
+                        "multiple active reservations",
+                        expl, 0);
+        }
+
+        bool has_active_reservation = (active_resv_count > 0);
 
         /* Active Gy session without active reservation */
         if (strcmp(sess[i].state, "active") == 0 && !has_active_reservation) {

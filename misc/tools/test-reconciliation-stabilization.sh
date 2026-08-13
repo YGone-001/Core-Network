@@ -150,11 +150,11 @@ echo "  eff_sev=$S2_SEV stab=$S2_STAB"
 cleanup
 
 # ══════════════════════════════════════════════════════════════════
-# S3: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION
-# base=ERROR, effective=ERROR (no downgrade)
+# S3: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION (deprecated, now WARNING)
+# base=WARNING, effective=WARNING
 # ══════════════════════════════════════════════════════════════════
 echo ""
-echo "[S3] ACTIVE_SESSION_WITH_TERMINAL_RESERVATION: base=ERROR, effective=ERROR"
+echo "[S3] ACTIVE_SESSION_WITH_TERMINAL_RESERVATION: base=WARNING, effective=WARNING"
 
 NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 mongo_cmd "db.ocs_subscribers.insertOne({imsi:'S3_TERMINAL01',msisdn:'888TERM01',status:'active',plan_id:'plan_default',created_at:new Date(),updated_at:new Date()})" >/dev/null
@@ -166,7 +166,7 @@ S3_SCAN=$(scan_global)
 S3_BASE=$(history_field "S3_TERMINAL01" "severity_base")
 S3_SEV=$(history_field "S3_TERMINAL01" "severity_effective")
 echo "  base=$S3_BASE eff_sev=$S3_SEV"
-[ "$S3_SEV" = "ERROR" ] && pass "S3 effective=ERROR" || fail "S3 effective" "expected=ERROR got=$S3_SEV"
+[ "$S3_SEV" = "WARNING" ] && pass "S3 effective=WARNING" || fail "S3 effective" "expected=WARNING got=$S3_SEV"
 
 # ── Cleanup ───────────────────────────────────────────────────────
 cleanup

@@ -79,8 +79,9 @@ typedef enum ocs_recon_anomaly_type_e {
     OCS_ANOMALY_ORPHAN_USAGE_RECORD,
     OCS_ANOMALY_INVALID_USAGE_VALUE,
 
-    /* Gy database-side checks (ERROR) */
+    /* Gy database-side checks */
     OCS_ANOMALY_GY_ACTIVE_SESSION_WITHOUT_RESERVATION,
+    OCS_ANOMALY_GY_MULTIPLE_ACTIVE_RESERVATIONS,
     OCS_ANOMALY_GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION,
 
     /* Ro Voice database-side checks (ERROR) */
