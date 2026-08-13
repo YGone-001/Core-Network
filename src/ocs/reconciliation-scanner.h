@@ -118,6 +118,19 @@ typedef struct ocs_recon_scan_result_s {
 } ocs_recon_scan_result_t;
 
 /*
+ * Initialize/finalize the reconciliation scanner (overlap protection).
+ */
+void ocs_recon_scanner_init(void);
+void ocs_recon_scanner_final(void);
+
+/*
+ * Get the last completed scan result (for summary API).
+ * Returns true if a valid last scan exists, false otherwise.
+ * If out is non-NULL and a valid scan exists, copies the result.
+ */
+bool ocs_recon_get_last_scan(ocs_recon_scan_result_t *out);
+
+/*
  * Run a full global reconciliation scan.
  *
  * Reads all subscribers from ocs_subscribers (or test_db.ocs_subscribers),
@@ -127,7 +140,7 @@ typedef struct ocs_recon_scan_result_s {
  * result: populated with scan summary (must not be NULL).
  * test_db: if non-NULL, scan this DB instead of production.
  *
- * Returns OGS_OK on success, OGS_ERROR on failure.
+ * Returns OGS_OK on success, OGS_ERROR on failure (including overlap).
  * READ-ONLY — no database writes.
  */
 int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
@@ -142,6 +155,29 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
 size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
                                      char *buf, size_t buflen,
                                      size_t page, size_t page_size);
+
+/*
+ * HTTP endpoint handler for /reconciliation/anomalies.
+ *
+ * Without ?anomaly_id: returns paginated anomaly list.
+ * With ?anomaly_id=<id>: returns full detail for a single anomaly.
+ *
+ * List query params:
+ *   ?status=OPEN|RESOLVED
+ *   ?severity=WARNING|ERROR|CRITICAL
+ *   ?type=<anomaly_type_name>
+ *   ?imsi=<imsi>
+ *   ?limit=<n>           (default 100, max 1000)
+ *   ?cursor=<token>      (cursor for next page)
+ *   ?test_db=<name>
+ *
+ * Detail query params:
+ *   ?anomaly_id=<id>
+ *   ?test_db=<name>
+ */
+size_t ocs_dump_reconciliation_anomalies(struct MHD_Connection *connection,
+                                          char *buf, size_t buflen,
+                                          size_t page, size_t page_size);
 
 #ifdef __cplusplus
 }

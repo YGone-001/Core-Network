@@ -116,12 +116,16 @@ int ocs_initialize(void)
     ogs_metrics_register_custom_ep_conn(ocs_dump_billing_check, "/billing-check");
     ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation, "/reconciliation");
     ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation_scan, "/reconciliation/scan");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation_anomalies, "/reconciliation/anomalies");
     ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation_history, "/reconciliation/history");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_info, "/tariff-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_check, "/tariff-check");
 
     /* Session lifecycle: init config and register endpoint */
     ocs_session_lifecycle_init();
+
+    /* Reconciliation scanner: init overlap protection */
+    ocs_recon_scanner_init();
     ogs_metrics_register_custom_ep_conn(
             ocs_dump_session_lifecycle_info, "/session-lifecycle-info");
 
@@ -153,6 +157,7 @@ void ocs_terminate(void)
 
     /* Stop lifecycle periodic scan timer */
     ocs_session_lifecycle_final();
+    ocs_recon_scanner_final();
 
     /* Stop metrics update timer */
     if (t_metrics_update) {

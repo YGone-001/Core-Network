@@ -51,9 +51,72 @@
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
 
+/* BSON helper: read UTF-8 field, return empty string if missing */
+static const char *bson_get_utf8(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field) &&
+        BSON_ITER_HOLDS_UTF8(&iter)) {
+        const char *s = bson_iter_utf8(&iter, NULL);
+        return s ? s : "";
+    }
+    return "";
+}
+
+/* BSON helper: read int32 field, return 0 if missing */
+static int32_t bson_get_int32(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field) &&
+        BSON_ITER_HOLDS_INT32(&iter))
+        return bson_iter_int32(&iter);
+    return 0;
+}
+
+/* BSON helper: read int64 field, return 0 if missing */
+static int64_t bson_get_int64(const bson_t *doc, const char *field)
+{
+    bson_iter_t iter;
+    if (bson_iter_init_find(&iter, doc, field) &&
+        BSON_ITER_HOLDS_INT64(&iter))
+        return bson_iter_int64(&iter);
+    return 0;
+}
+
 /* Forward declaration */
 static void run_deferred_checks(ocs_recon_scan_result_t *result,
                                  const char *test_db);
+
+/* ────────────────────────────────────────────────────────────────────
+ * Overlap protection — prevent concurrent scans
+ * ──────────────────────────────────────────────────────────────────── */
+
+static ogs_thread_mutex_t scan_lock;
+static bool scan_in_progress = false;
+static ocs_recon_scan_result_t last_scan_result;
+static bool last_scan_valid = false;
+
+void ocs_recon_scanner_init(void)
+{
+    ogs_thread_mutex_init(&scan_lock);
+    scan_in_progress = false;
+    last_scan_valid = false;
+}
+
+void ocs_recon_scanner_final(void)
+{
+    ogs_thread_mutex_destroy(&scan_lock);
+}
+
+bool ocs_recon_get_last_scan(ocs_recon_scan_result_t *out)
+{
+    ogs_thread_mutex_lock(&scan_lock);
+    bool valid = last_scan_valid;
+    if (valid && out)
+        memcpy(out, &last_scan_result, sizeof(*out));
+    ogs_thread_mutex_unlock(&scan_lock);
+    return valid;
+}
 
 /* ────────────────────────────────────────────────────────────────────
  * ISO time helper
@@ -180,6 +243,21 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
     int total_subscribers = 0;
 
     if (!result) return OGS_ERROR;
+
+    /* Overlap protection */
+    ogs_thread_mutex_lock(&scan_lock);
+    if (scan_in_progress) {
+        ogs_thread_mutex_unlock(&scan_lock);
+        ogs_warn("[scanner] Scan skipped — another scan already running");
+        memset(result, 0, sizeof(*result));
+        result->success = false;
+        scanner_iso_now(result->started_at, sizeof(result->started_at));
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_SKIPPED);
+        return OGS_ERROR;
+    }
+    scan_in_progress = true;
+    ogs_thread_mutex_unlock(&scan_lock);
+
     memset(result, 0, sizeof(*result));
 
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
@@ -193,6 +271,10 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
         ogs_error("[scanner] Failed to read subscriber list");
         result->duration_ms = 0;
         scanner_iso_now(result->completed_at, sizeof(result->completed_at));
+        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_FAILURES);
+        ogs_thread_mutex_lock(&scan_lock);
+        scan_in_progress = false;
+        ogs_thread_mutex_unlock(&scan_lock);
         return OGS_ERROR;
     }
 
@@ -312,6 +394,13 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
         ocs_metrics_inst_global_add(
                 OCS_METR_GLOB_CTR_RECONCILIATION_ANOMALIES,
                 result->anomaly_count);
+
+    /* Save last scan result and clear overlap flag */
+    ogs_thread_mutex_lock(&scan_lock);
+    memcpy(&last_scan_result, result, sizeof(last_scan_result));
+    last_scan_valid = true;
+    scan_in_progress = false;
+    ogs_thread_mutex_unlock(&scan_lock);
 
     ogs_free(imsi_list);
     return OGS_OK;
@@ -787,6 +876,32 @@ static size_t build_scan_json(const ocs_recon_scan_result_t *result,
     cJSON_AddNumberToObject(scan, "session_ref_not_checkable",
                             result->session_ref_not_checkable);
 
+    /* by_type breakdown — count anomalies by type */
+    {
+        cJSON *by_type = cJSON_CreateObject();
+        /* Count subscriber anomalies by type */
+        int type_counts[_OCS_ANOMALY_TYPE_MAX];
+        memset(type_counts, 0, sizeof(type_counts));
+        for (int i = 0; i < result->collected_anomaly_count; i++) {
+            int t = (int)result->collected_anomalies[i].type;
+            if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
+                type_counts[t]++;
+        }
+        for (int i = 0; i < result->deferred_anomaly_count; i++) {
+            int t = (int)result->deferred_anomalies[i].type;
+            if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
+                type_counts[t]++;
+        }
+        for (int i = 0; i < _OCS_ANOMALY_TYPE_MAX; i++) {
+            if (type_counts[i] > 0) {
+                cJSON_AddNumberToObject(by_type,
+                        ocs_recon_anomaly_type_name((ocs_recon_anomaly_type_t)i),
+                        type_counts[i]);
+            }
+        }
+        cJSON_AddItemToObjectCS(scan, "by_type", by_type);
+    }
+
     /* Deferred anomalies detail array */
     if (result->deferred_anomaly_count > 0) {
         cJSON *arr = cJSON_CreateArray();
@@ -879,4 +994,808 @@ size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
     size_t ret = build_scan_json(result, buf, buflen);
     ogs_free(result);
     return ret;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Anomaly List API: GET /reconciliation/anomalies
+ *
+ * Cursor-based pagination with deterministic sort:
+ *   severity DESC → type ASC → imsi ASC → session_id ASC →
+ *   reservation_id ASC → anomaly_id ASC
+ * ──────────────────────────────────────────────────────────────────── */
+
+/*
+ * Cursor structure — encodes the sort key of the last item on a page.
+ */
+typedef struct {
+    int  severity;          /* effective severity (int value) */
+    int  type;
+    char imsi[64];
+    char session_id[256];
+    char reservation_id[256];
+    char anomaly_id[65];
+} recon_cursor_t;
+
+/*
+ * Encode cursor to base64 JSON string.
+ */
+static void encode_cursor(const recon_cursor_t *c, char *out, size_t outlen)
+{
+    char json[1024];
+    int n = snprintf(json, sizeof(json),
+            "{\"s\":%d,\"t\":%d,\"i\":\"%s\",\"sid\":\"%s\",\"rid\":\"%s\",\"aid\":\"%s\"}",
+            c->severity, c->type, c->imsi, c->session_id,
+            c->reservation_id, c->anomaly_id);
+    /* Simple base64 encoding */
+    static const char b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int o = 0;
+    for (int j = 0; j + 2 < n && o + 4 < (int)outlen; j += 3) {
+        unsigned int v = ((unsigned char)json[j] << 16) |
+                         ((unsigned char)json[j+1] << 8) |
+                         ((unsigned char)json[j+2]);
+        out[o++] = b64[(v >> 18) & 0x3F];
+        out[o++] = b64[(v >> 12) & 0x3F];
+        out[o++] = b64[(v >> 6) & 0x3F];
+        out[o++] = b64[v & 0x3F];
+    }
+    out[o] = '\0';
+}
+
+/*
+ * Decode cursor from base64 JSON string.
+ * Returns true on success.
+ */
+static bool decode_cursor(const char *b64, recon_cursor_t *c)
+{
+    if (!b64 || !b64[0]) return false;
+    /* Simple base64 decode */
+    static const unsigned char d64[256] = {
+        ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+        ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,['P']=15,
+        ['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,['W']=22,['X']=23,
+        ['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,['d']=29,['e']=30,['f']=31,
+        ['g']=32,['h']=33,['i']=34,['j']=35,['k']=36,['l']=37,['m']=38,['n']=39,
+        ['o']=40,['p']=41,['q']=42,['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,
+        ['w']=48,['x']=49,['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,
+        ['4']=56,['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63,
+    };
+    char json[1024];
+    int o = 0;
+    int len = strlen(b64);
+    for (int j = 0; j + 3 < len && o + 3 < (int)sizeof(json); j += 4) {
+        unsigned int v = (d64[(unsigned char)b64[j]] << 18) |
+                         (d64[(unsigned char)b64[j+1]] << 12) |
+                         (d64[(unsigned char)b64[j+2]] << 6) |
+                          d64[(unsigned char)b64[j+3]];
+        json[o++] = (v >> 16) & 0xFF;
+        json[o++] = (v >> 8) & 0xFF;
+        json[o++] = v & 0xFF;
+    }
+    json[o] = '\0';
+
+    /* Parse JSON */
+    char *p;
+    memset(c, 0, sizeof(*c));
+    p = strstr(json, "\"s\":"); if (p) c->severity = atoi(p + 4);
+    p = strstr(json, "\"t\":"); if (p) c->type = atoi(p + 4);
+    p = strstr(json, "\"i\":\"");
+    if (p) { p += 5; char *q = strchr(p, '"'); if (q) { int n = q-p; if (n>63)n=63; memcpy(c->imsi, p, n); } }
+    p = strstr(json, "\"sid\":\"");
+    if (p) { p += 7; char *q = strchr(p, '"'); if (q) { int n = q-p; if (n>255)n=255; memcpy(c->session_id, p, n); } }
+    p = strstr(json, "\"rid\":\"");
+    if (p) { p += 7; char *q = strchr(p, '"'); if (q) { int n = q-p; if (n>255)n=255; memcpy(c->reservation_id, p, n); } }
+    p = strstr(json, "\"aid\":\"");
+    if (p) { p += 7; char *q = strchr(p, '"'); if (q) { int n = q-p; if (n>64)n=64; memcpy(c->anomaly_id, p, n); } }
+    return true;
+}
+
+/*
+ * Build MongoDB query for cursor-based pagination.
+ *
+ * Sort contract: severity DESC, type ASC, imsi ASC, session_id ASC,
+ *                reservation_id ASC, anomaly_id ASC
+ *
+ * For cursor c, find items that come AFTER c in this sort order.
+ */
+static bson_t *build_cursor_query(const recon_cursor_t *c)
+{
+    bson_t *q = bson_new();
+    if (!c) return q;
+
+    bson_t or_arr;
+    bson_append_array_begin(q, "$or", 3, &or_arr);
+
+    char idx[4];
+
+    /* severity < c->severity (higher value = more severe; DESC means lower values come after) */
+    {
+        bson_t cond;
+        snprintf(idx, sizeof(idx), "0");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_int32(&cond, "severity_effective", 18, c->severity - 1);
+        /* All lower severities come after */
+        bson_t gte;
+        bson_append_document_begin(&cond, "severity_effective", 18, &gte);
+        BSON_APPEND_INT32(&gte, "$lt", c->severity);
+        bson_append_document_end(&cond, &gte);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    /* severity == c->severity AND type > c->type */
+    {
+        bson_t cond, and_arr;
+        snprintf(idx, sizeof(idx), "1");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_array_begin(&cond, "$and", 4, &and_arr);
+        {
+            bson_t e0, se;
+            bson_append_document_begin(&and_arr, "0", -1, &e0);
+            bson_append_document_begin(&e0, "severity_effective", 18, &se);
+            BSON_APPEND_INT32(&se, "$eq", c->severity);
+            bson_append_document_end(&e0, &se);
+            bson_append_document_end(&and_arr, &e0);
+        }
+        {
+            bson_t e1, ty;
+            bson_append_document_begin(&and_arr, "1", -1, &e1);
+            bson_append_document_begin(&e1, "type", 4, &ty);
+            BSON_APPEND_INT32(&ty, "$gt", c->type);
+            bson_append_document_end(&e1, &ty);
+            bson_append_document_end(&and_arr, &e1);
+        }
+        bson_append_array_end(&cond, &and_arr);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    /* severity == AND type == AND imsi > c->imsi */
+    {
+        bson_t cond, and_arr;
+        snprintf(idx, sizeof(idx), "2");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_array_begin(&cond, "$and", 4, &and_arr);
+        {
+            bson_t e;
+            bson_append_document_begin(&and_arr, "0", -1, &e);
+            bson_t se; bson_append_document_begin(&e, "severity_effective", 18, &se);
+            BSON_APPEND_INT32(&se, "$eq", c->severity);
+            bson_append_document_end(&e, &se);
+            bson_append_document_end(&and_arr, &e);
+        }
+        {
+            bson_t e;
+            bson_append_document_begin(&and_arr, "1", -1, &e);
+            bson_t ty; bson_append_document_begin(&e, "type", 4, &ty);
+            BSON_APPEND_INT32(&ty, "$eq", c->type);
+            bson_append_document_end(&e, &ty);
+            bson_append_document_end(&and_arr, &e);
+        }
+        {
+            bson_t e;
+            bson_append_document_begin(&and_arr, "2", -1, &e);
+            bson_t im; bson_append_document_begin(&e, "imsi", 4, &im);
+            BSON_APPEND_UTF8(&im, "$gt", c->imsi);
+            bson_append_document_end(&e, &im);
+            bson_append_document_end(&and_arr, &e);
+        }
+        bson_append_array_end(&cond, &and_arr);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    /* severity == AND type == AND imsi == AND session_id > c->session_id */
+    {
+        bson_t cond, and_arr;
+        snprintf(idx, sizeof(idx), "3");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_array_begin(&cond, "$and", 4, &and_arr);
+        for (int k = 0; k < 3; k++) {
+            bson_t e;
+            snprintf(idx, sizeof(idx), "%d", k);
+            bson_append_document_begin(&and_arr, idx, -1, &e);
+            if (k == 0) {
+                bson_t se; bson_append_document_begin(&e, "severity_effective", 18, &se);
+                BSON_APPEND_INT32(&se, "$eq", c->severity);
+                bson_append_document_end(&e, &se);
+            } else if (k == 1) {
+                bson_t ty; bson_append_document_begin(&e, "type", 4, &ty);
+                BSON_APPEND_INT32(&ty, "$eq", c->type);
+                bson_append_document_end(&e, &ty);
+            } else {
+                bson_t im; bson_append_document_begin(&e, "imsi", 4, &im);
+                BSON_APPEND_UTF8(&im, "$eq", c->imsi);
+                bson_append_document_end(&e, &im);
+            }
+            bson_append_document_end(&and_arr, &e);
+        }
+        {
+            bson_t e;
+            snprintf(idx, sizeof(idx), "3");
+            bson_append_document_begin(&and_arr, idx, -1, &e);
+            bson_t sid; bson_append_document_begin(&e, "session_id", 10, &sid);
+            BSON_APPEND_UTF8(&sid, "$gt", c->session_id);
+            bson_append_document_end(&e, &sid);
+            bson_append_document_end(&and_arr, &e);
+        }
+        bson_append_array_end(&cond, &and_arr);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    /* severity == AND type == AND imsi == AND session_id == AND reservation_id > c->reservation_id */
+    {
+        bson_t cond, and_arr;
+        snprintf(idx, sizeof(idx), "4");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_array_begin(&cond, "$and", 4, &and_arr);
+        bson_t e0; bson_append_document_begin(&and_arr, "0", -1, &e0);
+        bson_t se0; bson_append_document_begin(&e0, "severity_effective", 18, &se0);
+        BSON_APPEND_INT32(&se0, "$eq", c->severity);
+        bson_append_document_end(&e0, &se0);
+        bson_append_document_end(&and_arr, &e0);
+
+        bson_t e1; bson_append_document_begin(&and_arr, "1", -1, &e1);
+        bson_t ty1; bson_append_document_begin(&e1, "type", 4, &ty1);
+        BSON_APPEND_INT32(&ty1, "$eq", c->type);
+        bson_append_document_end(&e1, &ty1);
+        bson_append_document_end(&and_arr, &e1);
+
+        bson_t e2; bson_append_document_begin(&and_arr, "2", -1, &e2);
+        bson_t im2; bson_append_document_begin(&e2, "imsi", 4, &im2);
+        BSON_APPEND_UTF8(&im2, "$eq", c->imsi);
+        bson_append_document_end(&e2, &im2);
+        bson_append_document_end(&and_arr, &e2);
+
+        bson_t e3; bson_append_document_begin(&and_arr, "3", -1, &e3);
+        bson_t sid3; bson_append_document_begin(&e3, "session_id", 10, &sid3);
+        BSON_APPEND_UTF8(&sid3, "$eq", c->session_id);
+        bson_append_document_end(&e3, &sid3);
+        bson_append_document_end(&and_arr, &e3);
+
+        bson_t e4; bson_append_document_begin(&and_arr, "4", -1, &e4);
+        bson_t rid; bson_append_document_begin(&e4, "reservation_id", 14, &rid);
+        BSON_APPEND_UTF8(&rid, "$gt", c->reservation_id);
+        bson_append_document_end(&e4, &rid);
+        bson_append_document_end(&and_arr, &e4);
+
+        bson_append_array_end(&cond, &and_arr);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    /* severity == AND type == AND imsi == AND session_id == AND reservation_id == AND anomaly_id > c->anomaly_id */
+    {
+        bson_t cond, and_arr;
+        snprintf(idx, sizeof(idx), "5");
+        bson_append_document_begin(&or_arr, idx, -1, &cond);
+        bson_append_array_begin(&cond, "$and", 4, &and_arr);
+        bson_t e0; bson_append_document_begin(&and_arr, "0", -1, &e0);
+        bson_t se0; bson_append_document_begin(&e0, "severity_effective", 18, &se0);
+        BSON_APPEND_INT32(&se0, "$eq", c->severity);
+        bson_append_document_end(&e0, &se0);
+        bson_append_document_end(&and_arr, &e0);
+
+        bson_t e1; bson_append_document_begin(&and_arr, "1", -1, &e1);
+        bson_t ty1; bson_append_document_begin(&e1, "type", 4, &ty1);
+        BSON_APPEND_INT32(&ty1, "$eq", c->type);
+        bson_append_document_end(&e1, &ty1);
+        bson_append_document_end(&and_arr, &e1);
+
+        bson_t e2; bson_append_document_begin(&and_arr, "2", -1, &e2);
+        bson_t im2; bson_append_document_begin(&e2, "imsi", 4, &im2);
+        BSON_APPEND_UTF8(&im2, "$eq", c->imsi);
+        bson_append_document_end(&e2, &im2);
+        bson_append_document_end(&and_arr, &e2);
+
+        bson_t e3; bson_append_document_begin(&and_arr, "3", -1, &e3);
+        bson_t sid3; bson_append_document_begin(&e3, "session_id", 10, &sid3);
+        BSON_APPEND_UTF8(&sid3, "$eq", c->session_id);
+        bson_append_document_end(&e3, &sid3);
+        bson_append_document_end(&and_arr, &e3);
+
+        bson_t e4; bson_append_document_begin(&and_arr, "4", -1, &e4);
+        bson_t rid4; bson_append_document_begin(&e4, "reservation_id", 14, &rid4);
+        BSON_APPEND_UTF8(&rid4, "$eq", c->reservation_id);
+        bson_append_document_end(&e4, &rid4);
+        bson_append_document_end(&and_arr, &e4);
+
+        bson_t e5; bson_append_document_begin(&and_arr, "5", -1, &e5);
+        bson_t aid; bson_append_document_begin(&e5, "anomaly_id", 10, &aid);
+        BSON_APPEND_UTF8(&aid, "$gt", c->anomaly_id);
+        bson_append_document_end(&e5, &aid);
+        bson_append_document_end(&and_arr, &e5);
+
+        bson_append_array_end(&cond, &and_arr);
+        bson_append_document_end(&or_arr, &cond);
+    }
+
+    bson_append_array_end(q, &or_arr);
+    return q;
+}
+
+/*
+ * Build sort spec for anomaly list pagination.
+ */
+static bson_t *build_cursor_sort(void)
+{
+    return BCON_NEW("sort", "{",
+        "severity_effective", BCON_INT32(-1),
+        "type", BCON_INT32(1),
+        "imsi", BCON_INT32(1),
+        "session_id", BCON_INT32(1),
+        "reservation_id", BCON_INT32(1),
+        "anomaly_id", BCON_INT32(1),
+    "}");
+}
+
+/*
+ * Add a single anomaly history doc to a cJSON array.
+ */
+static void add_anomaly_doc_to_json(const bson_t *doc, cJSON *arr)
+{
+    cJSON *item = cJSON_CreateObject();
+    const char *s;
+
+    s = bson_get_utf8(doc, "anomaly_id");
+    if (s) cJSON_AddStringToObject(item, "anomaly_id", s);
+
+    int type = bson_get_int32(doc, "type");
+    cJSON_AddStringToObject(item, "type",
+            ocs_recon_anomaly_type_name((ocs_recon_anomaly_type_t)type));
+
+    int sev_base = bson_get_int32(doc, "severity_base");
+    cJSON_AddStringToObject(item, "severity_base",
+            ocs_recon_severity_name((ocs_recon_severity_t)sev_base));
+
+    int sev_eff = bson_get_int32(doc, "severity_effective");
+    cJSON_AddStringToObject(item, "severity_effective",
+            ocs_recon_severity_name((ocs_recon_severity_t)sev_eff));
+
+    int stab = bson_get_int32(doc, "stabilization_state");
+    cJSON_AddStringToObject(item, "stabilization_state",
+            ocs_recon_stabilization_state_name(
+                (ocs_recon_stabilization_state_t)stab));
+
+    int64_t age = bson_get_int64(doc, "age_seconds");
+    if (age > 0)
+        cJSON_AddNumberToObject(item, "age_seconds", (double)age);
+
+    s = bson_get_utf8(doc, "imsi");
+    if (s) cJSON_AddStringToObject(item, "imsi", s);
+    s = bson_get_utf8(doc, "session_id");
+    if (s && s[0]) cJSON_AddStringToObject(item, "session_id", s);
+    s = bson_get_utf8(doc, "reservation_id");
+    if (s && s[0]) cJSON_AddStringToObject(item, "reservation_id", s);
+
+    int status = bson_get_int32(doc, "status");
+    cJSON_AddStringToObject(item, "status",
+            ocs_recon_anomaly_status_name((ocs_recon_anomaly_status_t)status));
+
+    s = bson_get_utf8(doc, "first_seen_at");
+    if (s) cJSON_AddStringToObject(item, "first_seen_at", s);
+    s = bson_get_utf8(doc, "last_seen_at");
+    if (s) cJSON_AddStringToObject(item, "last_seen_at", s);
+
+    cJSON_AddNumberToObject(item, "observation_count",
+            bson_get_int32(doc, "observation_count"));
+    cJSON_AddNumberToObject(item, "consecutive_scans",
+            bson_get_int32(doc, "consecutive_scans"));
+    cJSON_AddNumberToObject(item, "resolution_missing_scans",
+            bson_get_int32(doc, "resolution_missing_scans"));
+
+    s = bson_get_utf8(doc, "resolved_at");
+    if (s && s[0]) cJSON_AddStringToObject(item, "resolved_at", s);
+
+    cJSON_AddNumberToObject(item, "reopened_count",
+            bson_get_int32(doc, "reopened_count"));
+
+    s = bson_get_utf8(doc, "first_scan_id");
+    if (s) cJSON_AddStringToObject(item, "first_scan_id", s);
+    s = bson_get_utf8(doc, "last_scan_id");
+    if (s) cJSON_AddStringToObject(item, "last_scan_id", s);
+
+    cJSON_AddItemToArray(arr, item);
+}
+
+/* Forward declaration for detail handler */
+static size_t ocs_dump_recon_anomaly_detail_internal(struct MHD_Connection *connection,
+                                               char *buf, size_t buflen,
+                                               const char *anomaly_id);
+
+/*
+ * Dispatch: if ?anomaly_id is present, return detail; otherwise list.
+ */
+size_t ocs_dump_reconciliation_anomalies(struct MHD_Connection *connection,
+                                          char *buf, size_t buflen,
+                                          size_t page, size_t page_size)
+{
+    if (!buf || buflen == 0) return 0;
+
+    /* Check if this is a detail request */
+    const char *anomaly_id = NULL;
+    if (connection)
+        anomaly_id = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "anomaly_id");
+    if (anomaly_id && anomaly_id[0])
+        return ocs_dump_recon_anomaly_detail_internal(connection, buf, buflen,
+                anomaly_id);
+
+    const char *status_filter = NULL;
+    const char *severity_filter = NULL;
+    const char *type_filter = NULL;
+    const char *imsi_filter = NULL;
+    const char *cursor_str = NULL;
+    const char *test_db = NULL;
+    int limit = 100;
+
+    if (connection) {
+        status_filter = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "status");
+        severity_filter = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "severity");
+        type_filter = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "type");
+        imsi_filter = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "imsi");
+        cursor_str = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "cursor");
+        test_db = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "test_db");
+
+        const char *limit_str = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "limit");
+        if (limit_str && limit_str[0]) {
+            int v = atoi(limit_str);
+            if (v > 0 && v <= 1000) limit = v;
+        }
+    }
+
+    if (status_filter && !*status_filter) status_filter = NULL;
+    if (severity_filter && !*severity_filter) severity_filter = NULL;
+    if (type_filter && !*type_filter) type_filter = NULL;
+    if (imsi_filter && !*imsi_filter) imsi_filter = NULL;
+    if (cursor_str && !*cursor_str) cursor_str = NULL;
+    if (test_db && !*test_db) test_db = NULL;
+
+    /* Open collection */
+    bool use_test_db = (test_db && test_db[0]);
+    mongoc_collection_t *coll = NULL;
+    if (use_test_db) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        coll = mongoc_client_get_collection(client, test_db,
+                "ocs_reconciliation_anomalies");
+    } else {
+        coll = (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    }
+    if (!coll) {
+        const char *err = "{\"error\":\"failed to open collection\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    /* Build query */
+    bson_t *query = bson_new();
+
+    /* Filter: status */
+    if (status_filter) {
+        if (strcmp(status_filter, "OPEN") == 0)
+            bson_append_int32(query, "status", 6, OCS_RECON_ANOMALY_OPEN);
+        else if (strcmp(status_filter, "RESOLVED") == 0)
+            bson_append_int32(query, "status", 6, OCS_RECON_ANOMALY_RESOLVED);
+    }
+
+    /* Filter: severity */
+    if (severity_filter) {
+        int sv = -1;
+        if (strcmp(severity_filter, "WARNING") == 0) sv = OCS_RECON_WARNING;
+        else if (strcmp(severity_filter, "ERROR") == 0) sv = OCS_RECON_ERROR;
+        else if (strcmp(severity_filter, "CRITICAL") == 0) sv = OCS_RECON_CRITICAL;
+        if (sv >= 0) bson_append_int32(query, "severity_effective", 18, sv);
+    }
+
+    /* Filter: type */
+    if (type_filter) {
+        for (int i = 0; i < _OCS_ANOMALY_TYPE_MAX; i++) {
+            if (strcmp(ocs_recon_anomaly_type_name((ocs_recon_anomaly_type_t)i),
+                       type_filter) == 0) {
+                bson_append_int32(query, "type", 4, i);
+                break;
+            }
+        }
+    }
+
+    /* Filter: imsi */
+    if (imsi_filter) {
+        bson_append_utf8(query, "imsi", 4, imsi_filter, -1);
+    }
+
+    /* Cursor pagination */
+    recon_cursor_t cursor_decoded;
+    if (cursor_str && decode_cursor(cursor_str, &cursor_decoded)) {
+        bson_t *cursor_q = build_cursor_query(&cursor_decoded);
+        /* Merge cursor conditions into query using $and */
+        bson_t and_arr;
+        bson_append_array_begin(query, "$and", 4, &and_arr);
+        {
+            bson_t e0;
+            bson_append_document_begin(&and_arr, "0", -1, &e0);
+            /* Copy existing query fields into e0 */
+            bson_iter_t iter;
+            bson_iter_init(&iter, query);
+            while (bson_iter_next(&iter)) {
+                bson_append_value(&e0, bson_iter_key(&iter), -1,
+                                  bson_iter_value(&iter));
+            }
+            bson_append_document_end(&and_arr, &e0);
+        }
+        {
+            bson_t e1;
+            bson_append_document_begin(&and_arr, "1", -1, &e1);
+            bson_iter_t iter;
+            bson_iter_init(&iter, cursor_q);
+            while (bson_iter_next(&iter)) {
+                bson_append_value(&e1, bson_iter_key(&iter), -1,
+                                  bson_iter_value(&iter));
+            }
+            bson_append_document_end(&and_arr, &e1);
+        }
+        bson_append_array_end(query, &and_arr);
+        bson_destroy(cursor_q);
+    }
+
+    /* Sort and limit */
+    bson_t *sort = build_cursor_sort();
+    bson_t *opts = BCON_NEW(
+        "sort", "{",
+            "severity_effective", BCON_INT32(-1),
+            "type", BCON_INT32(1),
+            "imsi", BCON_INT32(1),
+            "session_id", BCON_INT32(1),
+            "reservation_id", BCON_INT32(1),
+            "anomaly_id", BCON_INT32(1),
+        "}",
+        "limit", BCON_INT64(limit + 1)
+    );
+    bson_destroy(sort);
+
+    ocs_context_t *ctx = ocs_self();
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    mongoc_cursor_t *mcursor = mongoc_collection_find_with_opts(
+            coll, query, opts, NULL);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr = cJSON_CreateArray();
+    int count = 0;
+    const bson_t *doc = NULL;
+    recon_cursor_t next_cursor;
+    bool has_next = false;
+
+    while (mongoc_cursor_next(mcursor, &doc)) {
+        if (count >= limit) {
+            /* We got limit+1 results — there's a next page */
+            has_next = true;
+            break;
+        }
+        add_anomaly_doc_to_json(doc, arr);
+
+        /* Save cursor from this item */
+        next_cursor.severity = bson_get_int32(doc, "severity_effective");
+        next_cursor.type = bson_get_int32(doc, "type");
+        const char *s;
+        s = bson_get_utf8(doc, "imsi");
+        if (s) ogs_cpystrn(next_cursor.imsi, s, sizeof(next_cursor.imsi));
+        s = bson_get_utf8(doc, "session_id");
+        if (s) ogs_cpystrn(next_cursor.session_id, s, sizeof(next_cursor.session_id));
+        s = bson_get_utf8(doc, "reservation_id");
+        if (s) ogs_cpystrn(next_cursor.reservation_id, s, sizeof(next_cursor.reservation_id));
+        s = bson_get_utf8(doc, "anomaly_id");
+        if (s) ogs_cpystrn(next_cursor.anomaly_id, s, sizeof(next_cursor.anomaly_id));
+
+        count++;
+    }
+
+    mongoc_cursor_destroy(mcursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    cJSON_AddNumberToObject(root, "total", count);
+    cJSON_AddItemToObjectCS(root, "anomalies", arr);
+
+    if (has_next) {
+        char cursor_buf[1024];
+        encode_cursor(&next_cursor, cursor_buf, sizeof(cursor_buf));
+        cJSON_AddStringToObject(root, "next_cursor", cursor_buf);
+    }
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) { buf[0] = '\0'; if (use_test_db) mongoc_collection_destroy(coll); return 0; }
+
+    size_t len = strlen(json_str);
+    if (len >= buflen) {
+        len = buflen - 1;
+        memcpy(buf, json_str, len);
+        buf[len] = '\0';
+    } else {
+        memcpy(buf, json_str, len + 1);
+    }
+    ogs_free(json_str);
+
+    if (use_test_db) mongoc_collection_destroy(coll);
+    return len;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Anomaly Detail: internal handler (called from anomalies dispatcher)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static size_t ocs_dump_recon_anomaly_detail_internal(struct MHD_Connection *connection,
+                                               char *buf, size_t buflen,
+                                               const char *anomaly_id)
+{
+    if (!buf || buflen == 0) return 0;
+
+    const char *test_db = NULL;
+    if (connection)
+        test_db = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "test_db");
+    if (test_db && !*test_db) test_db = NULL;
+
+    if (!anomaly_id || !anomaly_id[0]) {
+        const char *err = "{\"error\":\"anomaly_id required\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    bool use_test_db = (test_db && test_db[0]);
+    mongoc_collection_t *coll = NULL;
+    if (use_test_db) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        coll = mongoc_client_get_collection(client, test_db,
+                "ocs_reconciliation_anomalies");
+    } else {
+        coll = (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    }
+    if (!coll) {
+        const char *err = "{\"error\":\"failed to open collection\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    bson_t *query = BCON_NEW("anomaly_id", BCON_UTF8(anomaly_id));
+
+    ocs_context_t *ctx = ocs_self();
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    mongoc_cursor_t *mcursor = mongoc_collection_find_with_opts(
+            coll, query, NULL, NULL);
+    const bson_t *doc = NULL;
+    bool found = mongoc_cursor_next(mcursor, &doc);
+
+    if (!found) {
+        mongoc_cursor_destroy(mcursor);
+        bson_destroy(query);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        if (use_test_db) mongoc_collection_destroy(coll);
+
+        const char *err = "{\"error\":\"anomaly not found\"}";
+        size_t len = strlen(err);
+        if (len >= buflen) len = buflen - 1;
+        memcpy(buf, err, len);
+        buf[len] = '\0';
+        return len;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *item = cJSON_CreateObject();
+    const char *s;
+
+    s = bson_get_utf8(doc, "anomaly_id");
+    if (s) cJSON_AddStringToObject(item, "anomaly_id", s);
+
+    int type = bson_get_int32(doc, "type");
+    cJSON_AddStringToObject(item, "type",
+            ocs_recon_anomaly_type_name((ocs_recon_anomaly_type_t)type));
+
+    int sev_base = bson_get_int32(doc, "severity_base");
+    cJSON_AddStringToObject(item, "severity_base",
+            ocs_recon_severity_name((ocs_recon_severity_t)sev_base));
+
+    int sev_eff = bson_get_int32(doc, "severity_effective");
+    cJSON_AddStringToObject(item, "severity_effective",
+            ocs_recon_severity_name((ocs_recon_severity_t)sev_eff));
+
+    int stab = bson_get_int32(doc, "stabilization_state");
+    cJSON_AddStringToObject(item, "stabilization_state",
+            ocs_recon_stabilization_state_name(
+                (ocs_recon_stabilization_state_t)stab));
+
+    int64_t age = bson_get_int64(doc, "age_seconds");
+    if (age > 0)
+        cJSON_AddNumberToObject(item, "age_seconds", (double)age);
+
+    s = bson_get_utf8(doc, "imsi");
+    if (s) cJSON_AddStringToObject(item, "imsi", s);
+    s = bson_get_utf8(doc, "session_id");
+    if (s && s[0]) cJSON_AddStringToObject(item, "session_id", s);
+    s = bson_get_utf8(doc, "reservation_id");
+    if (s && s[0]) cJSON_AddStringToObject(item, "reservation_id", s);
+
+    int status = bson_get_int32(doc, "status");
+    cJSON_AddStringToObject(item, "status",
+            ocs_recon_anomaly_status_name((ocs_recon_anomaly_status_t)status));
+
+    s = bson_get_utf8(doc, "first_seen_at");
+    if (s) cJSON_AddStringToObject(item, "first_seen_at", s);
+    s = bson_get_utf8(doc, "last_seen_at");
+    if (s) cJSON_AddStringToObject(item, "last_seen_at", s);
+
+    cJSON_AddNumberToObject(item, "observation_count",
+            bson_get_int32(doc, "observation_count"));
+    cJSON_AddNumberToObject(item, "consecutive_scans",
+            bson_get_int32(doc, "consecutive_scans"));
+    cJSON_AddNumberToObject(item, "resolution_missing_scans",
+            bson_get_int32(doc, "resolution_missing_scans"));
+
+    s = bson_get_utf8(doc, "resolved_at");
+    if (s && s[0]) cJSON_AddStringToObject(item, "resolved_at", s);
+
+    cJSON_AddNumberToObject(item, "reopened_count",
+            bson_get_int32(doc, "reopened_count"));
+
+    s = bson_get_utf8(doc, "first_scan_id");
+    if (s) cJSON_AddStringToObject(item, "first_scan_id", s);
+    s = bson_get_utf8(doc, "last_scan_id");
+    if (s) cJSON_AddStringToObject(item, "last_scan_id", s);
+
+    /* Identity section */
+    cJSON *identity = cJSON_CreateObject();
+    {
+        const char *aid = bson_get_utf8(doc, "anomaly_id");
+        cJSON_AddStringToObject(identity, "anomaly_id", aid);
+    }
+    cJSON_AddStringToObject(identity, "type",
+            ocs_recon_anomaly_type_name((ocs_recon_anomaly_type_t)type));
+    {
+        const char *imsi_val = bson_get_utf8(doc, "imsi");
+        cJSON_AddStringToObject(identity, "imsi", imsi_val);
+    }
+    s = bson_get_utf8(doc, "session_id");
+    if (s && s[0]) cJSON_AddStringToObject(identity, "session_id", s);
+    s = bson_get_utf8(doc, "reservation_id");
+    if (s && s[0]) cJSON_AddStringToObject(identity, "reservation_id", s);
+    cJSON_AddItemToObjectCS(item, "identity", identity);
+
+    cJSON_AddItemToObjectCS(root, "anomaly", item);
+
+    mongoc_cursor_destroy(mcursor);
+    bson_destroy(query);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+
+    if (!json_str) { buf[0] = '\0'; if (use_test_db) mongoc_collection_destroy(coll); return 0; }
+
+    size_t len = strlen(json_str);
+    if (len >= buflen) {
+        len = buflen - 1;
+        memcpy(buf, json_str, len);
+        buf[len] = '\0';
+    } else {
+        memcpy(buf, json_str, len + 1);
+    }
+    ogs_free(json_str);
+
+    if (use_test_db) mongoc_collection_destroy(coll);
+    return len;
 }

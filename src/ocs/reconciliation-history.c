@@ -67,7 +67,7 @@ static void history_iso_now(char *buf, size_t len)
  * Status name helpers
  * ──────────────────────────────────────────────────────────────────── */
 
-static const char *anomaly_status_name(ocs_recon_anomaly_status_t s)
+const char *ocs_recon_anomaly_status_name(ocs_recon_anomaly_status_t s)
 {
     switch (s) {
     case OCS_RECON_ANOMALY_OPEN:     return "OPEN";
@@ -704,7 +704,7 @@ static size_t build_history_json(mongoc_collection_t *coll,
 
         int status = bson_get_int32(doc, "status");
         cJSON_AddStringToObject(item, "status",
-                anomaly_status_name((ocs_recon_anomaly_status_t)status));
+                ocs_recon_anomaly_status_name((ocs_recon_anomaly_status_t)status));
 
         s = bson_get_utf8(doc, "first_seen_at");
         if (s) cJSON_AddStringToObject(item, "first_seen_at", s);

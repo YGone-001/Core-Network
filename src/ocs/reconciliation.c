@@ -42,6 +42,8 @@
 #include "ocs-db.h"
 #include "ogs-dbi.h"
 #include "reconciliation.h"
+#include "reconciliation-history.h"
+#include "reconciliation-scanner.h"
 #include "metrics.h"
 
 #include "sbi/openapi/external/cJSON.h"
@@ -1454,9 +1456,10 @@ static const char *subscriber_status_name(ocs_recon_subscriber_status_t s)
 static size_t build_subscriber_json(const char *imsi,
         char *buf, size_t buflen, const char *test_db)
 {
-    ocs_recon_subscriber_result_t result;
+    ocs_recon_subscriber_result_t *result = ogs_calloc(1, sizeof(*result));
 
-    if (ocs_reconcile_subscriber(imsi, &result, test_db) != OGS_OK) {
+    if (ocs_reconcile_subscriber(imsi, result, test_db) != OGS_OK) {
+        ogs_free(result);
         const char *err = "{\"error\":\"reconciliation query failed\"}";
         size_t len = strlen(err);
         if (len >= buflen) len = buflen - 1;
@@ -1469,40 +1472,40 @@ static size_t build_subscriber_json(const char *imsi,
     if (!root) { buf[0] = '\0'; return 0; }
 
     cJSON *recon = cJSON_CreateObject();
-    cJSON_AddStringToObject(recon, "imsi", result.imsi);
+    cJSON_AddStringToObject(recon, "imsi", result->imsi);
     cJSON_AddStringToObject(recon, "status",
-                            subscriber_status_name(result.status));
+                            subscriber_status_name(result->status));
 
     cJSON *summary = cJSON_CreateObject();
-    cJSON_AddNumberToObject(summary, "balance_count", result.balance_count);
-    cJSON_AddNumberToObject(summary, "session_count", result.session_count);
+    cJSON_AddNumberToObject(summary, "balance_count", result->balance_count);
+    cJSON_AddNumberToObject(summary, "session_count", result->session_count);
     cJSON_AddNumberToObject(summary, "active_session_count",
-                            result.active_session_count);
+                            result->active_session_count);
     cJSON_AddNumberToObject(summary, "closing_session_count",
-                            result.closing_session_count);
+                            result->closing_session_count);
     cJSON_AddNumberToObject(summary, "reservation_count",
-                            result.reservation_count);
+                            result->reservation_count);
     cJSON_AddNumberToObject(summary, "active_reservation_count",
-                            result.active_reservation_count);
+                            result->active_reservation_count);
     cJSON_AddNumberToObject(summary, "usage_record_count",
-                            result.usage_record_count);
-    cJSON_AddNumberToObject(summary, "event_count", result.event_count);
+                            result->usage_record_count);
+    cJSON_AddNumberToObject(summary, "event_count", result->event_count);
     cJSON_AddNumberToObject(summary, "anomaly_count_returned",
-                            result.anomaly_count);
+                            result->anomaly_count);
     cJSON_AddNumberToObject(summary, "anomaly_count_total",
-                            result.total_anomalies_detected);
+                            result->total_anomalies_detected);
     cJSON_AddBoolToObject(summary, "anomalies_truncated",
-                          result.anomalies_truncated);
-    cJSON_AddNumberToObject(summary, "warning_count", result.warning_count);
-    cJSON_AddNumberToObject(summary, "error_count", result.error_count);
-    cJSON_AddNumberToObject(summary, "critical_count", result.critical_count);
-    cJSON_AddStringToObject(summary, "checked_at", result.checked_at);
-    cJSON_AddNumberToObject(summary, "duration_ms", (double)result.duration_ms);
+                          result->anomalies_truncated);
+    cJSON_AddNumberToObject(summary, "warning_count", result->warning_count);
+    cJSON_AddNumberToObject(summary, "error_count", result->error_count);
+    cJSON_AddNumberToObject(summary, "critical_count", result->critical_count);
+    cJSON_AddStringToObject(summary, "checked_at", result->checked_at);
+    cJSON_AddNumberToObject(summary, "duration_ms", (double)result->duration_ms);
     cJSON_AddItemToObjectCS(recon, "summary", summary);
 
     cJSON *anomalies = cJSON_CreateArray();
-    for (int i = 0; i < result.anomaly_count; i++) {
-        const ocs_recon_anomaly_t *a = &result.anomalies[i];
+    for (int i = 0; i < result->anomaly_count; i++) {
+        const ocs_recon_anomaly_t *a = &result->anomalies[i];
         cJSON *item = cJSON_CreateObject();
         cJSON_AddStringToObject(item, "anomaly_id", a->anomaly_id);
         cJSON_AddStringToObject(item, "type", ocs_recon_anomaly_type_name(a->type));
@@ -1542,6 +1545,7 @@ static size_t build_subscriber_json(const char *imsi,
         memcpy(buf, json_str, len + 1);
     }
     ogs_free(json_str);
+    ogs_free(result);
     return len;
 }
 
@@ -1549,106 +1553,110 @@ static size_t build_global_summary_json(char *buf, size_t buflen,
                                         const char *test_db)
 {
     ocs_context_t *ctx = ocs_self();
-    bson_t *query;
-    mongoc_cursor_t *cursor;
-    const bson_t *doc;
-    struct timespec ts_start, ts_end;
     bool use_test_db = (test_db && test_db[0]);
-    mongoc_collection_t *test_subscriber_coll = NULL;
 
-    clock_gettime(CLOCK_MONOTONIC, &ts_start);
-
-    ocs_recon_global_summary_t summary;
-    memset(&summary, 0, sizeof(summary));
-
-    /* Collect all subscriber IMSIs */
-    char imsi_list[4096][16];
-    int imsi_count = 0;
-
+    /* Query anomaly history for status counts */
+    int open_count = 0, resolved_count = 0;
+    mongoc_collection_t *hist_coll = NULL;
     if (use_test_db) {
         mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
-        test_subscriber_coll = mongoc_client_get_collection(
-                client, test_db, "ocs_subscribers");
+        hist_coll = mongoc_client_get_collection(client, test_db,
+                "ocs_reconciliation_anomalies");
+    } else {
+        hist_coll = (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
     }
+    if (hist_coll) {
+        bson_t *open_q = BCON_NEW("status", BCON_INT32(OCS_RECON_ANOMALY_OPEN));
+        bson_t *res_q = BCON_NEW("status", BCON_INT32(OCS_RECON_ANOMALY_RESOLVED));
 
-    query = bson_new();
-    ogs_thread_mutex_lock(&ctx->db_lock);
+        ogs_thread_mutex_lock(&ctx->db_lock);
 
-    cursor = mongoc_collection_find_with_opts(
-            (mongoc_collection_t *)(use_test_db ?
-                (const void *)test_subscriber_coll :
-                ocs_db_get_subscriber_coll()),
-            query, NULL, NULL);
+        mongoc_cursor_t *oc = mongoc_collection_find_with_opts(hist_coll, open_q, NULL, NULL);
+        const bson_t *od = NULL;
+        while (mongoc_cursor_next(oc, &od)) open_count++;
+        mongoc_cursor_destroy(oc);
 
-    while (mongoc_cursor_next(cursor, &doc) && imsi_count < 4096) {
-        ogs_cpystrn(imsi_list[imsi_count],
-                    bson_get_utf8(doc, "imsi"), 16);
-        imsi_count++;
+        mongoc_cursor_t *rc = mongoc_collection_find_with_opts(hist_coll, res_q, NULL, NULL);
+        const bson_t *rd = NULL;
+        while (mongoc_cursor_next(rc, &rd)) resolved_count++;
+        mongoc_cursor_destroy(rc);
+
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+
+        bson_destroy(open_q);
+        bson_destroy(res_q);
+        if (use_test_db) mongoc_collection_destroy(hist_coll);
     }
-    mongoc_cursor_destroy(cursor);
-    bson_destroy(query);
-
-    ogs_thread_mutex_unlock(&ctx->db_lock);
-
-    /* Reconcile each subscriber */
-    for (int i = 0; i < imsi_count; i++) {
-        ocs_recon_subscriber_result_t result;
-        if (ocs_reconcile_subscriber(imsi_list[i], &result, test_db) != OGS_OK)
-            continue;
-
-        summary.checked_subscribers++;
-        switch (result.status) {
-        case OCS_RECON_SUB_OK:       summary.ok_subscribers++; break;
-        case OCS_RECON_SUB_WARNING:  summary.warning_subscribers++; break;
-        case OCS_RECON_SUB_ERROR:    summary.error_subscribers++; break;
-        case OCS_RECON_SUB_CRITICAL: summary.critical_subscribers++; break;
-        }
-
-        summary.total_anomalies += result.anomaly_count;
-        summary.total_warnings += result.warning_count;
-        summary.total_errors += result.error_count;
-        summary.total_critical += result.critical_count;
-    }
-
-    get_iso_now(summary.checked_at, sizeof(summary.checked_at));
-
-    clock_gettime(CLOCK_MONOTONIC, &ts_end);
-    summary.duration_ms = (ts_end.tv_sec - ts_start.tv_sec) * 1000 +
-                          (ts_end.tv_nsec - ts_start.tv_nsec) / 1000000;
 
     /* Build JSON */
     cJSON *root = cJSON_CreateObject();
     if (!root) { buf[0] = '\0'; return 0; }
 
     cJSON *recon = cJSON_CreateObject();
-    cJSON_AddNumberToObject(recon, "checked_subscribers",
-                            summary.checked_subscribers);
-    cJSON_AddNumberToObject(recon, "ok_subscribers",
-                            summary.ok_subscribers);
-    cJSON_AddNumberToObject(recon, "warning_subscribers",
-                            summary.warning_subscribers);
-    cJSON_AddNumberToObject(recon, "error_subscribers",
-                            summary.error_subscribers);
-    cJSON_AddNumberToObject(recon, "critical_subscribers",
-                            summary.critical_subscribers);
-    cJSON_AddNumberToObject(recon, "total_anomalies",
-                            summary.total_anomalies);
-    cJSON_AddNumberToObject(recon, "total_warnings",
-                            summary.total_warnings);
-    cJSON_AddNumberToObject(recon, "total_errors",
-                            summary.total_errors);
-    cJSON_AddNumberToObject(recon, "total_critical",
-                            summary.total_critical);
-    cJSON_AddStringToObject(recon, "checked_at", summary.checked_at);
-    cJSON_AddNumberToObject(recon, "duration_ms",
-                            (double)summary.duration_ms);
+
+    /* Last scan info (if available from /reconciliation/scan) */
+    /* Heap-allocate: ocs_recon_scan_result_t is ~9MB */
+    {
+        ocs_recon_scan_result_t *last = ogs_calloc(1, sizeof(*last));
+        if (ocs_recon_get_last_scan(last)) {
+            cJSON_AddStringToObject(recon, "scan_id", last->scan_id);
+            cJSON_AddBoolToObject(recon, "scan_success", last->success);
+            cJSON_AddStringToObject(recon, "started_at", last->started_at);
+            cJSON_AddStringToObject(recon, "completed_at", last->completed_at);
+            cJSON_AddNumberToObject(recon, "duration_ms", (double)last->duration_ms);
+            cJSON_AddNumberToObject(recon, "subscribers_checked",
+                                    last->subscribers_checked);
+            cJSON_AddNumberToObject(recon, "ok_subscribers", last->ok_count);
+            cJSON_AddNumberToObject(recon, "warning_subscribers", last->warning_count);
+            cJSON_AddNumberToObject(recon, "error_subscribers", last->error_count);
+            cJSON_AddNumberToObject(recon, "critical_subscribers", last->critical_count);
+            cJSON_AddNumberToObject(recon, "total_anomalies", last->anomaly_count);
+            cJSON_AddNumberToObject(recon, "warning", last->warning_anomaly_count);
+            cJSON_AddNumberToObject(recon, "error", last->error_anomaly_count);
+            cJSON_AddNumberToObject(recon, "critical", last->critical_anomaly_count);
+
+            /* by_type breakdown */
+            {
+                int type_counts[_OCS_ANOMALY_TYPE_MAX];
+                memset(type_counts, 0, sizeof(type_counts));
+                for (int i = 0; i < last->collected_anomaly_count; i++) {
+                    int t = (int)last->collected_anomalies[i].type;
+                    if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
+                        type_counts[t]++;
+                }
+                for (int i = 0; i < last->deferred_anomaly_count; i++) {
+                    int t = (int)last->deferred_anomalies[i].type;
+                    if (t >= 0 && t < _OCS_ANOMALY_TYPE_MAX)
+                        type_counts[t]++;
+                }
+                cJSON *by_type = cJSON_CreateObject();
+                for (int i = 0; i < _OCS_ANOMALY_TYPE_MAX; i++) {
+                    if (type_counts[i] > 0) {
+                        cJSON_AddNumberToObject(by_type,
+                                ocs_recon_anomaly_type_name(
+                                    (ocs_recon_anomaly_type_t)i),
+                                type_counts[i]);
+                    }
+                }
+                cJSON_AddItemToObjectCS(recon, "by_type", by_type);
+            }
+        }
+        ogs_free(last);
+    }
+
+    /* Anomaly counts from history */
+    cJSON_AddNumberToObject(recon, "open_anomalies", open_count);
+    cJSON_AddNumberToObject(recon, "resolved_anomalies", resolved_count);
 
     cJSON_AddItemToObjectCS(root, "reconciliation", recon);
 
     char *json_str = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
 
-    if (!json_str) { buf[0] = '\0'; return 0; }
+    if (!json_str) {
+        buf[0] = '\0';
+        return 0;
+    }
 
     size_t len = strlen(json_str);
     if (len >= buflen) {
@@ -1659,8 +1667,6 @@ static size_t build_global_summary_json(char *buf, size_t buflen,
         memcpy(buf, json_str, len + 1);
     }
     ogs_free(json_str);
-
-    if (test_subscriber_coll) mongoc_collection_destroy(test_subscriber_coll);
 
     /* Update metrics */
     ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_RUNS);

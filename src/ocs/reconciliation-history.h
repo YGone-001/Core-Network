@@ -38,6 +38,7 @@ extern "C" {
 
 /* Forward declarations */
 struct MHD_Connection;
+typedef struct ocs_recon_deferred_anomaly_s ocs_recon_deferred_anomaly_t;
 
 /*
  * Anomaly lifecycle status.
@@ -161,6 +162,11 @@ ocs_recon_severity_t ocs_recon_compute_effective_severity(
  * Return human-readable name for a stabilization state.
  */
 const char *ocs_recon_stabilization_state_name(ocs_recon_stabilization_state_t s);
+
+/*
+ * Return human-readable name for an anomaly status.
+ */
+const char *ocs_recon_anomaly_status_name(ocs_recon_anomaly_status_t s);
 
 #ifdef __cplusplus
 }

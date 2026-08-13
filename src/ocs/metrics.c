@@ -332,10 +332,30 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_reconciliation_global_scan_failures_total",
         .description = "Total global reconciliation scan failures",
     },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_SKIPPED] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_global_scan_skipped_total",
+        .description = "Total global reconciliation scans skipped (already running)",
+    },
     [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_DURATION] = {
         .type = OGS_METRICS_METRIC_TYPE_COUNTER,
         .name = "ocs_reconciliation_global_scan_duration_seconds",
         .description = "Total global reconciliation scan duration in seconds",
+    },
+    [OCS_METR_GLOB_GAUGE_RECONCILIATION_OPEN_ANOMALIES] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
+        .name = "ocs_reconciliation_open_anomalies",
+        .description = "Current number of open reconciliation anomalies",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_NEW_ANOMALIES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_new_anomalies_total",
+        .description = "Total new anomalies detected by reconciliation",
+    },
+    [OCS_METR_GLOB_CTR_RECONCILIATION_RESOLVED_ANOMALIES] = {
+        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+        .name = "ocs_reconciliation_resolved_anomalies_total",
+        .description = "Total anomalies resolved by reconciliation",
     },
 };
 
