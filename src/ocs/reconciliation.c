@@ -1686,12 +1686,8 @@ size_t ocs_dump_reconciliation(struct MHD_Connection *connection,
                                            MHD_GET_ARGUMENT_KIND, "imsi");
     if (imsi && !*imsi) imsi = NULL;
 
-    /* Check for ?test_db= query param (test isolation) */
+    /* Production: always use real DB. test_db is internal-only. */
     const char *test_db = NULL;
-    if (connection)
-        test_db = MHD_lookup_connection_value(connection,
-                                              MHD_GET_ARGUMENT_KIND, "test_db");
-    if (test_db && !*test_db) test_db = NULL;
 
     if (imsi)
         return build_subscriber_json(imsi, buf, buflen, test_db);

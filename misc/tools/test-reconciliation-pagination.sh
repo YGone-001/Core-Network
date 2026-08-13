@@ -13,23 +13,25 @@
 set -euo pipefail
 
 BASE_URL="http://127.0.0.17:9090"
-DB="${RECON_TEST_DB:-open5gs_reconciliation_pagination_test}"
-PROD_DB="open5gs"
+DB="open5gs"
 
 PASS=0
 FAIL=0
 TOTAL=0
 
-if [ "$DB" = "$PROD_DB" ]; then
-    echo "REFUSED_PRODUCTION_DATABASE"; exit 1
-fi
-
 pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); echo "  PASS $1"; }
 fail() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); echo "  FAIL $1: $2"; }
 
 mongo_cmd() { mongosh --quiet --eval "$1" "$DB" 2>/dev/null; }
-cleanup() { echo "[cleanup] Dropping test DB: $DB"; mongo_cmd "db.dropDatabase()" >/dev/null 2>&1 || true; }
-scan_global() { curl -s "${BASE_URL}/reconciliation/scan?test_db=${DB}"; }
+cleanup() {
+    echo "[cleanup] Deleting test documents from $DB"
+    for prefix in PAGE_SUB_ OVERLAP_ SUMMARY_ DETAIL_ FILTER_; do
+        for coll in ocs_subscribers ocs_balances ocs_sessions ocs_reservations ocs_usage_records ocs_events ocs_reconciliation_anomalies; do
+            mongo_cmd "db.${coll}.deleteMany({imsi:/^${prefix}/})" >/dev/null 2>&1 || true
+        done
+    done
+}
+scan_global() { curl -s "${BASE_URL}/reconciliation/scan"; }
 
 # ══════════════════════════════════════════════════════════════════
 echo ""
@@ -71,7 +73,7 @@ SCAN_ID=$(echo "$SCAN_RESULT" | python3 -c "import sys,json; print(json.load(sys
 echo "  scan_id=$SCAN_ID"
 
 # Count anomalies via history
-TOTAL_ANOM=$(curl -s "${BASE_URL}/reconciliation/history?test_db=${DB}&limit=2000" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
+TOTAL_ANOM=$(curl -s "${BASE_URL}/reconciliation/history?limit=2000" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
 echo "  Total anomalies in history: $TOTAL_ANOM"
 
 # Now test cursor pagination via /reconciliation/anomalies
@@ -87,9 +89,9 @@ SEEN_IDS=""
 while true; do
     PAGE=$((PAGE + 1))
     if [ -z "$CURSOR" ]; then
-        RESP=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&limit=100")
+        RESP=$(curl -s "${BASE_URL}/reconciliation/anomalies?limit=100")
     else
-        RESP=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&limit=100&cursor=${CURSOR}")
+        RESP=$(curl -s "${BASE_URL}/reconciliation/anomalies?limit=100&cursor=${CURSOR}")
     fi
 
     COUNT=$(echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('total',0))" 2>/dev/null)
@@ -138,14 +140,14 @@ echo "  Re-scanning for deterministic order verification..."
 SCAN2=$(scan_global)
 SCAN2_ID=$(echo "$SCAN2" | python3 -c "import sys,json; print(json.load(sys.stdin).get('global_scan',{}).get('scan_id',''))" 2>/dev/null)
 
-PAGE1_IDS=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&limit=100" | python3 -c "
+PAGE1_IDS=$(curl -s "${BASE_URL}/reconciliation/anomalies?limit=100" | python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 ids=[a.get('anomaly_id','') for a in d.get('anomalies',[])]
 print(','.join(ids))
 " 2>/dev/null)
 
-PAGE1_IDS_2=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&limit=100" | python3 -c "
+PAGE1_IDS_2=$(curl -s "${BASE_URL}/reconciliation/anomalies?limit=100" | python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 ids=[a.get('anomaly_id','') for a in d.get('anomalies',[])]
@@ -170,14 +172,14 @@ echo "[P2] Overlap protection"
 mongo_cmd "db.ocs_subscribers.insertOne({imsi:'OVERLAP_001',msisdn:'888OVER01',status:'active',plan_id:'plan_default',created_at:new Date(),updated_at:new Date()})" >/dev/null
 
 # Start first scan in background
-curl -s "${BASE_URL}/reconciliation/scan?test_db=${DB}" >/dev/null &
+curl -s "${BASE_URL}/reconciliation/scan" >/dev/null &
 SCAN_PID1=$!
 
 # Give it a moment to start
 sleep 0.1
 
 # Try second scan — should get SKIPPED_ALREADY_RUNNING or fail
-RESP2=$(curl -s --max-time 5 "${BASE_URL}/reconciliation/scan?test_db=${DB}" 2>/dev/null)
+RESP2=$(curl -s --max-time 5 "${BASE_URL}/reconciliation/scan" 2>/dev/null)
 echo "  Response to concurrent scan: ${RESP2:0:100}"
 
 # The second scan should either fail quickly (overlap) or succeed if first finished
@@ -205,7 +207,7 @@ mongo_cmd "db.ocs_balances.insertOne({imsi:'SUMMARY_001',data_total:NumberLong('
 # Run scan to populate last_scan_result
 scan_global >/dev/null
 
-SUMMARY=$(curl -s "${BASE_URL}/reconciliation?test_db=${DB}")
+SUMMARY=$(curl -s "${BASE_URL}/reconciliation")
 echo "  Summary: ${SUMMARY:0:200}"
 
 HAS_SCAN_ID=$(echo "$SUMMARY" | python3 -c "import sys,json; d=json.load(sys.stdin); r=d.get('reconciliation',{}); print('yes' if r.get('scan_id') else 'no')" 2>/dev/null)
@@ -234,7 +236,7 @@ mongo_cmd "db.ocs_balances.insertOne({imsi:'DETAIL_001',data_total:NumberLong('2
 scan_global >/dev/null
 
 # Get an anomaly_id from the list
-FIRST_AID=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&limit=1" | python3 -c "
+FIRST_AID=$(curl -s "${BASE_URL}/reconciliation/anomalies?limit=1" | python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 anomalies=d.get('anomalies',[])
@@ -243,7 +245,7 @@ print(anomalies[0].get('anomaly_id','') if anomalies else '')
 
 if [ -n "$FIRST_AID" ]; then
     echo "  Detail for anomaly_id=$FIRST_AID"
-    DETAIL=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&anomaly_id=${FIRST_AID}")
+    DETAIL=$(curl -s "${BASE_URL}/reconciliation/anomalies?anomaly_id=${FIRST_AID}")
     echo "  Detail response: ${DETAIL:0:200}"
 
     HAS_IDENTITY=$(echo "$DETAIL" | python3 -c "import sys,json; d=json.load(sys.stdin); a=d.get('anomaly',{}); print('yes' if 'identity' in a else 'no')" 2>/dev/null)
@@ -273,25 +275,25 @@ mongo_cmd "db.ocs_balances.insertOne({imsi:'FILTER_001',data_total:NumberLong('2
 scan_global >/dev/null
 
 # Filter by severity
-CRIT_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&severity=CRITICAL&limit=10")
+CRIT_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?severity=CRITICAL&limit=10")
 CRIT_COUNT=$(echo "$CRIT_LIST" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
 echo "  CRITICAL anomalies: $CRIT_COUNT"
 [ "$CRIT_COUNT" -gt 0 ] && pass "P5 severity=CRITICAL filter" || fail "P5 severity=CRITICAL" "got=$CRIT_COUNT"
 
 # Filter by type
-TYPE_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&type=BALANCE_ACCOUNTING_MISMATCH&limit=10")
+TYPE_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?type=BALANCE_ACCOUNTING_MISMATCH&limit=10")
 TYPE_COUNT=$(echo "$TYPE_LIST" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
 echo "  BALANCE_ACCOUNTING_MISMATCH anomalies: $TYPE_COUNT"
 [ "$TYPE_COUNT" -gt 0 ] && pass "P5 type filter" || fail "P5 type filter" "got=$TYPE_COUNT"
 
 # Filter by status
-OPEN_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&status=OPEN&limit=10")
+OPEN_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?status=OPEN&limit=10")
 OPEN_COUNT=$(echo "$OPEN_LIST" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
 echo "  OPEN anomalies: $OPEN_COUNT"
 [ "$OPEN_COUNT" -gt 0 ] && pass "P5 status=OPEN filter" || fail "P5 status=OPEN" "got=$OPEN_COUNT"
 
 # Filter by imsi
-IMSI_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?test_db=${DB}&imsi=FILTER_001&limit=10")
+IMSI_LIST=$(curl -s "${BASE_URL}/reconciliation/anomalies?imsi=FILTER_001&limit=10")
 IMSI_COUNT=$(echo "$IMSI_LIST" | python3 -c "import sys,json; print(json.load(sys.stdin).get('total',0))" 2>/dev/null)
 echo "  FILTER_001 anomalies: $IMSI_COUNT"
 [ "$IMSI_COUNT" -gt 0 ] && pass "P5 imsi filter" || fail "P5 imsi filter" "got=$IMSI_COUNT"

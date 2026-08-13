@@ -372,8 +372,8 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
 
     /* Update metrics */
     ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCANS);
-    ocs_metrics_inst_global_add(
-            OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_DURATION,
+    ocs_metrics_inst_global_set(
+            OCS_METR_GLOB_GAUGE_RECONCILIATION_GLOBAL_SCAN_DURATION,
             (int)(result->duration_ms / 1000));
     ocs_metrics_inst_global_add(
             OCS_METR_GLOB_CTR_RECONCILIATION_SUBSCRIBERS_CHECKED,
@@ -960,13 +960,8 @@ size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
 {
     if (!buf || buflen == 0) return 0;
 
-    /* Check for ?test_db= query param (test isolation) */
+    /* Production: always use real DB. test_db is internal-only. */
     const char *test_db = NULL;
-    if (connection)
-        test_db = MHD_lookup_connection_value(connection,
-                                              MHD_GET_ARGUMENT_KIND,
-                                              "test_db");
-    if (test_db && !*test_db) test_db = NULL;
 
     /* Heap-allocate: struct is ~9MB due to anomaly arrays */
     ocs_recon_scan_result_t *result = ogs_calloc(1, sizeof(*result));
@@ -1436,8 +1431,6 @@ size_t ocs_dump_reconciliation_anomalies(struct MHD_Connection *connection,
                 MHD_GET_ARGUMENT_KIND, "imsi");
         cursor_str = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "cursor");
-        test_db = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "test_db");
 
         const char *limit_str = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "limit");
@@ -1638,11 +1631,7 @@ static size_t ocs_dump_recon_anomaly_detail_internal(struct MHD_Connection *conn
 {
     if (!buf || buflen == 0) return 0;
 
-    const char *test_db = NULL;
-    if (connection)
-        test_db = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "test_db");
-    if (test_db && !*test_db) test_db = NULL;
+    const char *test_db = NULL; /* production: always real DB */
 
     if (!anomaly_id || !anomaly_id[0]) {
         const char *err = "{\"error\":\"anomaly_id required\"}";

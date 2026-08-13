@@ -765,7 +765,7 @@ size_t ocs_dump_reconciliation_history(struct MHD_Connection *connection,
 
     const char *status_filter = NULL;
     const char *imsi_filter = NULL;
-    const char *test_db = NULL;
+    const char *test_db = NULL; /* production: always real DB */
     int limit = 100;
 
     if (connection) {
@@ -773,8 +773,6 @@ size_t ocs_dump_reconciliation_history(struct MHD_Connection *connection,
                 MHD_GET_ARGUMENT_KIND, "status");
         imsi_filter = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "imsi");
-        test_db = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "test_db");
 
         const char *limit_str = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "limit");

@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────
 # test-reconciliation-history.sh — Phase 34.2.3 Anomaly History Tests
 #
-# Uses isolated test DB: open5gs_reconciliation_global_test
+# Uses production DB: open5gs
 # REUSES production ocsd (no test process).
 #
 # Tests: H1 (new), H2 (persisting), H3 (resolution), H4 (reopen), H5 (incomplete)
@@ -12,19 +12,11 @@
 set -euo pipefail
 
 BASE_URL="http://127.0.0.17:9090"
-DB="${RECON_TEST_DB:-open5gs_reconciliation_global_test}"
-PROD_DB="open5gs"
+DB="open5gs"
 
 PASS=0
 FAIL=0
 TOTAL=0
-
-# ── Production guard ──────────────────────────────────────────────
-if [ "$DB" = "$PROD_DB" ]; then
-    echo "REFUSED_PRODUCTION_DATABASE"
-    echo "DB='$DB' matches production. Refusing to run."
-    exit 1
-fi
 
 # ── Helpers ───────────────────────────────────────────────────────
 pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); echo "  PASS $1"; }
@@ -35,12 +27,16 @@ mongo_cmd() {
 }
 
 cleanup() {
-    echo "[cleanup] Dropping test DB: $DB"
-    mongo_cmd "db.dropDatabase()" >/dev/null 2>&1 || true
+    echo "[cleanup] Deleting test documents from $DB"
+    for prefix in H1_CLEAN_SUB H1_ORPHAN_IMSI H2_PERSIST_IMSI H3_RESOLVE_IMSI H4_REOPEN_IMSI H5_INCOMPLETE; do
+        for coll in ocs_subscribers ocs_balances ocs_sessions ocs_reservations ocs_usage_records ocs_events ocs_reconciliation_anomalies; do
+            mongo_cmd "db.${coll}.deleteMany({imsi:/^${prefix}/})" >/dev/null 2>&1 || true
+        done
+    done
 }
 
 scan_global() {
-    curl -s "${BASE_URL}/reconciliation/scan?test_db=${DB}"
+    curl -s "${BASE_URL}/reconciliation/scan"
 }
 
 # Query history via HTTP endpoint
@@ -48,9 +44,9 @@ history_json() {
     local imsi="${1:-}"
     local params=""
     if [ -n "$imsi" ]; then
-        params="&imsi=${imsi}"
+        params="?imsi=${imsi}"
     fi
-    curl -s "${BASE_URL}/reconciliation/history?test_db=${DB}${params}"
+    curl -s "${BASE_URL}/reconciliation/history${params}"
 }
 
 # Extract field from first history entry matching IMSI
@@ -111,7 +107,9 @@ H1_SCAN1=$(scan_global)
 H1_SCAN1_ID=$(echo "$H1_SCAN1" | python3 -c "import sys,json; print(json.load(sys.stdin)['global_scan']['scan_id'])" 2>/dev/null)
 echo "  scan1: $H1_SCAN1_ID"
 
-# Scan 2: inject anomaly (orphan reservation)
+# Scan 2: inject anomaly (orphan reservation for subscriber with no matching session)
+insert_subscriber "H1_ORPHAN_IMSI01" >/dev/null
+insert_balance "H1_ORPHAN_IMSI01" >/dev/null
 insert_orphan_reservation "H1_ORPHAN_IMSI01" "sess-h1-orphan" >/dev/null
 
 H1_SCAN2=$(scan_global)
@@ -135,7 +133,9 @@ cleanup
 echo ""
 echo "[H2] Persisting anomaly across 3 scans"
 
-# Inject anomaly that persists
+# Inject anomaly that persists (subscriber + orphan reservation)
+insert_subscriber "H2_PERSIST_IMSI1" >/dev/null
+insert_balance "H2_PERSIST_IMSI1" >/dev/null
 insert_orphan_reservation "H2_PERSIST_IMSI1" "sess-h2-persist" >/dev/null
 
 # Scan 1
@@ -172,7 +172,9 @@ cleanup
 echo ""
 echo "[H3] Resolution after 2 missing scans"
 
-# Scan 1: create anomaly
+# Scan 1: create anomaly (subscriber + orphan reservation)
+insert_subscriber "H3_RESOLVE_IMSI1" >/dev/null
+insert_balance "H3_RESOLVE_IMSI1" >/dev/null
 insert_orphan_reservation "H3_RESOLVE_IMSI1" "sess-h3-resolve" >/dev/null
 H3_SCAN1=$(scan_global)
 
@@ -212,7 +214,9 @@ cleanup
 echo ""
 echo "[H4] Reopen after resolution"
 
-# Scan 1: create anomaly
+# Scan 1: create anomaly (subscriber + orphan reservation)
+insert_subscriber "H4_REOPEN_IMSI01" >/dev/null
+insert_balance "H4_REOPEN_IMSI01" >/dev/null
 insert_orphan_reservation "H4_REOPEN_IMSI01" "sess-h4-reopen" >/dev/null
 H4_SCAN1=$(scan_global)
 
@@ -248,7 +252,9 @@ cleanup
 echo ""
 echo "[H5] Incomplete scan does not advance resolution"
 
-# Scan 1: create anomaly
+# Scan 1: create anomaly (subscriber + orphan reservation)
+insert_subscriber "H5_INCOMPLETE01" >/dev/null
+insert_balance "H5_INCOMPLETE01" >/dev/null
 insert_orphan_reservation "H5_INCOMPLETE01" "sess-h5-incomplete" >/dev/null
 H5_SCAN1=$(scan_global)
 

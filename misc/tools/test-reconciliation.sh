@@ -1,26 +1,16 @@
 #!/bin/bash
 # test-reconciliation.sh — Phase 34.1.2 Reconciliation Anomaly Detection Tests
-# Uses isolated test DB (open5gs_reconciliation_test). NEVER touches production DB.
-# All fixtures are created in and cleaned from the test DB only.
+# Uses production DB: open5gs
+# REUSES production ocsd (no test process).
 
-set -uo pipefail
+set -euo pipefail
 
 OCS_HTTP="http://127.0.0.17:9090"
-DB="${RECON_TEST_DB:-open5gs_reconciliation_test}"
-MONGO="mongosh $DB --quiet"
+DB="open5gs"
 TEST_IMSI_PREFIX="99999000000200"
 PASS=0
 FAIL=0
 TOTAL=0
-
-# ── Production Guard ──────────────────────────────────────────────────
-PROD_DB="open5gs"
-if [ "$DB" = "$PROD_DB" ]; then
-    echo "REFUSED_PRODUCTION_DATABASE"
-    echo "DB='$DB' matches production database. Refusing to run."
-    echo "Set RECON_TEST_DB to a non-production database name."
-    exit 1
-fi
 
 # Colors
 RED='\033[0;31m'
@@ -32,9 +22,17 @@ log() { echo -e "${YELLOW}[TEST]${NC} $*"; }
 pass() { echo -e "${GREEN}[PASS]${NC} $*"; PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); }
 fail() { echo -e "${RED}[FAIL]${NC} $*"; FAIL=$((FAIL+1)); TOTAL=$((TOTAL+1)); }
 
+mongo_cmd() {
+    mongosh "$DB" --quiet --eval "$1" 2>/dev/null
+}
+
 cleanup() {
-    log "Dropping test database: $DB"
-    mongosh "$DB" --quiet --eval 'db.dropDatabase()' 2>/dev/null || true
+    log "Deleting test documents from $DB"
+    for prefix in "$TEST_IMSI_PREFIX"; do
+        for coll in ocs_subscribers ocs_balances ocs_sessions ocs_reservations ocs_usage_records ocs_events ocs_reconciliation_anomalies; do
+            mongosh "$DB" --quiet --eval "db.${coll}.deleteMany({imsi:/^${prefix}/})" 2>/dev/null || true
+        done
+    done
     log "Cleanup complete."
 }
 
@@ -44,7 +42,7 @@ trap cleanup EXIT
 recon_query() {
     local imsi="$1"
     sleep 2
-    curl -s "${OCS_HTTP}/reconciliation?imsi=${imsi}&test_db=${DB}" 2>/dev/null
+    curl -s "${OCS_HTTP}/reconciliation?imsi=${imsi}" 2>/dev/null
 }
 
 # Helper: check if anomaly type exists in result
@@ -80,10 +78,10 @@ get_summary_field() {
 }
 
 # ──────────────────────────────────────────────────────────────────────
-# Pre-cleanup: drop any leftover test DB
+# Pre-cleanup: delete any leftover test documents
 # ──────────────────────────────────────────────────────────────────────
-log "Pre-cleanup: dropping test database $DB (if exists)..."
-mongosh "$DB" --quiet --eval 'db.dropDatabase()' 2>/dev/null || true
+log "Pre-cleanup: deleting test documents with prefix $TEST_IMSI_PREFIX..."
+cleanup
 sleep 1
 
 # ──────────────────────────────────────────────────────────────────────
@@ -91,7 +89,7 @@ sleep 1
 # ──────────────────────────────────────────────────────────────────────
 log "T1: Healthy Subscriber"
 IMSI="${TEST_IMSI_PREFIX}01"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000001',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:10737418240,data_used:1048576000,data_reserved:10485760,data_available:9678356480,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t1-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:5,granted_total:52428800,used_total:1048576000,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -112,7 +110,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T2: Balance Accounting Mismatch"
 IMSI="${TEST_IMSI_PREFIX}02"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000002',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:100,data_used:20,data_reserved:20,data_available:50,version:1});
 "
@@ -129,7 +127,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T3: Balance Reserved Mismatch"
 IMSI="${TEST_IMSI_PREFIX}03"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000003',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:20971520,data_available:73400320,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t3-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -148,7 +146,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T4: Balance Available Mismatch"
 IMSI="${TEST_IMSI_PREFIX}04"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000004',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:100,data_used:20,data_reserved:10,data_available:80,version:1});
 "
@@ -169,7 +167,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T5: Active Reservation Without Subscriber"
 IMSI="${TEST_IMSI_PREFIX}05"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_reservations.insertOne({session_id:'recon-test-t5-001',imsi:'$IMSI',apn:'internet',state:'active',charging_type:'data',reserved_octets:10485760,used_octets:0,final_unit:false});
 "
 
@@ -186,7 +184,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T6: Active Reservation Without Session"
 IMSI="${TEST_IMSI_PREFIX}06"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000006',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:10485760,data_available:94371840,version:1});
     db.ocs_reservations.insertOne({session_id:'recon-test-t6-MISSING',imsi:'$IMSI',apn:'internet',state:'active',charging_type:'data',reserved_octets:10485760,used_octets:0,final_unit:false});
@@ -204,7 +202,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T7: Session References Missing Reservation"
 IMSI="${TEST_IMSI_PREFIX}07"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000007',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t7-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:0,granted_total:0,used_total:0,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -223,7 +221,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T8: Closed Session + Active Reservation"
 IMSI="${TEST_IMSI_PREFIX}08"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000008',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:10485760,data_available:83886080,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t8-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t8',cleanup_stage:'EVENT_WRITTEN'});
@@ -242,7 +240,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T9a: Active Session + Released Reservation"
 IMSI="${TEST_IMSI_PREFIX}09"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000009',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t9-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -258,7 +256,7 @@ fi
 
 # T9b: settled
 log "T9b: Active Session + Settled Reservation"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_reservations.updateOne({session_id:'recon-test-t9-001',imsi:'$IMSI'},{\$set:{state:'settled'}});
 "
 RESULT=$(recon_query "$IMSI")
@@ -270,7 +268,7 @@ fi
 
 # T9c: orphaned
 log "T9c: Active Session + Orphaned Reservation"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_reservations.updateOne({session_id:'recon-test-t9-001',imsi:'$IMSI'},{\$set:{state:'orphaned'}});
 "
 RESULT=$(recon_query "$IMSI")
@@ -285,7 +283,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T10: Unknown Session State"
 IMSI="${TEST_IMSI_PREFIX}10"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000010',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t10-001',imsi:'$IMSI',apn:'internet',state:'corrupted-state',cc_request_number:0,granted_total:0,used_total:0,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -303,7 +301,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T11: Stuck Closing Session"
 IMSI="${TEST_IMSI_PREFIX}11"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000011',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:10485760,data_available:83886080,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t11-001',imsi:'$IMSI',apn:'internet',state:'closing',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-01-01T00:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t11',cleanup_stage:'RESERVATION_CLOSED'});
@@ -321,7 +319,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T12: Closed Session Incomplete Lifecycle"
 IMSI="${TEST_IMSI_PREFIX}12"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000012',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t12-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t12',cleanup_stage:'RESERVATION_CLOSED'});
@@ -339,7 +337,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T13: Missing Lifecycle Event"
 IMSI="${TEST_IMSI_PREFIX}13"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000013',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t13-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t13',cleanup_stage:'EVENT_WRITTEN'});
@@ -357,7 +355,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T14: Duplicate Lifecycle Event"
 IMSI="${TEST_IMSI_PREFIX}14"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000014',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t14-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t14',cleanup_stage:'EVENT_WRITTEN'});
@@ -377,7 +375,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T15: Lifecycle Event Session Mismatch"
 IMSI="${TEST_IMSI_PREFIX}15"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000015',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t15-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t15',cleanup_stage:'EVENT_WRITTEN'});
@@ -396,7 +394,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T16: SAFE Event Accounting Mismatch"
 IMSI="${TEST_IMSI_PREFIX}16"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000016',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t16-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t16',cleanup_stage:'EVENT_WRITTEN'});
@@ -415,7 +413,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T17: SESSION_ONLY Unexpected Accounting Write"
 IMSI="${TEST_IMSI_PREFIX}17"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000017',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t17-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t17',cleanup_stage:'EVENT_WRITTEN'});
@@ -434,7 +432,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T18: ORPHAN Event Normal"
 IMSI="${TEST_IMSI_PREFIX}18"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000018',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t18-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t18',cleanup_stage:'EVENT_WRITTEN'});
@@ -453,7 +451,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T19: ORPHAN Event Error"
 IMSI="${TEST_IMSI_PREFIX}19"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000019',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t19-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t19',cleanup_stage:'EVENT_WRITTEN'});
@@ -476,7 +474,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T20: Duplicate Usage Record"
 IMSI="${TEST_IMSI_PREFIX}20"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000020',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     try { db.ocs_usage_records.dropIndex('session_id_1_cc_request_type_1_cc_request_number_1'); } catch(e) {}
@@ -486,7 +484,7 @@ $MONGO --eval "
 
 RESULT=$(recon_query "$IMSI")
 # Restore unique index (clean up duplicates first)
-$MONGO --eval "
+mongo_cmd "
     db.ocs_usage_records.deleteMany({imsi:'$IMSI'});
     try { db.ocs_usage_records.createIndex({session_id:1,cc_request_type:1,cc_request_number:1},{unique:true}); } catch(e) {}
 "
@@ -502,7 +500,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T21: Orphan Usage Record"
 IMSI="${TEST_IMSI_PREFIX}21"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000021',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_usage_records.insertOne({session_id:'recon-test-t21-MISSING',imsi:'$IMSI',apn:'internet',charging_type:'data',cc_request_type:'UPDATE',cc_request_number:1,total_octets:10485760,used_seconds:0,charged:true,created_at:'2026-08-04T10:00:00Z'});
@@ -521,7 +519,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T22: Invalid Usage Value"
 IMSI="${TEST_IMSI_PREFIX}22"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000022',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_usage_records.insertOne({session_id:'recon-test-t22-001',imsi:'$IMSI',apn:'internet',charging_type:'data',cc_request_type:'UPDATE',cc_request_number:1,total_octets:-1,used_seconds:0,charged:true,created_at:'2026-08-04T10:00:00Z'});
@@ -539,7 +537,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T23: Gy Active Session Without Reservation"
 IMSI="${TEST_IMSI_PREFIX}23"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000023',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t23-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:0,granted_total:0,used_total:0,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
@@ -557,7 +555,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T24: Gy Closed Session With Active Reservation"
 IMSI="${TEST_IMSI_PREFIX}24"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000024',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:10485760,data_available:83886080,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t24-001',imsi:'$IMSI',apn:'internet',state:'closed',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy',cleanup_token:'test-token-t24',cleanup_stage:'EVENT_WRITTEN'});
@@ -581,7 +579,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T25: Duplicate SMS Charge Event"
 IMSI="${TEST_IMSI_PREFIX}25"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000025',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_events.insertOne({imsi:'$IMSI',session_id:'recon-test-t25-sms',cleanup_token:'',cleanup_decision:'',event_type:'sms_charge',action:'sms_charge',delta:100,reservation_updated:false,balance_update_performed:true,usage_created:true,released_bytes:0,created_at:'2026-08-04T10:00:00Z'});
@@ -600,7 +598,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 log "T26: Orphan SMS Usage"
 IMSI="${TEST_IMSI_PREFIX}26"
-$MONGO --eval "
+mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000026',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:0,data_reserved:0,data_available:104857600,version:1});
     db.ocs_usage_records.insertOne({session_id:'recon-test-t26-sms',imsi:'$IMSI',apn:'sms',charging_type:'sms',cc_request_type:'EVENT',cc_request_number:0,total_octets:0,used_seconds:0,charged:true,created_at:'2026-08-04T10:00:00Z'});

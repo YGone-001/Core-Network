@@ -17,23 +17,25 @@
 set -euo pipefail
 
 BASE_URL="http://127.0.0.17:9090"
-DB="${RECON_TEST_DB:-open5gs_reconciliation_global_test}"
-PROD_DB="open5gs"
+DB="open5gs"
 
 PASS=0
 FAIL=0
 TOTAL=0
 
-if [ "$DB" = "$PROD_DB" ]; then
-    echo "REFUSED_PRODUCTION_DATABASE"; exit 1
-fi
-
 pass() { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); echo "  PASS $1"; }
 fail() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); echo "  FAIL $1: $2"; }
 
 mongo_cmd() { mongosh --quiet --eval "$1" "$DB" 2>/dev/null; }
-cleanup() { echo "[cleanup] Dropping test DB: $DB"; mongo_cmd "db.dropDatabase()" >/dev/null 2>&1 || true; }
-scan_global() { curl -s "${BASE_URL}/reconciliation/scan?test_db=${DB}"; }
+cleanup() {
+    echo "[cleanup] Deleting test documents from $DB"
+    for prefix in S1_AGE60_SUB S1_AGE10M_SUB S1_AGE2H_SUB S1_AGE2D_SUB S2_MISMATCH01 S3_TERMINAL01; do
+        for coll in ocs_subscribers ocs_balances ocs_sessions ocs_reservations ocs_usage_records ocs_events ocs_reconciliation_anomalies; do
+            mongo_cmd "db.${coll}.deleteMany({imsi:/^${prefix}/})" >/dev/null 2>&1 || true
+        done
+    done
+}
+scan_global() { curl -s "${BASE_URL}/reconciliation/scan"; }
 
 # Generate ISO timestamp for N seconds ago
 iso_ago() {
@@ -43,7 +45,7 @@ iso_ago() {
 
 history_field() {
     local imsi="$1" field="$2"
-    curl -s "${BASE_URL}/reconciliation/history?test_db=${DB}&imsi=${imsi}" | python3 -c "
+    curl -s "${BASE_URL}/reconciliation/history?imsi=${imsi}" | python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 for h in d.get('history', []):

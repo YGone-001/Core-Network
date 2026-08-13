@@ -337,10 +337,10 @@ ocs_metrics_spec_def_t ocs_metrics_spec_def_global[_OCS_METR_GLOB_MAX] = {
         .name = "ocs_reconciliation_global_scan_skipped_total",
         .description = "Total global reconciliation scans skipped (already running)",
     },
-    [OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCAN_DURATION] = {
-        .type = OGS_METRICS_METRIC_TYPE_COUNTER,
+    [OCS_METR_GLOB_GAUGE_RECONCILIATION_GLOBAL_SCAN_DURATION] = {
+        .type = OGS_METRICS_METRIC_TYPE_GAUGE,
         .name = "ocs_reconciliation_global_scan_duration_seconds",
-        .description = "Total global reconciliation scan duration in seconds",
+        .description = "Duration of the last global reconciliation scan in seconds",
     },
     [OCS_METR_GLOB_GAUGE_RECONCILIATION_OPEN_ANOMALIES] = {
         .type = OGS_METRICS_METRIC_TYPE_GAUGE,
