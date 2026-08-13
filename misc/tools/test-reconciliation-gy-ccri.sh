@@ -28,11 +28,15 @@ mongo_cmd() {
 
 cleanup() {
     echo "[cleanup] Deleting test documents from $DB"
-    for prefix in I1_ I2_ I3_ I4_ I5_ I6_ I7_; do
-        for coll in ocs_subscribers ocs_balances ocs_sessions ocs_reservations ocs_usage_records ocs_balance_lifecycle_events ocs_reconciliation_anomalies; do
-            mongo_cmd "db.${coll}.deleteMany({imsi:/^${prefix}/})" >/dev/null 2>&1 || true
-        done
-    done
+    mongo_cmd '
+        var prefixes = ["I1_","I2_","I3_","I4_","I5_","I6_","I7_"];
+        var colls = ["ocs_subscribers","ocs_balances","ocs_sessions","ocs_reservations","ocs_usage_records","ocs_balance_lifecycle_events","ocs_reconciliation_anomalies"];
+        for (var p of prefixes) {
+            for (var c of colls) {
+                try { db[c].deleteMany({imsi: new RegExp("^"+p)}); } catch(e) {}
+            }
+        }
+    ' >/dev/null 2>&1 || true
 }
 
 count_anomaly_type() {

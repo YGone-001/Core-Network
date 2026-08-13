@@ -98,6 +98,17 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
     [OCS_ANOMALY_GY_CCRI_INITIAL_GRANT_MISMATCH] =
         { "GY_CCRI_INITIAL_GRANT_MISMATCH", OCS_RECON_ERROR },
 
+    [OCS_ANOMALY_GY_CCRU_DUPLICATE_USAGE] =
+        { "GY_CCRU_DUPLICATE_USAGE", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRU_MISSING_GRANT_RESERVATION] =
+        { "GY_CCRU_MISSING_GRANT_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRU_DUPLICATE_GRANT_RESERVATION] =
+        { "GY_CCRU_DUPLICATE_GRANT_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRU_GRANT_MISMATCH] =
+        { "GY_CCRU_GRANT_MISMATCH", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRU_SESSION_REQUEST_BEHIND] =
+        { "GY_CCRU_SESSION_REQUEST_BEHIND", OCS_RECON_ERROR },
+
     [OCS_ANOMALY_UNKNOWN_SESSION_STATE] =
         { "UNKNOWN_SESSION_STATE", OCS_RECON_ERROR },
     [OCS_ANOMALY_STUCK_CLOSING_SESSION] =
@@ -407,6 +418,7 @@ typedef struct {
     char cc_request_type[16];
     int cc_request_number;
     int64_t total_octets;
+    int64_t granted_octets;
     int64_t used_seconds;
     bool charged;
 } recon_usage_t;
@@ -1143,6 +1155,209 @@ static void check_ccri_rules(
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * CCR-U reconciliation rules (34.3.3)
+ *
+ * For Gy data sessions, verify CCR-U semantic integrity:
+ *   U1: Duplicate UPDATE Usage (same session + request_number)
+ *   U2: UPDATE Usage with granted_octets>0 must have matching Reservation
+ *   U3: Duplicate UPDATE Grant Reservation
+ *   U4: Usage.granted_octets == Reservation.granted_octets
+ *   U5: UPDATE request_number must be > 0
+ *   U6: Session.cc_request_number >= max UPDATE Usage request_number
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_ccru_rules(
+        const recon_session_t *sess, int sess_count,
+        const recon_usage_t *usage, int usage_count,
+        const recon_reservation_t *resv, int resv_count,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_gy) continue;
+
+        /* Skip sessions with no reservations (pre-tracking) */
+        int session_resv_count = 0;
+        for (int j = 0; j < resv_count; j++) {
+            if (strcmp(resv[j].session_id, sess[i].session_id) == 0)
+                session_resv_count++;
+        }
+        if (session_resv_count == 0) continue;
+
+        /*
+         * Collect UPDATE Usage records for this session.
+         * U1: Check for duplicates.
+         * U5: Check for invalid request numbers.
+         */
+        int update_usage_count = 0;
+        int max_update_request = -1;
+
+        for (int u = 0; u < usage_count; u++) {
+            if (strcmp(usage[u].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[u].cc_request_type, "UPDATE") != 0)
+                continue;
+
+            update_usage_count++;
+
+            /* U5: UPDATE request_number must be > 0 */
+            if (usage[u].cc_request_number <= 0) {
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "request_number=%d", usage[u].cc_request_number);
+                snprintf(expl, sizeof(expl),
+                         "UPDATE Usage for session %s has "
+                         "request_number=%d (expected > 0)",
+                         sess[i].session_id, usage[u].cc_request_number);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRU_DUPLICATE_USAGE,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "request_number > 0", actual_s, expl, 0);
+            }
+
+            /* Track max request number */
+            if (usage[u].cc_request_number > max_update_request)
+                max_update_request = usage[u].cc_request_number;
+
+            /* U1: Check for duplicate UPDATE Usage with same request_number */
+            for (int v = u + 1; v < usage_count; v++) {
+                if (strcmp(usage[v].session_id, sess[i].session_id) != 0)
+                    continue;
+                if (strcmp(usage[v].cc_request_type, "UPDATE") != 0)
+                    continue;
+                if (usage[v].cc_request_number != usage[u].cc_request_number)
+                    continue;
+
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "request_number=%d", usage[u].cc_request_number);
+                snprintf(expl, sizeof(expl),
+                         "Session %s has duplicate UPDATE Usage "
+                         "with request_number=%d",
+                         sess[i].session_id, usage[u].cc_request_number);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRU_DUPLICATE_USAGE,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "unique UPDATE Usage per request_number",
+                            actual_s, expl, 0);
+                break;  /* one duplicate per request_number is enough */
+            }
+        }
+
+        /*
+         * U2, U3, U4: For each UPDATE Usage, check Reservation match.
+         * Only for Usage records with granted_octets > 0.
+         */
+        for (int u = 0; u < usage_count; u++) {
+            if (strcmp(usage[u].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[u].cc_request_type, "UPDATE") != 0)
+                continue;
+            /* Skip zero-grant (FUI/terminate — no new reservation expected) */
+            if (usage[u].granted_octets <= 0) continue;
+
+            int req_num = usage[u].cc_request_number;
+
+            /* Find matching UPDATE Reservation(s) */
+            int match_count = 0;
+            int match_idx = -1;
+            for (int r = 0; r < resv_count; r++) {
+                if (strcmp(resv[r].session_id, sess[i].session_id) != 0)
+                    continue;
+                if (strcmp(resv[r].grant_cc_request_type, "UPDATE") != 0)
+                    continue;
+                if (resv[r].grant_cc_request_number != req_num)
+                    continue;
+                match_count++;
+                if (match_idx < 0) match_idx = r;
+            }
+
+            /* U2: Missing grant reservation */
+            if (match_count == 0) {
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "request_number=%d granted=%" PRId64,
+                         req_num, usage[u].granted_octets);
+                snprintf(expl, sizeof(expl),
+                         "UPDATE Usage #%d for session %s has "
+                         "granted_octets=%" PRId64 " but no matching "
+                         "UPDATE Reservation exists",
+                         req_num, sess[i].session_id,
+                         usage[u].granted_octets);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRU_MISSING_GRANT_RESERVATION,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "UPDATE Reservation exists for grant",
+                            actual_s, expl, 0);
+                continue;
+            }
+
+            /* U3: Duplicate grant reservation */
+            if (match_count > 1) {
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "count=%d request_number=%d",
+                         match_count, req_num);
+                snprintf(expl, sizeof(expl),
+                         "Session %s has %d UPDATE Reservations "
+                         "with request_number=%d (expected 1)",
+                         sess[i].session_id, match_count, req_num);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRU_DUPLICATE_GRANT_RESERVATION,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "exactly 1 UPDATE Reservation per grant",
+                            actual_s, expl, 0);
+            }
+
+            /* U4: Grant mismatch */
+            if (match_idx >= 0 &&
+                usage[u].granted_octets != resv[match_idx].granted_octets) {
+                char actual_s[128], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "usage_granted=%" PRId64 " resv_granted=%" PRId64,
+                         usage[u].granted_octets,
+                         resv[match_idx].granted_octets);
+                snprintf(expl, sizeof(expl),
+                         "UPDATE #%d for session %s: Usage "
+                         "granted_octets=%" PRId64 " != Reservation "
+                         "granted_octets=%" PRId64,
+                         req_num, sess[i].session_id,
+                         usage[u].granted_octets,
+                         resv[match_idx].granted_octets);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRU_GRANT_MISMATCH,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "Usage.granted == Reservation.granted",
+                            actual_s, expl, 0);
+            }
+        }
+
+        /*
+         * U6: Session.cc_request_number >= max UPDATE Usage request_number.
+         * Only check active sessions with UPDATE usage.
+         */
+        if (strcmp(sess[i].state, "active") == 0 &&
+            max_update_request >= 0 &&
+            sess[i].cc_request_number < max_update_request) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "session_cc_req=%d max_update_req=%d",
+                     sess[i].cc_request_number, max_update_request);
+            snprintf(expl, sizeof(expl),
+                     "Active session %s cc_request_number=%d is behind "
+                     "max UPDATE Usage request_number=%d",
+                     sess[i].session_id,
+                     sess[i].cc_request_number, max_update_request);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRU_SESSION_REQUEST_BEHIND,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "cc_request_number >= max_update_request",
+                        actual_s, expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Invariant Ro Voice — basic integrity
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -1390,6 +1605,7 @@ int ocs_reconcile_subscriber(const char *imsi,
                     sizeof(u->cc_request_type));
         u->cc_request_number = bson_get_int32(doc, "cc_request_number");
         u->total_octets = bson_get_int64(doc, "total_octets");
+        u->granted_octets = bson_get_int64(doc, "granted_octets");
         u->used_seconds = bson_get_int64(doc, "used_seconds");
         u->charged = bson_get_bool(doc, "charged");
 
@@ -1493,6 +1709,11 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     /* Gy: CCR-I reconciliation rules */
     check_ccri_rules(sessions, sess_count,
+                     reservations, resv_count, imsi, result);
+
+    /* Gy: CCR-U reconciliation rules */
+    check_ccru_rules(sessions, sess_count,
+                     usage, usage_count,
                      reservations, resv_count, imsi, result);
 
     /* Ro Voice: voice usage checks */
