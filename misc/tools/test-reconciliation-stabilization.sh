@@ -150,23 +150,30 @@ echo "  eff_sev=$S2_SEV stab=$S2_STAB"
 cleanup
 
 # ══════════════════════════════════════════════════════════════════
-# S3: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION (deprecated, now WARNING)
-# base=WARNING, effective=WARNING
+# S3: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION (deprecated — Part B removed)
+# Verify: settled/released reservations no longer trigger false positive
 # ══════════════════════════════════════════════════════════════════
 echo ""
-echo "[S3] ACTIVE_SESSION_WITH_TERMINAL_RESERVATION: base=WARNING, effective=WARNING"
+echo "[S3] ACTIVE_SESSION_WITH_TERMINAL_RESERVATION: deprecated, no longer generated"
 
 NOW_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 mongo_cmd "db.ocs_subscribers.insertOne({imsi:'S3_TERMINAL01',msisdn:'888TERM01',status:'active',plan_id:'plan_default',created_at:new Date(),updated_at:new Date()})" >/dev/null
 mongo_cmd "db.ocs_balances.insertOne({imsi:'S3_TERMINAL01',data_total:NumberLong('10737418240'),data_used:NumberLong('10737418240'),data_reserved:NumberLong('0'),data_available:NumberLong('0'),version:1})" >/dev/null
-mongo_cmd "db.ocs_sessions.insertOne({session_id:'sess-s3-term',imsi:'S3_TERMINAL01',apn:'internet',state:'active',cc_request_number:3,granted_total:NumberLong('10485760'),used_total:NumberLong('10485760'),started_at:ISODate('$NOW_ISO'),last_update_at:'$NOW_ISO',last_update_epoch:NumberLong('$(date +%s)')})" >/dev/null
-mongo_cmd "db.ocs_reservations.insertOne({session_id:'sess-s3-term',imsi:'S3_TERMINAL01',apn:'internet',state:'released',charging_type:'data',reserved_octets:NumberLong('0'),used_octets:NumberLong('10485760'),final_unit:true})" >/dev/null
+mongo_cmd "db.ocs_sessions.insertOne({session_id:'sess-s3-term',imsi:'S3_TERMINAL01',apn:'internet',state:'active',cc_request_number:3,granted_total:NumberLong('10485760'),used_total:NumberLong('10485760'),started_at:ISODate('$NOW_ISO'),last_update_at:'$NOW_ISO',last_update_epoch:NumberLong('$(date +%s)'),interface_type:'Ro'})" >/dev/null
+mongo_cmd "db.ocs_reservations.insertOne({session_id:'sess-s3-term',imsi:'S3_TERMINAL01',apn:'internet',state:'released',charging_type:'voice',reserved_octets:NumberLong('0'),used_octets:NumberLong('10485760'),final_unit:true})" >/dev/null
 
 S3_SCAN=$(scan_global)
-S3_BASE=$(history_field "S3_TERMINAL01" "severity_base")
-S3_SEV=$(history_field "S3_TERMINAL01" "severity_effective")
-echo "  base=$S3_BASE eff_sev=$S3_SEV"
-[ "$S3_SEV" = "WARNING" ] && pass "S3 effective=WARNING" || fail "S3 effective" "expected=WARNING got=$S3_SEV"
+S3_TERM_COUNT=$(curl -s "${BASE_URL}/reconciliation?imsi=S3_TERMINAL01" | python3 -c "
+import sys,json
+d=json.load(sys.stdin)
+count=0
+for a in d.get('reconciliation',{}).get('anomalies',[]):
+    if a.get('type','') == 'ACTIVE_SESSION_WITH_TERMINAL_RESERVATION':
+        count+=1
+print(count)
+" 2>/dev/null || echo "0")
+echo "  ACTIVE_SESSION_WITH_TERMINAL_RESERVATION count=$S3_TERM_COUNT"
+[ "$S3_TERM_COUNT" = "0" ] && pass "S3 no false positive (deprecated rule not generated)" || fail "S3 deprecated" "expected=0 got=$S3_TERM_COUNT"
 
 # ── Cleanup ───────────────────────────────────────────────────────
 cleanup

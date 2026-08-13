@@ -89,6 +89,15 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
     [OCS_ANOMALY_GY_MULTIPLE_ACTIVE_RESERVATIONS] =
         { "GY_MULTIPLE_ACTIVE_RESERVATIONS", OCS_RECON_ERROR },
 
+    [OCS_ANOMALY_GY_CCRI_MISSING_INITIAL_RESERVATION] =
+        { "GY_CCRI_MISSING_INITIAL_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRI_DUPLICATE_INITIAL_RESERVATION] =
+        { "GY_CCRI_DUPLICATE_INITIAL_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRI_INVALID_REQUEST_NUMBER] =
+        { "GY_CCRI_INVALID_REQUEST_NUMBER", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRI_INITIAL_GRANT_MISMATCH] =
+        { "GY_CCRI_INITIAL_GRANT_MISMATCH", OCS_RECON_ERROR },
+
     [OCS_ANOMALY_UNKNOWN_SESSION_STATE] =
         { "UNKNOWN_SESSION_STATE", OCS_RECON_ERROR },
     [OCS_ANOMALY_STUCK_CLOSING_SESSION] =
@@ -370,6 +379,8 @@ typedef struct {
     bool is_ro_sms;
     bool has_reservation_ref;   /* session references a reservation */
     int64_t used_total;
+    int64_t granted_total;
+    int cc_request_number;
 } recon_session_t;
 
 /* Lightweight reservation descriptor */
@@ -381,6 +392,9 @@ typedef struct {
     char charging_type[32];
     int64_t reserved_octets;
     int64_t used_octets;
+    int64_t granted_octets;
+    char grant_cc_request_type[16];
+    int grant_cc_request_number;
     bool final_unit;
 } recon_reservation_t;
 
@@ -998,6 +1012,137 @@ static void check_gy_invariants(
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * CCR-I reconciliation rules (34.3.2)
+ *
+ * For Gy data sessions only, verify CCR-I semantic integrity:
+ *   Rule 1: INITIAL reservation must exist
+ *   Rule 2: INITIAL reservation must be unique
+ *   Rule 3: INITIAL reservation must have request_number=0
+ *   Rule 4: If no CCR-U yet, Session.granted_total == initial grant
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_ccri_rules(
+        const recon_session_t *sess, int sess_count,
+        const recon_reservation_t *resv, int resv_count,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        /* Only Gy data sessions */
+        if (!sess[i].is_gy) continue;
+
+        /* Skip sessions with no reservations at all — they either
+         * predate reservation tracking or never entered CCR flow.
+         * CCR-I rules only apply to sessions with reservation data. */
+        int session_resv_count = 0;
+        for (int j = 0; j < resv_count; j++) {
+            if (strcmp(resv[j].session_id, sess[i].session_id) == 0)
+                session_resv_count++;
+        }
+        if (session_resv_count == 0) continue;
+
+        /*
+         * Rule 1: Find INITIAL reservation(s) for this session.
+         * Match on grant_cc_request_type=INITIAL only —
+         * request_number validity is checked separately in Rule 3.
+         */
+        int initial_count = 0;
+        int initial_idx = -1;
+        for (int j = 0; j < resv_count; j++) {
+            if (strcmp(resv[j].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(resv[j].grant_cc_request_type, "INITIAL") == 0) {
+                initial_count++;
+                if (initial_idx < 0) initial_idx = j;
+            }
+        }
+
+        if (initial_count == 0) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Gy session %s has no INITIAL reservation "
+                     "(cc_request_number=%d, state=%s)",
+                     sess[i].session_id,
+                     sess[i].cc_request_number,
+                     sess[i].state);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRI_MISSING_INITIAL_RESERVATION,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "INITIAL reservation exists",
+                        "no INITIAL reservation",
+                        expl, 0);
+            continue;  /* no INITIAL to check further */
+        }
+
+        /* Rule 2: INITIAL reservation must be unique */
+        if (initial_count > 1) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "initial_count=%d", initial_count);
+            snprintf(expl, sizeof(expl),
+                     "Gy session %s has %d INITIAL reservations "
+                     "(expected exactly 1)",
+                     sess[i].session_id, initial_count);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRI_DUPLICATE_INITIAL_RESERVATION,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "exactly 1 INITIAL reservation",
+                        actual_s, expl, 0);
+        }
+
+        /* Rule 3: INITIAL reservation must have request_number=0 */
+        if (initial_idx >= 0 &&
+            resv[initial_idx].grant_cc_request_number != 0) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "request_number=%d",
+                     resv[initial_idx].grant_cc_request_number);
+            snprintf(expl, sizeof(expl),
+                     "INITIAL reservation for session %s has "
+                     "request_number=%d (expected 0)",
+                     sess[i].session_id,
+                     resv[initial_idx].grant_cc_request_number);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRI_INVALID_REQUEST_NUMBER,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "INITIAL request_number=0",
+                        actual_s, expl, 0);
+        }
+
+        /*
+         * Rule 4: Initial grant mismatch.
+         * Only check when cc_request_number == 0 (no CCR-U yet)
+         * AND the INITIAL reservation has request_number == 0.
+         * Session.granted_total should equal INITIAL reservation
+         * granted_octets.
+         */
+        if (sess[i].cc_request_number == 0 && initial_idx >= 0 &&
+            resv[initial_idx].grant_cc_request_number == 0) {
+            int64_t session_granted = sess[i].granted_total;
+            int64_t initial_granted = resv[initial_idx].granted_octets;
+            if (session_granted != initial_granted) {
+                char actual_s[128], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "session_granted=%" PRId64
+                         " initial_granted=%" PRId64,
+                         session_granted, initial_granted);
+                snprintf(expl, sizeof(expl),
+                         "Session %s cc_request_number=0 but "
+                         "granted_total=%" PRId64 " != INITIAL "
+                         "granted_octets=%" PRId64,
+                         sess[i].session_id,
+                         session_granted, initial_granted);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRI_INITIAL_GRANT_MISMATCH,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "granted_total == initial_granted",
+                            actual_s, expl, 0);
+            }
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Invariant Ro Voice — basic integrity
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -1161,6 +1306,8 @@ int ocs_reconcile_subscriber(const char *imsi,
 
         s->has_cleanup_token = (s->cleanup_token[0] != '\0');
         s->used_total = bson_get_int64(doc, "used_total");
+        s->granted_total = bson_get_int64(doc, "granted_total");
+        s->cc_request_number = bson_get_int32(doc, "cc_request_number");
         s->last_update_epoch = (int64_t)parse_iso_time(s->last_update_at);
 
         /* Determine charging interface */
@@ -1203,6 +1350,12 @@ int ocs_reconcile_subscriber(const char *imsi,
                     sizeof(r->charging_type));
         r->reserved_octets = bson_get_int64(doc, "reserved_octets");
         r->used_octets = bson_get_int64(doc, "used_octets");
+        r->granted_octets = bson_get_int64(doc, "granted_octets");
+        ogs_cpystrn(r->grant_cc_request_type,
+                    bson_get_utf8(doc, "grant_cc_request_type"),
+                    sizeof(r->grant_cc_request_type));
+        r->grant_cc_request_number =
+                bson_get_int32(doc, "grant_cc_request_number");
         r->final_unit = bson_get_bool(doc, "final_unit");
 
         result->reservation_count++;
@@ -1337,6 +1490,10 @@ int ocs_reconcile_subscriber(const char *imsi,
     /* Gy: Gy-specific checks */
     check_gy_invariants(sessions, sess_count,
                         reservations, resv_count, result);
+
+    /* Gy: CCR-I reconciliation rules */
+    check_ccri_rules(sessions, sess_count,
+                     reservations, resv_count, imsi, result);
 
     /* Ro Voice: voice usage checks */
     check_ro_voice_invariants(usage, usage_count, result);
