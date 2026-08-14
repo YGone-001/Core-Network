@@ -93,7 +93,7 @@ mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000001',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:10737418240,data_used:1048576000,data_reserved:10485760,data_available:9678356480,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t1-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:5,granted_total:52428800,used_total:1048576000,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
-    db.ocs_reservations.insertOne({session_id:'recon-test-t1-001',imsi:'$IMSI',apn:'internet',state:'active',charging_type:'data',reserved_octets:10485760,used_octets:0,final_unit:false});
+    db.ocs_reservations.insertOne({session_id:'recon-test-t1-001',imsi:'$IMSI',apn:'internet',state:'active',charging_type:'data',reserved_octets:10485760,used_octets:0,final_unit:false,grant_cc_request_type:'INITIAL',grant_cc_request_number:0});
 "
 
 RESULT=$(recon_query "$IMSI")
@@ -238,20 +238,23 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 # T9: Active Session + Terminal Reservation (released/settled/orphaned)
 # ──────────────────────────────────────────────────────────────────────
-log "T9a: Active Session + Released Reservation"
+log "T9a: Active Session + Released Reservation (deprecated anomaly, no longer reported)"
 IMSI="${TEST_IMSI_PREFIX}09"
 mongo_cmd "
     db.ocs_subscribers.insertOne({imsi:'$IMSI',msisdn:'999000009',status:'active',plan_id:'default',created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'});
     db.ocs_balances.insertOne({imsi:'$IMSI',data_total:104857600,data_used:10485760,data_reserved:0,data_available:94371840,version:1});
     db.ocs_sessions.insertOne({session_id:'recon-test-t9-001',imsi:'$IMSI',apn:'internet',state:'active',cc_request_number:1,granted_total:10485760,used_total:10485760,started_at:'2026-01-01T00:00:00Z',last_update_at:'2026-08-04T10:00:00Z',interface_type:'Gy'});
-    db.ocs_reservations.insertOne({session_id:'recon-test-t9-001',imsi:'$IMSI',apn:'internet',state:'released',charging_type:'data',reserved_octets:10485760,used_octets:10485760,final_unit:false});
+    db.ocs_reservations.insertOne({session_id:'recon-test-t9-001',imsi:'$IMSI',apn:'internet',state:'released',charging_type:'data',reserved_octets:10485760,used_octets:10485760,final_unit:false,grant_cc_request_type:'UPDATE',grant_cc_request_number:1});
 "
 
+# ACTIVE_SESSION_WITH_TERMINAL_RESERVATION was deprecated (false positive).
+# Active session + terminal reservation is valid: reservation was settled/released
+# by CCR-U, and session will get a new reservation on next CCR-U.
 RESULT=$(recon_query "$IMSI")
 if has_anomaly "$RESULT" "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION"; then
-    pass "T9a: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION detected (released)"
+    fail "T9a: deprecated anomaly ACTIVE_SESSION_WITH_TERMINAL_RESERVATION still reported"
 else
-    fail "T9a: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION not detected (released)"
+    pass "T9a: no deprecated anomaly (active session + released reservation is valid)"
 fi
 
 # T9b: settled
@@ -261,9 +264,9 @@ mongo_cmd "
 "
 RESULT=$(recon_query "$IMSI")
 if has_anomaly "$RESULT" "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION"; then
-    pass "T9b: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION detected (settled)"
+    fail "T9b: deprecated anomaly ACTIVE_SESSION_WITH_TERMINAL_RESERVATION still reported"
 else
-    fail "T9b: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION not detected (settled)"
+    pass "T9b: no deprecated anomaly (active session + settled reservation is valid)"
 fi
 
 # T9c: orphaned
@@ -273,9 +276,9 @@ mongo_cmd "
 "
 RESULT=$(recon_query "$IMSI")
 if has_anomaly "$RESULT" "ACTIVE_SESSION_WITH_TERMINAL_RESERVATION"; then
-    pass "T9c: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION detected (orphaned)"
+    fail "T9c: deprecated anomaly ACTIVE_SESSION_WITH_TERMINAL_RESERVATION still reported"
 else
-    fail "T9c: ACTIVE_SESSION_WITH_TERMINAL_RESERVATION not detected (orphaned)"
+    pass "T9c: no deprecated anomaly (active session + orphaned reservation is valid)"
 fi
 
 # ──────────────────────────────────────────────────────────────────────

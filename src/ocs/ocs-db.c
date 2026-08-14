@@ -1242,7 +1242,7 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
     bson_error_t error;
     char timestamp[32];
 
-    if (!db_state.initialized) return OGS_OK;
+    if (!db_state.initialized) return OCS_DB_CLOSE_OK;
 
     get_iso8601(timestamp, sizeof(timestamp));
 
@@ -1263,12 +1263,16 @@ int ocs_db_close_session(const char *session_id, uint64_t final_octets)
             (mongoc_collection_t *)db_state.collection.session,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB close session failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OCS_DB_CLOSE_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
     bson_destroy(query);
     bson_destroy(update);
-    return OGS_OK;
+    return OCS_DB_CLOSE_OK;
 }
 
 /*
@@ -2395,13 +2399,25 @@ int ocs_db_insert_usage_with_cca(const char *session_id, const char *imsi,
     if (!mongoc_collection_insert(
             (mongoc_collection_t *)db_state.collection.usage,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        /* E11000 = duplicate key error → exact duplicate, idempotent */
+        if (error.code == MONGOC_ERROR_DUPLICATE_KEY) {
+            ogs_debug("[ocs] insert_usage_with_cca duplicate: "
+                     "session=%s type=%s req_num=%d",
+                    session_id, type_str, cc_request_number);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(doc);
+            return OCS_DB_INSERT_DUPLICATE;
+        }
         ogs_error("[ocs] MongoDB insert usage with CCA failed: %s",
                 error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(doc);
+        return OCS_DB_INSERT_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
     bson_destroy(doc);
-    return OGS_OK;
+    return OCS_DB_INSERT_OK;
 }
 
 int ocs_db_debit_balance_by_imsi(const char *imsi, uint64_t used_octets,
@@ -2833,7 +2849,7 @@ int ocs_db_settle_active_reservation(const char *imsi,
                  "no active reservation found",
                 imsi, session_id);
         ogs_thread_mutex_unlock(&ctx->db_lock);
-        return OGS_ERROR;
+        return OCS_DB_SETTLE_ALREADY_SETTLED;
     }
 
     /* Step 2: Calculate debit, release, overuse */
@@ -3127,10 +3143,11 @@ int ocs_db_close_reservations_by_session(const char *session_id)
     bson_error_t error;
     char timestamp[32];
     int closed_count = 0;
+    int db_error = 0;
     int i;
 
-    if (!db_state.initialized) return OGS_ERROR;
-    if (!session_id) return OGS_ERROR;
+    if (!db_state.initialized) return OCS_DB_CLOSE_ERROR;
+    if (!session_id) return OCS_DB_CLOSE_ERROR;
 
     get_iso8601(timestamp, sizeof(timestamp));
 
@@ -3182,6 +3199,7 @@ int ocs_db_close_reservations_by_session(const char *session_id)
                         error.message);
                 bson_destroy(query);
                 bson_destroy(update);
+                db_error = 1;
                 break;
             }
             bson_destroy(query);
@@ -3194,7 +3212,7 @@ int ocs_db_close_reservations_by_session(const char *session_id)
     ogs_info("[ocs] close_reservations session=%s closed=%d",
             session_id, closed_count);
 
-    return OGS_OK;
+    return db_error ? OCS_DB_CLOSE_ERROR : OCS_DB_CLOSE_OK;
 }
 
 /*

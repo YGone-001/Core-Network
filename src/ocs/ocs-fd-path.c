@@ -1360,18 +1360,42 @@ static int ocs_gy_ccr_cb(
          * SMF CCR-T sends incremental delta since last CCR-U,
          * so this is safe (no double-counting).
          *
-         * Recovery safe: settle returns error if no active reservation
-         * (already settled or never existed). close_reservations is
-         * idempotent. Both are safe to call on resume.
+         * Error semantics:
+         *   OCS_DB_SETTLE_OK            → continue
+         *   OCS_DB_SETTLE_ALREADY_SETTLED → continue (recovery)
+         *   OCS_DB_SETTLE_ERROR          → stop, keep session closing
          */
         if (!strcmp(charging_type, "data_volume") && imsi[0]) {
-            ocs_db_settle_active_reservation(
+            int settle_rc = ocs_db_settle_active_reservation(
                     imsi, sid ? (char *)sid : "",
                     apn[0] ? apn : "",
                     total_octets, &new_available, &exhausted);
+            if (settle_rc == OCS_DB_SETTLE_ERROR) {
+                ogs_error("[ocs] CCR-T imsi=%s session=%s "
+                         "settle failed (real DB error)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+            /* settle_rc == OK or ALREADY_SETTLED → continue */
+
             /* Close any remaining active reservations */
-            ocs_db_close_reservations_by_session(
+            int close_rc = ocs_db_close_reservations_by_session(
                     sid ? (char *)sid : "");
+            if (close_rc == OCS_DB_CLOSE_ERROR) {
+                ogs_error("[ocs] CCR-T imsi=%s session=%s "
+                         "close_reservations failed (real DB error)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+
             /* Reservation closed → active count decreases */
             ocs_metrics_inst_global_dec(
                     OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
@@ -1406,20 +1430,63 @@ static int ocs_gy_ccr_cb(
                     charging_type);
         }
 
-        /* Write final usage record with CCA result and close session */
-        ocs_db_insert_usage_with_cca(
-                sid ? (char *)sid : "",
-                imsi[0] ? imsi : "",
-                apn[0] ? apn : "",
-                cc_request_type, cc_request_number,
-                input_octets, output_octets, total_octets,
-                charging_type,
-                2001, 0, 0, 0, 0,
-                (int)rule.rating_group,
-                (int)rule.service_identifier,
-                rule.rule_id);
-        ocs_db_close_session(
-                sid ? (char *)sid : "", total_octets);
+        /*
+         * Write final usage record with CCA result.
+         *
+         * Error semantics:
+         *   OCS_DB_INSERT_OK       → continue
+         *   OCS_DB_INSERT_DUPLICATE → continue (idempotent)
+         *   OCS_DB_INSERT_ERROR     → stop, keep session closing
+         */
+        {
+            int insert_rc = ocs_db_insert_usage_with_cca(
+                    sid ? (char *)sid : "",
+                    imsi[0] ? imsi : "",
+                    apn[0] ? apn : "",
+                    cc_request_type, cc_request_number,
+                    input_octets, output_octets, total_octets,
+                    charging_type,
+                    2001, 0, 0, 0, 0,
+                    (int)rule.rating_group,
+                    (int)rule.service_identifier,
+                    rule.rule_id);
+            if (insert_rc == OCS_DB_INSERT_ERROR) {
+                ogs_error("[ocs] CCR-T imsi=%s session=%s "
+                         "insert TERMINATION usage failed (real DB error)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+            /* insert_rc == OK or DUPLICATE → continue */
+        }
+
+        /*
+         * Close session.
+         *
+         * Error semantics:
+         *   OCS_DB_CLOSE_OK    → success, return CCA-T
+         *   OCS_DB_CLOSE_ERROR → return error, session stays closing
+         *                        retry will find TERMINATION usage +
+         *                        Gy-owned closing → retry close_session
+         */
+        {
+            int close_rc = ocs_db_close_session(
+                    sid ? (char *)sid : "", total_octets);
+            if (close_rc == OCS_DB_CLOSE_ERROR) {
+                ogs_error("[ocs] CCR-T imsi=%s session=%s "
+                         "close_session failed (real DB error)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown");
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+        }
+
         ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
 
         ocs_session_unlock(sid ? (char *)sid : "");

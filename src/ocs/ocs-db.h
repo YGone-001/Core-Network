@@ -26,6 +26,21 @@
 extern "C" {
 #endif
 
+/*
+ * Extended return codes for DB operations.
+ * Functions may return OGS_OK/OGS_ERROR (standard) or these.
+ */
+#define OCS_DB_SETTLE_OK              OGS_OK
+#define OCS_DB_SETTLE_ALREADY_SETTLED 2   /* no active reservation found */
+#define OCS_DB_SETTLE_ERROR           OGS_ERROR  /* real DB error */
+
+#define OCS_DB_INSERT_OK              OGS_OK
+#define OCS_DB_INSERT_DUPLICATE       3   /* exact duplicate (idempotent) */
+#define OCS_DB_INSERT_ERROR           OGS_ERROR  /* real DB error */
+
+#define OCS_DB_CLOSE_OK               OGS_OK
+#define OCS_DB_CLOSE_ERROR            OGS_ERROR  /* real DB error */
+
 /* Subscriber info from ocs_subscribers */
 typedef struct ocs_db_subscriber_s {
     char imsi[16];
