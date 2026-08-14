@@ -47,6 +47,10 @@ void ocs_context_init(void)
     self.diam_config = &g_diam_conf;
     ogs_thread_mutex_init(&self.db_lock);
 
+    for (int i = 0; i < OCS_SESSION_LOCK_POOL_SIZE; i++) {
+        ogs_thread_mutex_init(&self.session_lock_pool[i]);
+    }
+
     ogs_log_install_domain(&__ogs_diam_domain, "diam", ogs_core()->log.level);
     ogs_log_install_domain(&__ocs_log_domain, "ocs", ogs_core()->log.level);
     ogs_log_install_domain(&__ogs_dbi_domain, "dbi", ogs_core()->log.level);
@@ -57,6 +61,10 @@ void ocs_context_init(void)
 void ocs_context_final(void)
 {
     ogs_assert(context_initialized == 1);
+
+    for (int i = 0; i < OCS_SESSION_LOCK_POOL_SIZE; i++) {
+        ogs_thread_mutex_destroy(&self.session_lock_pool[i]);
+    }
 
     ogs_thread_mutex_destroy(&self.db_lock);
 

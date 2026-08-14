@@ -927,9 +927,40 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
-         * Session state gate: reject CCR-U if session is not "active".
-         * This prevents concurrent CCR-U from creating new reservations
-         * while CCR-T is terminating the session (state="closing").
+         * Per-session lock: serialize concurrent CCR-U/T for same session.
+         * CCR-U and CCR-T must use the same lock to prevent TOCTOU races.
+         */
+        ocs_session_lock(sid ? (char *)sid : "");
+
+        /*
+         * Re-check idempotency inside lock. Another thread may have
+         * processed the same request between our fast check and lock acquire.
+         */
+        if (ocs_db_usage_exists(sid ? (char *)sid : "",
+                cc_request_type, cc_request_number) == OGS_OK) {
+            ocs_db_cached_cca_t cached;
+            if (ocs_db_find_cached_cca(sid ? (char *)sid : "",
+                    cc_request_type, cc_request_number,
+                    &cached) == OGS_OK) {
+                ogs_debug("[ocs] CCR-U idempotency re-check: "
+                         "duplicate=true replay=true (inside lock)");
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_cca_update(
+                        msg, sid, imsi, apn, cc_request_number,
+                        cached.granted_octets, cached.validity_time,
+                        cached.final_unit, cached.final_unit_action);
+            }
+            ogs_warn("[ocs] CCR-U idempotency re-check: "
+                     "duplicate but no cached CCA (inside lock)");
+            ocs_session_unlock(sid ? (char *)sid : "");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
+
+        /*
+         * Validate session is still active inside lock.
+         * If session was closed between fast check and lock, reject.
          */
         {
             char sess_state[16] = "";
@@ -937,10 +968,11 @@ static int ocs_gy_ccr_cb(
                     (char *)sid, sess_state, sizeof(sess_state)) == OGS_OK &&
                 strcmp(sess_state, "active") != 0) {
                 ogs_warn("[ocs] CCR-U imsi=%s session=%s "
-                         "state=%s (not active, rejecting)",
+                         "state=%s (not active, rejecting inside lock)",
                         imsi[0] ? imsi : "unknown",
                         sid ? (char *)sid : "unknown",
                         sess_state);
+                ocs_session_unlock(sid ? (char *)sid : "");
                 return ocs_gy_send_error_cca(msg,
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
@@ -961,6 +993,7 @@ static int ocs_gy_ccr_cb(
                 ogs_warn("[ocs] CCR-U settle failed: imsi=%s session=%s",
                         imsi[0] ? imsi : "unknown",
                         sid ? (char *)sid : "unknown");
+                ocs_session_unlock(sid ? (char *)sid : "");
                 return ocs_gy_send_error_cca(msg,
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
@@ -976,6 +1009,7 @@ static int ocs_gy_ccr_cb(
             ogs_warn("[ocs] CCR-U unsupported charging_type: "
                      "imsi=%s apn=%s charging_type=%s",
                     imsi, apn, charging_type);
+            ocs_session_unlock(sid ? (char *)sid : "");
             return ocs_gy_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
                     cc_request_type, cc_request_number);
@@ -1090,6 +1124,8 @@ static int ocs_gy_ccr_cb(
         if (final_unit)
             ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_FUI_RETURNED);
 
+        ocs_session_unlock(sid ? (char *)sid : "");
+
         return ocs_gy_send_cca_update(
                 msg, sid, imsi, apn, cc_request_number,
                 granted_octets, validity_time,
@@ -1203,24 +1239,38 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
-         * Concurrency guard: if the session is already in "closing"
-         * state (lifecycle cleanup in progress), defer to the lifecycle
-         * owner. Do NOT call close_session, do NOT settle, do NOT modify
-         * cleanup_token or cleanup_stage. Just return CCA-T 2001.
+         * Per-session lock: serialize concurrent CCR-U/T for same session.
+         * CCR-U and CCR-T must use the same lock to prevent TOCTOU races.
+         */
+        ocs_session_lock(sid ? (char *)sid : "");
+
+        /*
+         * Re-check idempotency inside lock. Another thread may have
+         * processed the same request between our fast check and lock acquire.
+         */
+        if (ocs_db_usage_exists(sid ? (char *)sid : "",
+                cc_request_type, cc_request_number) == OGS_OK) {
+            ogs_debug("[ocs] CCR-T idempotency re-check: "
+                     "duplicate=true (inside lock)");
+            ocs_session_unlock(sid ? (char *)sid : "");
+            return ocs_gy_send_cca_terminate(
+                    msg, sid, imsi, apn, cc_request_number);
+        }
+
+        /*
+         * Validate session is still active inside lock.
+         * If session was already closed, return success.
          */
         {
             char sess_state[16] = "";
             if (sid && ocs_db_get_session_state(
                     (char *)sid, sess_state, sizeof(sess_state)) == OGS_OK &&
-                strcmp(sess_state, "closing") == 0) {
+                strcmp(sess_state, "closed") == 0) {
                 ogs_warn("[ocs] CCR-T imsi=%s session=%s "
-                         "state=closing (lifecycle cleanup in progress) "
-                         "deferred to lifecycle owner",
+                         "state=closed (already terminated)",
                         imsi[0] ? imsi : "unknown",
                         sid ? (char *)sid : "unknown");
-                /* Do NOT call ocs_db_close_session — lifecycle owns it */
-                /* Do NOT settle reservation — lifecycle will handle it */
-                /* Do NOT modify cleanup_token or cleanup_stage */
+                ocs_session_unlock(sid ? (char *)sid : "");
                 return ocs_gy_send_cca_terminate(
                         msg, sid, imsi, apn, cc_request_number);
             }
@@ -1228,11 +1278,9 @@ static int ocs_gy_ccr_cb(
 
         /*
          * Termination claim: atomically transition session from "active"
-         * to "closing". This prevents concurrent CCR-U from creating
-         * new reservations during the termination sequence.
-         *
-         * Uses lightweight claim (no cleanup_token) so Lifecycle can
-         * still claim the session later if needed.
+         * to "closing". This is a MongoDB-level guard that persists
+         * across restarts. Inside the per-session lock, this will
+         * always succeed for the first CCR-T.
          */
         if (sid && ocs_db_claim_session_termination(
                     (char *)sid) != OGS_OK) {
@@ -1240,6 +1288,7 @@ static int ocs_gy_ccr_cb(
                      "failed to claim termination (state not active)",
                     imsi[0] ? imsi : "unknown",
                     sid ? (char *)sid : "unknown");
+            ocs_session_unlock(sid ? (char *)sid : "");
             return ocs_gy_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
                     cc_request_type, cc_request_number);
@@ -1307,6 +1356,8 @@ static int ocs_gy_ccr_cb(
         ocs_db_close_session(
                 sid ? (char *)sid : "", total_octets);
         ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+
+        ocs_session_unlock(sid ? (char *)sid : "");
 
         return ocs_gy_send_cca_terminate(
                 msg, sid, imsi, apn, cc_request_number);
