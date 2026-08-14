@@ -109,6 +109,17 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
     [OCS_ANOMALY_GY_CCRU_SESSION_REQUEST_BEHIND] =
         { "GY_CCRU_SESSION_REQUEST_BEHIND", OCS_RECON_ERROR },
 
+    [OCS_ANOMALY_GY_CCRT_SESSION_NOT_CLOSED] =
+        { "GY_CCRT_SESSION_NOT_CLOSED", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRT_ACTIVE_RESERVATION_REMAINS] =
+        { "GY_CCRT_ACTIVE_RESERVATION_REMAINS", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRT_CLOSED_AT_MISSING] =
+        { "GY_CCRT_CLOSED_AT_MISSING", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRT_NONZERO_TERMINATION_GRANT] =
+        { "GY_CCRT_NONZERO_TERMINATION_GRANT", OCS_RECON_ERROR },
+    [OCS_ANOMALY_GY_CCRT_DUPLICATE_TERMINATION_USAGE] =
+        { "GY_CCRT_DUPLICATE_TERMINATION_USAGE", OCS_RECON_ERROR },
+
     [OCS_ANOMALY_UNKNOWN_SESSION_STATE] =
         { "UNKNOWN_SESSION_STATE", OCS_RECON_ERROR },
     [OCS_ANOMALY_STUCK_CLOSING_SESSION] =
@@ -383,6 +394,7 @@ typedef struct {
     char cleanup_decision[64];
     char last_update_at[32];
     char created_at[32];
+    char closed_at[32];
     int64_t last_update_epoch;
     bool has_cleanup_token;
     bool is_gy;                 /* true if interface_type is empty or "Gy" */
@@ -1358,6 +1370,151 @@ static void check_ccru_rules(
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * CCR-T reconciliation rules (34.3.4)
+ *
+ * For Gy data sessions that have TERMINATION usage, verify:
+ *   T1: Session with TERMINATION Usage must be state=closed
+ *   T2: Closed session must have no active reservations
+ *   T3: Closed session must have closed_at set
+ *   T4: TERMINATION Usage must have granted_octets=0
+ *   T5: No duplicate TERMINATION Usage for same session
+ *
+ * Note: Missing TERMINATION for closed sessions is NOT checked —
+ * Lifecycle can also close sessions without CCR-T.
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_ccrt_rules(
+        const recon_session_t *sess, int sess_count,
+        const recon_usage_t *usage, int usage_count,
+        const recon_reservation_t *resv, int resv_count,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_gy) continue;
+
+        /*
+         * Find TERMINATION Usage records for this session.
+         * T5: Check for duplicates.
+         * T4: Check granted_octets=0.
+         */
+        int term_count = 0;
+        for (int u = 0; u < usage_count; u++) {
+            if (strcmp(usage[u].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[u].cc_request_type, "TERMINATION") != 0)
+                continue;
+
+            term_count++;
+
+            /* T4: TERMINATION Usage must have granted_octets=0 */
+            if (usage[u].granted_octets != 0) {
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "granted_octets=%" PRId64,
+                         usage[u].granted_octets);
+                snprintf(expl, sizeof(expl),
+                         "TERMINATION Usage for session %s has "
+                         "granted_octets=%" PRId64 " (expected 0)",
+                         sess[i].session_id, usage[u].granted_octets);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRT_NONZERO_TERMINATION_GRANT,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "granted_octets=0", actual_s, expl, 0);
+            }
+
+            /* T5: Duplicate TERMINATION Usage */
+            for (int v = u + 1; v < usage_count; v++) {
+                if (strcmp(usage[v].session_id, sess[i].session_id) != 0)
+                    continue;
+                if (strcmp(usage[v].cc_request_type, "TERMINATION") != 0)
+                    continue;
+
+                char actual_s[64], expl[512];
+                snprintf(actual_s, sizeof(actual_s),
+                         "term_count=%d", term_count + 1);
+                snprintf(expl, sizeof(expl),
+                         "Session %s has duplicate TERMINATION Usage "
+                         "records", sess[i].session_id);
+                add_anomaly(result,
+                            OCS_ANOMALY_GY_CCRT_DUPLICATE_TERMINATION_USAGE,
+                            imsi, sess[i].session_id, NULL, NULL,
+                            "exactly 1 TERMINATION Usage",
+                            actual_s, expl, 0);
+                break;
+            }
+        }
+
+        /* Skip T1-T3 if no TERMINATION Usage (session may be closed
+         * by Lifecycle, not CCR-T) */
+        if (term_count == 0) continue;
+
+        /*
+         * T1: Session with TERMINATION Usage must be state=closed.
+         * If session is still active after TERMINATION, the close
+         * operation failed.
+         */
+        if (strcmp(sess[i].state, "closed") != 0) {
+            char actual_s[64], expl[512];
+            snprintf(actual_s, sizeof(actual_s),
+                     "state=%s", sess[i].state);
+            snprintf(expl, sizeof(expl),
+                     "Session %s has TERMINATION Usage but "
+                     "state=%s (expected closed)",
+                     sess[i].session_id, sess[i].state);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRT_SESSION_NOT_CLOSED,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "state=closed", actual_s, expl, 0);
+        }
+
+        /*
+         * T2: Closed session must have no active reservations.
+         * If reservations remain active after close, cleanup failed.
+         */
+        if (strcmp(sess[i].state, "closed") == 0) {
+            for (int r = 0; r < resv_count; r++) {
+                if (strcmp(resv[r].session_id, sess[i].session_id) != 0)
+                    continue;
+                if (strcmp(resv[r].state, "active") == 0) {
+                    char actual_s[128], expl[512];
+                    snprintf(actual_s, sizeof(actual_s),
+                             "resv_state=active apn=%s",
+                             resv[r].apn);
+                    snprintf(expl, sizeof(expl),
+                             "Closed session %s has active "
+                             "reservation (apn=%s)",
+                             sess[i].session_id, resv[r].apn);
+                    add_anomaly(result,
+                                OCS_ANOMALY_GY_CCRT_ACTIVE_RESERVATION_REMAINS,
+                                imsi, sess[i].session_id, NULL, NULL,
+                                "no active reservations",
+                                actual_s, expl, 0);
+                    break;
+                }
+            }
+        }
+
+        /*
+         * T3: Closed session must have closed_at set.
+         * If closed_at is empty, the close timestamp was lost.
+         */
+        if (strcmp(sess[i].state, "closed") == 0 &&
+            sess[i].closed_at[0] == '\0') {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Closed session %s has no closed_at timestamp",
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_GY_CCRT_CLOSED_AT_MISSING,
+                        imsi, sess[i].session_id, NULL, NULL,
+                        "closed_at is set",
+                        "closed_at is empty", expl, 0);
+        }
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Invariant Ro Voice — basic integrity
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -1518,6 +1675,8 @@ int ocs_reconcile_subscriber(const char *imsi,
                     sizeof(s->last_update_at));
         ogs_cpystrn(s->created_at, bson_get_utf8(doc, "started_at"),
                     sizeof(s->created_at));
+        ogs_cpystrn(s->closed_at, bson_get_utf8(doc, "closed_at"),
+                    sizeof(s->closed_at));
 
         s->has_cleanup_token = (s->cleanup_token[0] != '\0');
         s->used_total = bson_get_int64(doc, "used_total");
@@ -1713,6 +1872,11 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     /* Gy: CCR-U reconciliation rules */
     check_ccru_rules(sessions, sess_count,
+                     usage, usage_count,
+                     reservations, resv_count, imsi, result);
+
+    /* Gy: CCR-T reconciliation rules */
+    check_ccrt_rules(sessions, sess_count,
                      usage, usage_count,
                      reservations, resv_count, imsi, result);
 
