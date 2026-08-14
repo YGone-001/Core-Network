@@ -502,6 +502,12 @@ int ocs_db_claim_session_cleanup(const char *session_id,
 int ocs_db_claim_session_termination(const char *session_id);
 
 /*
+ * Check if session is in "closing" state owned by Gy (no cleanup_token).
+ * Returns OGS_OK if session is Gy-closing, OGS_ERROR otherwise.
+ */
+int ocs_db_is_gy_closing(const char *session_id);
+
+/*
  * Update cleanup_stage on a session.
  * Filters by session_id and cleanup_token for concurrency safety.
  * Returns OGS_OK on success.

@@ -4505,6 +4505,69 @@ int ocs_db_claim_session_termination(const char *session_id)
 }
 
 /*
+ * Check if session is in "closing" state owned by Gy (no cleanup_token).
+ * Returns OGS_OK if session is Gy-closing, OGS_ERROR otherwise.
+ *
+ * Gy CCR-T sets state="closing" without cleanup_token.
+ * Lifecycle sets state="closing" WITH cleanup_token.
+ * This distinction allows CCR-T to resume interrupted termination
+ * without interfering with Lifecycle cleanup.
+ */
+int ocs_db_is_gy_closing(const char *session_id)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int result = OGS_ERROR;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id) return OGS_ERROR;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "state", BCON_UTF8("closing"));
+    opts = BCON_NEW(
+            "limit", BCON_INT64(1),
+            "projection", "{",
+                "state", BCON_INT32(1),
+                "cleanup_token", BCON_INT32(1),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.session,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        /*
+         * Gy closing: cleanup_token is missing or empty string.
+         * Lifecycle closing: cleanup_token is non-empty.
+         */
+        if (bson_iter_init_find(&iter, doc, "cleanup_token")) {
+            const char *token = bson_iter_utf8(&iter, NULL);
+            if (!token || token[0] == '\0') {
+                result = OGS_OK;  /* Gy owns this closing */
+            }
+            /* else: Lifecycle owns it → result stays OGS_ERROR */
+        } else {
+            /* cleanup_token field missing → Gy closing */
+            result = OGS_OK;
+        }
+    }
+
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return result;
+}
+
+/*
  * Update cleanup_stage on a session.
  * Filters by session_id and cleanup_token for concurrency safety.
  */

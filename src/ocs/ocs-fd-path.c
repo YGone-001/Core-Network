@@ -1245,28 +1245,37 @@ static int ocs_gy_ccr_cb(
         ocs_session_lock(sid ? (char *)sid : "");
 
         /*
-         * Re-check idempotency inside lock. Another thread may have
-         * processed the same request between our fast check and lock acquire.
-         */
-        if (ocs_db_usage_exists(sid ? (char *)sid : "",
-                cc_request_type, cc_request_number) == OGS_OK) {
-            ogs_debug("[ocs] CCR-T idempotency re-check: "
-                     "duplicate=true (inside lock)");
-            ocs_session_unlock(sid ? (char *)sid : "");
-            return ocs_gy_send_cca_terminate(
-                    msg, sid, imsi, apn, cc_request_number);
-        }
-
-        /*
-         * Validate session is still active inside lock.
-         * If session was already closed, return success.
+         * Session state routing inside lock:
+         *
+         *   state=active   → claim (active→closing), start termination
+         *   state=closing  → if Gy owns it: resume interrupted termination
+         *                    if Lifecycle owns it: defer to Lifecycle
+         *   state=closed   → idempotent success/replay
+         *
+         * Recovery: if TERMINATION usage exists but session is not closed,
+         * we must complete the termination (close session) before returning.
          */
         {
             char sess_state[16] = "";
-            if (sid && ocs_db_get_session_state(
-                    (char *)sid, sess_state, sizeof(sess_state)) == OGS_OK &&
-                strcmp(sess_state, "closed") == 0) {
-                ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+            int state_ok = OGS_ERROR;
+            int term_usage_exists = 0;
+
+            if (sid)
+                state_ok = ocs_db_get_session_state(
+                        (char *)sid, sess_state, sizeof(sess_state));
+
+            /* Check if TERMINATION usage already exists (for recovery) */
+            if (ocs_db_usage_exists(sid ? (char *)sid : "",
+                    cc_request_type, cc_request_number) == OGS_OK) {
+                term_usage_exists = 1;
+            }
+
+            /*
+             * Case 1: Session closed → idempotent success.
+             * This handles normal replay and completed termination.
+             */
+            if (state_ok == OGS_OK && strcmp(sess_state, "closed") == 0) {
+                ogs_debug("[ocs] CCR-T imsi=%s session=%s "
                          "state=closed (already terminated)",
                         imsi[0] ? imsi : "unknown",
                         sid ? (char *)sid : "unknown");
@@ -1274,30 +1283,86 @@ static int ocs_gy_ccr_cb(
                 return ocs_gy_send_cca_terminate(
                         msg, sid, imsi, apn, cc_request_number);
             }
-        }
 
-        /*
-         * Termination claim: atomically transition session from "active"
-         * to "closing". This is a MongoDB-level guard that persists
-         * across restarts. Inside the per-session lock, this will
-         * always succeed for the first CCR-T.
-         */
-        if (sid && ocs_db_claim_session_termination(
-                    (char *)sid) != OGS_OK) {
-            ogs_warn("[ocs] CCR-T imsi=%s session=%s "
-                     "failed to claim termination (state not active)",
-                    imsi[0] ? imsi : "unknown",
-                    sid ? (char *)sid : "unknown");
-            ocs_session_unlock(sid ? (char *)sid : "");
-            return ocs_gy_send_error_cca(msg,
-                    "DIAMETER_UNABLE_TO_COMPLY",
-                    cc_request_type, cc_request_number);
+            /*
+             * Case 2: TERMINATION usage exists but session not closed.
+             * Interrupted after insert, before close_session.
+             * Complete the termination: close session → replay.
+             */
+            if (term_usage_exists && state_ok == OGS_OK &&
+                strcmp(sess_state, "closed") != 0) {
+                ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                         "recovery: TERMINATION usage exists but "
+                         "state=%s → closing session",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown",
+                        sess_state);
+                ocs_db_close_session(
+                        sid ? (char *)sid : "", total_octets);
+                ocs_metrics_inst_global_dec(
+                        OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_cca_terminate(
+                        msg, sid, imsi, apn, cc_request_number);
+            }
+
+            /*
+             * Case 3: Session closing, Gy owns it → resume termination.
+             * Skip claim (already closing), proceed with settle/close/insert.
+             */
+            if (state_ok == OGS_OK && strcmp(sess_state, "closing") == 0) {
+                if (sid && ocs_db_is_gy_closing((char *)sid) == OGS_OK) {
+                    ogs_info("[ocs] CCR-T imsi=%s session=%s "
+                             "state=closing (Gy owns) → resuming termination",
+                            imsi[0] ? imsi : "unknown",
+                            sid ? (char *)sid : "unknown");
+                    /* Fall through to settle/close/insert */
+                } else {
+                    ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                             "state=closing (Lifecycle owns) → deferred",
+                            imsi[0] ? imsi : "unknown",
+                            sid ? (char *)sid : "unknown");
+                    ocs_session_unlock(sid ? (char *)sid : "");
+                    return ocs_gy_send_cca_terminate(
+                            msg, sid, imsi, apn, cc_request_number);
+                }
+            } else if (state_ok == OGS_OK &&
+                       strcmp(sess_state, "active") == 0) {
+                /*
+                 * Case 4: Session active → claim and start termination.
+                 */
+                if (sid && ocs_db_claim_session_termination(
+                            (char *)sid) != OGS_OK) {
+                    ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                             "failed to claim termination",
+                            imsi[0] ? imsi : "unknown",
+                            sid ? (char *)sid : "unknown");
+                    ocs_session_unlock(sid ? (char *)sid : "");
+                    return ocs_gy_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
+            } else {
+                ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                         "state=%s (unexpected)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown",
+                        sess_state);
+                ocs_session_unlock(sid ? (char *)sid : "");
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
         }
 
         /*
          * Settle final usage from active reservation for data_volume.
          * SMF CCR-T sends incremental delta since last CCR-U,
          * so this is safe (no double-counting).
+         *
+         * Recovery safe: settle returns error if no active reservation
+         * (already settled or never existed). close_reservations is
+         * idempotent. Both are safe to call on resume.
          */
         if (!strcmp(charging_type, "data_volume") && imsi[0]) {
             ocs_db_settle_active_reservation(
