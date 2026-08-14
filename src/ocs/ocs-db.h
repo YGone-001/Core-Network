@@ -493,6 +493,15 @@ int ocs_db_claim_session_cleanup(const char *session_id,
         char *pre_state, size_t pre_state_len);
 
 /*
+ * Atomic claim: transition session from "active" to "closing" for CCR-T.
+ * Lightweight version — does NOT set cleanup_token/cleanup_trigger,
+ * so Lifecycle can still claim the session later if needed.
+ * Returns OGS_OK if session was "active" and transitioned to "closing".
+ * Returns OGS_ERROR if session is not "active" or DB error.
+ */
+int ocs_db_claim_session_termination(const char *session_id);
+
+/*
  * Update cleanup_stage on a session.
  * Filters by session_id and cleanup_token for concurrency safety.
  * Returns OGS_OK on success.

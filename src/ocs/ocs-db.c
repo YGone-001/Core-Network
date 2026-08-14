@@ -4456,6 +4456,55 @@ int ocs_db_claim_session_cleanup(const char *session_id,
 }
 
 /*
+ * Atomic claim: transition session from "active" to "closing" for CCR-T.
+ * Lightweight version — does NOT set cleanup_token/cleanup_trigger,
+ * so Lifecycle can still claim the session later if needed.
+ *
+ * If session is not "active", returns OGS_ERROR (caller should reject CCR-T).
+ */
+int ocs_db_claim_session_termination(const char *session_id)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id) return OGS_ERROR;
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    /* Atomic conditional update: only succeeds if state=="active" */
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "state", BCON_UTF8("active"));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "state", BCON_UTF8("closing"),
+            "}");
+
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] claim_session_termination failed: %s",
+                error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+    bson_destroy(query);
+    bson_destroy(update);
+
+    ogs_info("[ocs] claim_session_termination session=%s state=active→closing",
+            session_id);
+    return OGS_OK;
+}
+
+/*
  * Update cleanup_stage on a session.
  * Filters by session_id and cleanup_token for concurrency safety.
  */

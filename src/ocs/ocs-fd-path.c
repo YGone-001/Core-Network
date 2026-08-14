@@ -926,6 +926,27 @@ static int ocs_gy_ccr_cb(
                     cc_request_type, cc_request_number);
         }
 
+        /*
+         * Session state gate: reject CCR-U if session is not "active".
+         * This prevents concurrent CCR-U from creating new reservations
+         * while CCR-T is terminating the session (state="closing").
+         */
+        {
+            char sess_state[16] = "";
+            if (sid && ocs_db_get_session_state(
+                    (char *)sid, sess_state, sizeof(sess_state)) == OGS_OK &&
+                strcmp(sess_state, "active") != 0) {
+                ogs_warn("[ocs] CCR-U imsi=%s session=%s "
+                         "state=%s (not active, rejecting)",
+                        imsi[0] ? imsi : "unknown",
+                        sid ? (char *)sid : "unknown",
+                        sess_state);
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+        }
+
         if (!strcmp(charging_type, "data_volume")) {
             /*
              * data_volume APN: settle previous reservation, then
@@ -1203,6 +1224,25 @@ static int ocs_gy_ccr_cb(
                 return ocs_gy_send_cca_terminate(
                         msg, sid, imsi, apn, cc_request_number);
             }
+        }
+
+        /*
+         * Termination claim: atomically transition session from "active"
+         * to "closing". This prevents concurrent CCR-U from creating
+         * new reservations during the termination sequence.
+         *
+         * Uses lightweight claim (no cleanup_token) so Lifecycle can
+         * still claim the session later if needed.
+         */
+        if (sid && ocs_db_claim_session_termination(
+                    (char *)sid) != OGS_OK) {
+            ogs_warn("[ocs] CCR-T imsi=%s session=%s "
+                     "failed to claim termination (state not active)",
+                    imsi[0] ? imsi : "unknown",
+                    sid ? (char *)sid : "unknown");
+            return ocs_gy_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
         }
 
         /*
