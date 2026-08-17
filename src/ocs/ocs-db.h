@@ -376,7 +376,13 @@ int ocs_db_find_reservation_by_grant_request(
  * Reserve quota: move grant_octets from data_available to data_reserved.
  * Creates a new ocs_reservations document with state=active.
  * Only for charging_type=data_volume. If grant_octets == 0, no-op.
- * Returns OGS_OK on success.
+ *
+ * db_lock held across balance update + reservation insert (atomic).
+ * On reservation insert failure:
+ *   - Balance reservation is automatically rolled back.
+ *   - E11000 duplicate key: returns OCS_DB_INSERT_DUPLICATE.
+ *   - Real DB error: returns OCS_DB_INSERT_ERROR.
+ * On success: returns OCS_DB_INSERT_OK.
  */
 int ocs_db_reserve_quota(const char *session_id, const char *imsi,
         const char *apn, const char *grant_cc_request_type,

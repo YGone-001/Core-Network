@@ -2684,7 +2684,8 @@ int ocs_db_reserve_quota(const char *session_id, const char *imsi,
     bson_destroy(query);
     bson_destroy(update);
 
-    ogs_thread_mutex_unlock(&ctx->db_lock);
+    /* NOTE: db_lock held across balance update + reservation insert
+     * to prevent concurrent CCR-I from double-reserving. */
 
     /* Insert reservation document */
     doc = BCON_NEW(
@@ -2712,11 +2713,70 @@ int ocs_db_reserve_quota(const char *session_id, const char *imsi,
             "settled_at", BCON_NULL,
             "closed_at", BCON_NULL);
 
-    ogs_thread_mutex_lock(&ctx->db_lock);
     if (!mongoc_collection_insert(
             (mongoc_collection_t *)db_state.collection.reservation,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
-        ogs_error("[ocs] reserve_quota insert failed: %s", error.message);
+        /*
+         * Reservation insert failed. Two cases:
+         *
+         * 1. E11000 duplicate key: exact duplicate reservation exists.
+         *    Rollback balance reservation, then caller can replay.
+         *
+         * 2. Real DB error: rollback balance reservation, return error.
+         */
+        if (error.code == MONGOC_ERROR_DUPLICATE_KEY) {
+            ogs_warn("[ocs] reserve_quota duplicate reservation: "
+                     "session=%s apn=%s type=%s req_num=%d — rolling back balance",
+                    session_id, apn, grant_cc_request_type,
+                    grant_cc_request_number);
+            /* Rollback: data_reserved -= actual_grant, data_available += actual_grant */
+            bson_t *rb_query = BCON_NEW("imsi", BCON_UTF8(imsi));
+            bson_t *rb_update = BCON_NEW(
+                    "$inc",
+                    "{",
+                        "data_reserved", BCON_INT64(-actual_grant),
+                        "data_available", BCON_INT64(actual_grant),
+                        "version", BCON_INT64(1),
+                    "}");
+            bson_error_t rb_error;
+            if (!mongoc_collection_update(
+                    (mongoc_collection_t *)db_state.collection.balance,
+                    MONGOC_UPDATE_NONE, rb_query, rb_update, NULL, &rb_error)) {
+                ogs_error("[ocs] reserve_quota balance rollback failed: %s "
+                         "BALANCE/RESERVATION INCONSISTENCY POSSIBLE",
+                        rb_error.message);
+            }
+            bson_destroy(rb_query);
+            bson_destroy(rb_update);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(doc);
+            return OCS_DB_INSERT_DUPLICATE;
+        } else {
+            ogs_error("[ocs] reserve_quota insert failed: %s — rolling back balance",
+                    error.message);
+            /* Rollback: data_reserved -= actual_grant, data_available += actual_grant */
+            bson_t *rb_query = BCON_NEW("imsi", BCON_UTF8(imsi));
+            bson_t *rb_update = BCON_NEW(
+                    "$inc",
+                    "{",
+                        "data_reserved", BCON_INT64(-actual_grant),
+                        "data_available", BCON_INT64(actual_grant),
+                        "version", BCON_INT64(1),
+                    "}");
+            bson_error_t rb_error;
+            if (!mongoc_collection_update(
+                    (mongoc_collection_t *)db_state.collection.balance,
+                    MONGOC_UPDATE_NONE, rb_query, rb_update, NULL, &rb_error)) {
+                ogs_error("[ocs] reserve_quota balance rollback failed: %s "
+                         "BALANCE/RESERVATION INCONSISTENCY POSSIBLE",
+                        rb_error.message);
+            }
+            bson_destroy(rb_query);
+            bson_destroy(rb_update);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(doc);
+            return OCS_DB_INSERT_ERROR;
+        }
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -2732,7 +2792,7 @@ int ocs_db_reserve_quota(const char *session_id, const char *imsi,
             (long)current_available, (long)new_available,
             final_unit ? "true" : "false");
 
-    return OGS_OK;
+    return OCS_DB_INSERT_OK;
 }
 
 /*

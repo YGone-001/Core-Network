@@ -663,7 +663,7 @@ static int ocs_gy_ccr_cb(
         }
 
         /*
-         * CCR-I idempotency: check if a reservation already exists
+         * CCR-I idempotency: fast check if a reservation already exists
          * for this session_id + apn + INITIAL + cc_request_number.
          * If so, replay the cached CCA without re-reserving.
          */
@@ -744,10 +744,45 @@ static int ocs_gy_ccr_cb(
                     (unsigned long)granted_octets);
         }
 
+        /*
+         * CCR-I session lock: serialize reserve + insert for the same
+         * session to prevent concurrent CCR-I from double-reserving.
+         * Double-check idempotency inside the lock.
+         */
+        ogs_thread_mutex_t *slock = ocs_session_lock_get(sid ? (char *)sid : "");
+        ogs_thread_mutex_lock(slock);
+
+        /* Re-check idempotency inside lock */
+        {
+            int64_t cached_granted = 0;
+            int cached_final_unit = 0;
+            int cached_final_unit_action = 0;
+            uint32_t cached_validity = 0;
+
+            if (ocs_db_find_reservation_by_grant_request(
+                    sid ? (char *)sid : "", apn,
+                    "INITIAL", (int)cc_request_number,
+                    &cached_granted, &cached_final_unit,
+                    &cached_final_unit_action,
+                    &cached_validity) == OGS_OK) {
+                ogs_info("[ocs] CCR-I imsi=%s apn=%s session=%s "
+                         "duplicate=true replay=true (inside lock)",
+                        imsi, apn,
+                        sid ? (char *)sid : "unknown");
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY);
+                ogs_thread_mutex_unlock(slock);
+                return ocs_gy_send_cca_initial(
+                        msg, sid, imsi, apn, cc_request_number,
+                        (uint64_t)cached_granted, cached_validity,
+                        cached_final_unit, cached_final_unit_action);
+            }
+        }
+
         /* Reserve quota (moves data_available → data_reserved) */
         {
             int64_t before_avail = 0, after_avail = 0;
-            if (ocs_db_reserve_quota(
+            int reserve_rc = ocs_db_reserve_quota(
                     sid ? (char *)sid : "", imsi, apn,
                     "INITIAL", (int)cc_request_number,
                     (int64_t)granted_octets, 2001,
@@ -756,13 +791,58 @@ static int ocs_gy_ccr_cb(
                     &before_avail, &after_avail,
                     (int)rule.rating_group,
                     (int)rule.service_identifier,
-                    rule.rule_id) != OGS_OK) {
-                ogs_warn("[ocs] CCR-I reserve failed: imsi=%s apn=%s",
+                    rule.rule_id);
+
+            if (reserve_rc == OCS_DB_INSERT_DUPLICATE) {
+                /*
+                 * Exact duplicate reservation hit E11000 unique key.
+                 * Balance was rolled back by ocs_db_reserve_quota.
+                 * Re-read existing reservation and replay.
+                 */
+                int64_t replay_granted = 0;
+                int replay_final_unit = 0;
+                int replay_final_unit_action = 0;
+                uint32_t replay_validity = 0;
+
+                ogs_warn("[ocs] CCR-I imsi=%s apn=%s session=%s "
+                         "duplicate reservation detected (balance rolled back)",
+                        imsi, apn, sid ? (char *)sid : "unknown");
+
+                if (ocs_db_find_reservation_by_grant_request(
+                        sid ? (char *)sid : "", apn,
+                        "INITIAL", (int)cc_request_number,
+                        &replay_granted, &replay_final_unit,
+                        &replay_final_unit_action,
+                        &replay_validity) == OGS_OK) {
+                    ocs_metrics_inst_global_inc(
+                            OCS_METR_GLOB_CTR_IDEMPOTENT_REPLAY);
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_gy_send_cca_initial(
+                            msg, sid, imsi, apn, cc_request_number,
+                            (uint64_t)replay_granted, replay_validity,
+                            replay_final_unit, replay_final_unit_action);
+                }
+                /* If re-read fails, fall through to error */
+                ogs_error("[ocs] CCR-I imsi=%s apn=%s "
+                         "duplicate reservation but re-read failed",
                         imsi, apn);
+                ogs_thread_mutex_unlock(slock);
                 return ocs_gy_send_error_cca(msg,
                         "DIAMETER_UNABLE_TO_COMPLY",
                         cc_request_type, cc_request_number);
             }
+
+            if (reserve_rc == OCS_DB_INSERT_ERROR) {
+                ogs_error("[ocs] CCR-I reserve failed (db error): "
+                         "imsi=%s apn=%s",
+                        imsi, apn);
+                ogs_thread_mutex_unlock(slock);
+                return ocs_gy_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+
+            /* reserve_rc == OCS_DB_INSERT_OK (== OGS_OK) */
             ocs_metrics_inst_global_inc(
                     OCS_METR_GLOB_GAUGE_RESERVATIONS_ACTIVE);
         }
@@ -775,6 +855,8 @@ static int ocs_gy_ccr_cb(
                 (int)rule.service_identifier,
                 rule.rule_id);
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+
+        ogs_thread_mutex_unlock(slock);
 
         /* FUI counter: CCR-I returned FUI */
         if (final_unit)
