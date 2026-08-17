@@ -373,6 +373,17 @@ int ocs_db_find_reservation_by_grant_request(
         uint32_t *validity_time);
 
 /*
+ * Find Ro voice reservation by session_id + cc_request_type + cc_request_number.
+ * Used for Ro CCR-I idempotency: session_id + interface_type="ro"
+ * + cc_request_type="INITIAL" + cc_request_number.
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_find_ro_reservation(const char *session_id,
+        const char *cc_request_type, int cc_request_number,
+        int64_t *granted_seconds, int *final_unit, int *final_unit_action,
+        uint32_t *validity_time);
+
+/*
  * Reserve quota: move grant_octets from data_available to data_reserved.
  * Creates a new ocs_reservations document with state=active.
  * Only for charging_type=data_volume. If grant_octets == 0, no-op.

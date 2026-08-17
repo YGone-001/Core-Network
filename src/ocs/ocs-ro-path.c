@@ -630,13 +630,17 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
         /*
-         * Ro CCR-I (Phase 27.4):
+         * Ro CCR-I (Phase 34.4.1):
          * 1. Parse Requested-Service-Unit / CC-Time
          * 2. Find subscriber and balance
          * 3. Check voice_available
          * 4. Determine FUI if low balance
-         * 5. Reserve voice quota
-         * 6. Return CCA-I with CC-Time + optional FUI TERMINATE
+         * 5. Acquire session lock
+         * 6. Idempotency recheck inside lock
+         * 7. Reserve voice quota
+         * 8. Insert reservation (with compensation on failure)
+         * 9. Insert session (with compensation on failure)
+         * 10. Return CCA-I with CC-Time + optional FUI TERMINATE
          */
         uint32_t requested_seconds = 0;
         uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
@@ -712,76 +716,198 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 calling_party[0] ? calling_party : "-",
                 called_party[0] ? called_party : "-");
 
-        /* Reserve voice quota using atomic swap */
+        /*
+         * Session lock: serialize CCR-I for the same Session-Id.
+         * Prevents concurrent CCR-I from double-reserving voice balance.
+         * Double-check idempotency inside the lock.
+         */
         {
-            int64_t actual_granted = 0;
-            ocs_db_swap_voice_reservation(imsi,
-                    (int64_t)granted_seconds, &actual_granted);
-            if (actual_granted <= 0) {
-                ogs_warn("[ocs] Ro CCR-I voice reserve failed: imsi=%s "
-                         "grant=%u actual_granted=%ld",
-                        imsi, granted_seconds, (long)actual_granted);
-                return ocs_ro_send_error_cca(msg,
-                        "DIAMETER_CREDIT_LIMIT_REACHED",
-                        cc_request_type, cc_request_number);
-            }
-            granted_seconds = (uint32_t)actual_granted;
-            ogs_info("[ocs] Ro CCR-I voice reserved: imsi=%s grant=%u",
-                    imsi, granted_seconds);
+            ogs_thread_mutex_t *slock =
+                    ocs_session_lock_get(sid ? (char *)sid : "");
+            ogs_thread_mutex_lock(slock);
 
-            /* Insert reservation record (balance already updated by swap) */
+            /* Re-check idempotency inside lock */
             {
-                ocs_context_t *ctx = ocs_self();
-                bson_t *res_doc = NULL;
-                bson_error_t error;
-                char ts[64];
-                time_t now;
-                struct tm tm;
-                time(&now);
-                gmtime_r(&now, &tm);
-                snprintf(ts, sizeof(ts),
-                        "%04d-%02d-%02dT%02d:%02d:%02dZ",
-                        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                        tm.tm_hour, tm.tm_min, tm.tm_sec);
-                res_doc = BCON_NEW(
-                        "session_id", BCON_UTF8(sid ? (char *)sid : ""),
-                        "imsi", BCON_UTF8(imsi),
-                        "apn", BCON_UTF8(""),
-                        "state", BCON_UTF8("active"),
-                        "interface_type", BCON_UTF8("ro"),
-                        "cc_request_type", BCON_UTF8("INITIAL"),
-                        "cc_request_number", BCON_INT32((int)cc_request_number),
-                        "rating_group", BCON_INT64(100),
-                        "service_identifier", BCON_INT64(1000),
-                        "tariff_rule_id", BCON_UTF8("voice_rg3001_si1"),
-                        "granted", BCON_INT64((int64_t)granted_seconds),
-                        "used", BCON_INT64(0),
-                        "result_code", BCON_INT32(2001),
-                        "validity_time", BCON_INT32((int32_t)validity_time),
-                        "final_unit", BCON_BOOL(final_unit ? true : false),
-                        "final_unit_action", BCON_INT32(final_unit_action),
-                        "created_at", BCON_UTF8(ts),
-                        "updated_at", BCON_UTF8(ts));
-                ogs_thread_mutex_lock(&ctx->db_lock);
-                if (!mongoc_collection_insert(
-                        (mongoc_collection_t *)ocs_db_get_reservation_coll(),
-                        MONGOC_INSERT_NONE, res_doc, NULL, &error)) {
-                    ogs_warn("[ocs] insert voice reservation record: %s",
-                            error.message);
-                }
-                ogs_thread_mutex_unlock(&ctx->db_lock);
-                bson_destroy(res_doc);
-            }
-        }
+                int64_t cached_granted = 0;
+                int cached_final_unit = 0;
+                int cached_final_unit_action = 0;
+                uint32_t cached_validity = 0;
 
-        /* Create session in MongoDB */
-        ocs_db_insert_ro_session(
-                sid ? (char *)sid : "",
-                imsi[0] ? imsi : "",
-                calling_party, called_party,
-                service_context_id,
-                cc_request_number, granted_seconds,
-                rating_group, service_identifier);
+                if (ocs_db_find_ro_reservation(
+                        sid ? (char *)sid : "",
+                        "INITIAL", (int)cc_request_number,
+                        &cached_granted, &cached_final_unit,
+                        &cached_final_unit_action,
+                        &cached_validity) == OGS_OK) {
+                    ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
+                             "duplicate=true replay=true (inside lock)",
+                            imsi,
+                            sid ? (char *)sid : "unknown");
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_ro_send_cca_initial(
+                            msg, sid, (char *)imsi, cc_request_number,
+                            (uint32_t)cached_granted, cached_validity,
+                            cached_final_unit, cached_final_unit_action);
+                }
+            }
+
+            /* Reserve voice quota using atomic swap */
+            {
+                int64_t actual_granted = 0;
+                ocs_db_swap_voice_reservation(imsi,
+                        (int64_t)granted_seconds, &actual_granted);
+                if (actual_granted <= 0) {
+                    ogs_warn("[ocs] Ro CCR-I voice reserve failed: imsi=%s "
+                             "grant=%u actual_granted=%ld",
+                            imsi, granted_seconds, (long)actual_granted);
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_CREDIT_LIMIT_REACHED",
+                            cc_request_type, cc_request_number);
+                }
+                granted_seconds = (uint32_t)actual_granted;
+                ogs_info("[ocs] Ro CCR-I voice reserved: imsi=%s grant=%u",
+                        imsi, granted_seconds);
+
+                /* Insert reservation record */
+                {
+                    ocs_context_t *ctx = ocs_self();
+                    bson_t *res_doc = NULL;
+                    bson_error_t error;
+                    int resv_insert_ok = 0;
+                    char ts[64];
+                    time_t now;
+                    struct tm tm;
+                    time(&now);
+                    gmtime_r(&now, &tm);
+                    snprintf(ts, sizeof(ts),
+                            "%04d-%02d-%02dT%02d:%02d:%02dZ",
+                            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                            tm.tm_hour, tm.tm_min, tm.tm_sec);
+                    res_doc = BCON_NEW(
+                            "session_id", BCON_UTF8(sid ? (char *)sid : ""),
+                            "imsi", BCON_UTF8(imsi),
+                            "apn", BCON_UTF8(""),
+                            "state", BCON_UTF8("active"),
+                            "interface_type", BCON_UTF8("ro"),
+                            "cc_request_type", BCON_UTF8("INITIAL"),
+                            "cc_request_number", BCON_INT32((int)cc_request_number),
+                            "rating_group", BCON_INT64(100),
+                            "service_identifier", BCON_INT64(1000),
+                            "tariff_rule_id", BCON_UTF8("voice_rg3001_si1"),
+                            "granted", BCON_INT64((int64_t)granted_seconds),
+                            "used", BCON_INT64(0),
+                            "result_code", BCON_INT32(2001),
+                            "validity_time", BCON_INT32((int32_t)validity_time),
+                            "final_unit", BCON_BOOL(final_unit ? true : false),
+                            "final_unit_action", BCON_INT32(final_unit_action),
+                            "created_at", BCON_UTF8(ts),
+                            "updated_at", BCON_UTF8(ts));
+                    ogs_thread_mutex_lock(&ctx->db_lock);
+                    if (mongoc_collection_insert(
+                            (mongoc_collection_t *)ocs_db_get_reservation_coll(),
+                            MONGOC_INSERT_NONE, res_doc, NULL, &error)) {
+                        resv_insert_ok = 1;
+                    } else {
+                        if (error.code == 11000) {
+                            /* E11000: duplicate — idempotent replay */
+                            ogs_info("[ocs] Ro CCR-I reservation E11000: "
+                                     "session=%s cc_request_number=%d, "
+                                     "replaying existing grant",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number);
+                            /* Rollback balance */
+                            ocs_db_swap_voice_reservation(imsi, 0, NULL);
+                            ogs_thread_mutex_unlock(&ctx->db_lock);
+                            bson_destroy(res_doc);
+                            /* Read existing reservation for replay */
+                            {
+                                int64_t cached_granted = 0;
+                                int cached_fui = 0;
+                                int cached_fua = 0;
+                                uint32_t cached_vt = 0;
+                                if (ocs_db_find_ro_reservation(
+                                        sid ? (char *)sid : "",
+                                        "INITIAL", (int)cc_request_number,
+                                        &cached_granted, &cached_fui,
+                                        &cached_fua, &cached_vt) == OGS_OK) {
+                                    ogs_thread_mutex_unlock(slock);
+                                    return ocs_ro_send_cca_initial(
+                                            msg, sid, (char *)imsi,
+                                            cc_request_number,
+                                            (uint32_t)cached_granted,
+                                            cached_vt,
+                                            cached_fui, cached_fua);
+                                }
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        } else {
+                            /* Real DB error: rollback balance */
+                            ogs_error("[ocs] Ro CCR-I reservation insert "
+                                      "failed: %s, rolling back voice reserve",
+                                    error.message);
+                            ocs_db_swap_voice_reservation(imsi, 0, NULL);
+                            ogs_thread_mutex_unlock(&ctx->db_lock);
+                            bson_destroy(res_doc);
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                    }
+                    ogs_thread_mutex_unlock(&ctx->db_lock);
+                    bson_destroy(res_doc);
+
+                    /* Create session in MongoDB */
+                    if (resv_insert_ok) {
+                        int sess_rc = ocs_db_insert_ro_session(
+                                sid ? (char *)sid : "",
+                                imsi[0] ? imsi : "",
+                                calling_party, called_party,
+                                service_context_id,
+                                cc_request_number, granted_seconds,
+                                rating_group, service_identifier);
+                        if (sess_rc != OGS_OK) {
+                            /* Session insert failed: compensate */
+                            ogs_error("[ocs] Ro CCR-I session insert failed, "
+                                      "compensating: imsi=%s session=%s",
+                                    imsi, sid ? (char *)sid : "unknown");
+                            /* Rollback balance */
+                            ocs_db_swap_voice_reservation(imsi, 0, NULL);
+                            /* Remove the reservation we just inserted */
+                            {
+                                bson_t *del_query = BCON_NEW(
+                                        "session_id", BCON_UTF8(sid ? (char *)sid : ""),
+                                        "interface_type", BCON_UTF8("ro"),
+                                        "cc_request_type", BCON_UTF8("INITIAL"),
+                                        "cc_request_number", BCON_INT32((int)cc_request_number));
+                                bson_error_t del_error;
+                                ogs_thread_mutex_lock(&ctx->db_lock);
+                                if (!mongoc_collection_delete_one(
+                                        (mongoc_collection_t *)ocs_db_get_reservation_coll(),
+                                        del_query, NULL, NULL, &del_error)) {
+                                    ogs_error("[ocs] Ro CCR-I reservation cleanup "
+                                              "failed: %s — VOICE BALANCE/RESERVATION "
+                                              "INCONSISTENCY POSSIBLE",
+                                            del_error.message);
+                                }
+                                ogs_thread_mutex_unlock(&ctx->db_lock);
+                                bson_destroy(del_query);
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                    }
+                }
+            }
+
+            ogs_thread_mutex_unlock(slock);
+        }
 
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
 

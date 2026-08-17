@@ -2585,6 +2585,70 @@ int ocs_db_find_reservation_by_grant_request(
 }
 
 /*
+ * Find Ro voice reservation by session_id + cc_request_type + cc_request_number.
+ * Ro reservations use cc_request_type/cc_request_number (not grant_ prefix).
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_find_ro_reservation(const char *session_id,
+        const char *cc_request_type, int cc_request_number,
+        int64_t *granted_seconds, int *final_unit, int *final_unit_action,
+        uint32_t *validity_time)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !cc_request_type) return OGS_ERROR;
+    if (!granted_seconds || !final_unit || !final_unit_action || !validity_time)
+        return OGS_ERROR;
+
+    *granted_seconds = 0;
+    *final_unit = 0;
+    *final_unit_action = 0;
+    *validity_time = 0;
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "interface_type", BCON_UTF8("ro"),
+            "cc_request_type", BCON_UTF8(cc_request_type),
+            "cc_request_number", BCON_INT32(cc_request_number));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "granted") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            *granted_seconds = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "final_unit") &&
+            BSON_ITER_HOLDS_BOOL(&iter))
+            *final_unit = bson_iter_bool(&iter) ? 1 : 0;
+        if (bson_iter_init_find(&iter, doc, "final_unit_action") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            *final_unit_action = bson_iter_int32(&iter);
+        if (bson_iter_init_find(&iter, doc, "validity_time") &&
+            BSON_ITER_HOLDS_INT32(&iter))
+            *validity_time = (uint32_t)bson_iter_int32(&iter);
+        found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
+/*
  * Reserve quota: move grant_octets from data_available to data_reserved.
  * Creates a new reservation document with state=active.
  */
