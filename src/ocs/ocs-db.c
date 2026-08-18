@@ -2585,6 +2585,58 @@ int ocs_db_find_reservation_by_grant_request(
 }
 
 /*
+ * Find Ro session by session_id.
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_find_ro_session(const char *session_id,
+        ocs_db_session_t *out)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !out) return OGS_ERROR;
+
+    memset(out, 0, sizeof(*out));
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.session,
+            query, opts, NULL);
+
+    if (mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "state") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(out->state, bson_iter_utf8(&iter, NULL),
+                    sizeof(out->state));
+        if (bson_iter_init_find(&iter, doc, "session_id") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(out->session_id, bson_iter_utf8(&iter, NULL),
+                    sizeof(out->session_id));
+        if (bson_iter_init_find(&iter, doc, "interface_type") &&
+            BSON_ITER_HOLDS_UTF8(&iter))
+            ogs_cpystrn(out->interface_type, bson_iter_utf8(&iter, NULL),
+                    sizeof(out->interface_type));
+        found = 1;
+    }
+    mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
+}
+
+/*
  * Find Ro voice reservation by session_id + cc_request_type + cc_request_number.
  * Ro reservations use cc_request_type/cc_request_number (not grant_ prefix).
  * Returns OGS_OK if found, OGS_ERROR if not.

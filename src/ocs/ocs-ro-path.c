@@ -998,19 +998,23 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
         /*
-         * Ro CCR-U (Phase 27.4):
+         * Ro CCR-U (Phase 34.4.2.1):
          * 1. Parse Used-Service-Unit / CC-Time
-         * 2. Idempotency check: skip if same session+type+number
-         * 3. Debit voice_used + atomic swap reservation
-         * 4. Determine FUI if low balance
-         * 5. Write usage record
-         * 6. Return CCA-U with CC-Time + optional FUI TERMINATE
+         * 2. Fast idempotency check
+         * 3. Acquire session lock
+         * 4. Lock-inside idempotency recheck
+         * 5. Session state gate (must be active)
+         * 6. Debit voice_used + atomic swap reservation
+         * 7. Write usage record
+         * 8. Determine FUI if low balance
+         * 9. Return CCA-U with CC-Time + optional FUI TERMINATE
          */
         uint32_t used_seconds_update = 0;
         uint32_t granted_seconds = OCS_RO_DEFAULT_GRANT_SECONDS;
         uint32_t validity_time = OCS_RO_DEFAULT_VALIDITY_TIME;
         int final_unit = 0;
         int final_unit_action = OGS_DIAM_GY_FINAL_UNIT_ACTION_TERMINATE;
+        int is_duplicate = 0;
 
         /* Parse Used-Service-Unit / CC-Time from MSCC */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -1026,44 +1030,82 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 sid ? (char *)sid : "unknown",
                 cc_request_number, used_seconds_update);
 
-        /* Idempotency check: if this CCR-U was already processed,
-         * skip used_seconds accumulation and usage record insert */
+        /* Fast idempotency check (outside lock) */
         if (ocs_db_find_ro_usage_exists(
                 sid ? (char *)sid : "", "UPDATE", cc_request_number)) {
-            ogs_warn("[ocs] Ro CCR-U duplicate detected, replaying CCA-U "
-                     "session=%s cc_request_number=%d",
+            is_duplicate = 1;
+            ogs_warn("[ocs] Ro CCR-U duplicate detected (fast), "
+                     "replaying CCA-U session=%s cc_request_number=%d",
                     sid ? (char *)sid : "unknown",
                     cc_request_number);
-        } else {
-            /* Update session used_seconds */
-            if (used_seconds_update > 0) {
-                ocs_db_update_ro_session_used(
+        }
+
+        if (!is_duplicate) {
+            /*
+             * Acquire session lock: serialize with concurrent CCR-U/T
+             * for the same Session-Id.
+             */
+            ogs_thread_mutex_t *slock =
+                    ocs_session_lock_get(sid ? (char *)sid : "");
+            ogs_thread_mutex_lock(slock);
+
+            /* Lock-inside idempotency recheck */
+            if (ocs_db_find_ro_usage_exists(
+                    sid ? (char *)sid : "", "UPDATE", cc_request_number)) {
+                is_duplicate = 1;
+                ogs_warn("[ocs] Ro CCR-U duplicate detected (inside lock), "
+                         "replaying CCA-U session=%s cc_request_number=%d",
+                        sid ? (char *)sid : "unknown",
+                        cc_request_number);
+                ogs_thread_mutex_unlock(slock);
+            } else {
+                /* Session state gate: must be active */
+                ocs_db_session_t ro_sess;
+                if (ocs_db_find_ro_session(sid ? (char *)sid : "",
+                        &ro_sess) != OGS_OK ||
+                    strcmp(ro_sess.state, "active") != 0) {
+                    ogs_warn("[ocs] Ro CCR-U session not active: "
+                             "session=%s state=%s",
+                            sid ? (char *)sid : "unknown",
+                            ro_sess.state);
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
+
+                /* Update session used_seconds */
+                if (used_seconds_update > 0) {
+                    ocs_db_update_ro_session_used(
+                            sid ? (char *)sid : "",
+                            used_seconds_update);
+                }
+
+                /* Debit voice_used, then atomically swap reservation */
+                if (used_seconds_update > 0 && imsi[0]) {
+                    ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
+                }
+
+                /* Always swap reservation: releases old, reserves new quota */
+                if (imsi[0]) {
+                    int64_t actual_granted = 0;
+
+                    ocs_db_swap_voice_reservation(imsi,
+                            (int64_t)granted_seconds, &actual_granted);
+
+                    granted_seconds = (uint32_t)actual_granted;
+                }
+
+                /* Write usage record */
+                ocs_db_insert_ro_usage(
                         sid ? (char *)sid : "",
-                        used_seconds_update);
+                        imsi[0] ? imsi : "",
+                        service_context_id,
+                        cc_request_type, cc_request_number,
+                        used_seconds_update, "voice_time");
+
+                ogs_thread_mutex_unlock(slock);
             }
-
-            /* Debit voice_used, then atomically swap reservation */
-            if (used_seconds_update > 0 && imsi[0]) {
-                ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
-            }
-
-            /* Always swap reservation: releases old, reserves new quota */
-            if (imsi[0]) {
-                int64_t actual_granted = 0;
-
-                ocs_db_swap_voice_reservation(imsi,
-                        (int64_t)granted_seconds, &actual_granted);
-
-                granted_seconds = (uint32_t)actual_granted;
-            }
-
-            /* Write usage record */
-            ocs_db_insert_ro_usage(
-                    sid ? (char *)sid : "",
-                    imsi[0] ? imsi : "",
-                    service_context_id,
-                    cc_request_type, cc_request_number,
-                    used_seconds_update, "voice_time");
         }
 
         /* Determine FUI: if granted < quota_per_grant, low balance */

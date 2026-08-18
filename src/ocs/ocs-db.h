@@ -378,6 +378,13 @@ int ocs_db_find_reservation_by_grant_request(
  * + cc_request_type="INITIAL" + cc_request_number.
  * Returns OGS_OK if found, OGS_ERROR if not.
  */
+/*
+ * Find Ro session by session_id.
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ */
+int ocs_db_find_ro_session(const char *session_id,
+        ocs_db_session_t *out);
+
 int ocs_db_find_ro_reservation(const char *session_id,
         const char *cc_request_type, int cc_request_number,
         int64_t *granted_seconds, int *final_unit, int *final_unit_action,
