@@ -926,15 +926,19 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
         /*
-         * Ro CCR-T (Phase 27.3):
+         * Ro CCR-T (Phase 34.4.2.2):
          * 1. Parse Used-Service-Unit / CC-Time
-         * 2. Debit voice_used
-         * 3. Release unused voice reservation
-         * 4. Write usage record
-         * 5. Close session and reservation
-         * 6. Return CCA-T
+         * 2. Fast TERMINATION idempotency check
+         * 3. Acquire session lock
+         * 4. Lock-inside idempotency recheck
+         * 5. Session state gate
+         * 6. Debit voice_used + release reservation
+         * 7. Write TERMINATION usage record
+         * 8. Close session
+         * 9. Return CCA-T
          */
         uint32_t used_seconds = 0;
+        int is_duplicate = 0;
 
         /* Parse Used-Service-Unit / CC-Time */
         CHECK_FCT(fd_msg_search_avp(qry,
@@ -945,52 +949,127 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         }
 
         ogs_info("[ocs] Ro CCR-T imsi=%s session=%s "
-                 "used_seconds=%u "
-                 "service_context_id=%s state=closed",
+                 "used_seconds=%u cc_request_number=%d "
+                 "service_context_id=%s",
                 imsi[0] ? imsi : "unknown",
                 sid ? (char *)sid : "unknown",
-                used_seconds,
+                used_seconds, cc_request_number,
                 service_context_id[0] ? service_context_id : "-");
 
-        /* Debit voice_used and release all remaining reservation */
-        {
-            int64_t actual_granted = 0;
-
-            /* Always debit voice_used, regardless of reservation state */
-            if (used_seconds > 0 && imsi[0]) {
-                ocs_db_debit_voice(imsi, (int64_t)used_seconds);
-                ogs_info("[ocs] Ro CCR-T voice debited: imsi=%s used=%u",
-                        imsi, used_seconds);
-            }
-
-            /* Release all remaining reservation (swap with grant=0) */
-            if (imsi[0]) {
-                ocs_db_swap_voice_reservation(imsi, 0, &actual_granted);
-            }
-
-            /* Close voice reservation record */
-            ocs_db_close_voice_reservation(sid ? (char *)sid : "");
+        /* Fast TERMINATION idempotency check (outside lock) */
+        if (ocs_db_find_ro_usage_exists(
+                sid ? (char *)sid : "", "TERMINATION", cc_request_number)) {
+            is_duplicate = 1;
+            ogs_warn("[ocs] Ro CCR-T duplicate detected (fast), "
+                     "replaying CCA-T session=%s cc_request_number=%d",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number);
         }
 
-        /* Write Ro usage record */
-        ocs_db_insert_ro_usage(
-                sid ? (char *)sid : "",
-                imsi[0] ? imsi : "",
-                service_context_id,
-                cc_request_type, cc_request_number,
-                used_seconds, "voice_time");
+        if (!is_duplicate) {
+            /*
+             * Acquire session lock: serialize with concurrent CCR-U/T
+             * for the same Session-Id.
+             */
+            ogs_thread_mutex_t *slock =
+                    ocs_session_lock_get(sid ? (char *)sid : "");
+            ogs_thread_mutex_lock(slock);
 
-        /* Close session */
-        ocs_db_close_ro_session(
-                sid ? (char *)sid : "", used_seconds);
+            /* Lock-inside TERMINATION idempotency recheck */
+            if (ocs_db_find_ro_usage_exists(
+                    sid ? (char *)sid : "", "TERMINATION", cc_request_number)) {
+                is_duplicate = 1;
+                ogs_warn("[ocs] Ro CCR-T duplicate detected (inside lock), "
+                         "replaying CCA-T session=%s cc_request_number=%d",
+                        sid ? (char *)sid : "unknown",
+                        cc_request_number);
+                ogs_thread_mutex_unlock(slock);
+            } else {
+                /* Session state gate */
+                ocs_db_session_t ro_sess;
+                if (ocs_db_find_ro_session(sid ? (char *)sid : "",
+                        &ro_sess) != OGS_OK) {
+                    ogs_error("[ocs] Ro CCR-T session not found: "
+                              "session=%s",
+                             sid ? (char *)sid : "unknown");
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
 
-        ocs_metrics_inst_global_dec(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+                /*
+                 * Case A: state=active, TERM Usage missing
+                 *   → normal termination, proceed
+                 * Case B: state=closed, TERM Usage exists
+                 *   → already handled by fast/lock recheck above
+                 * Case C: state=closed, TERM Usage missing
+                 *   → interrupted termination, reject
+                 */
+                if (strcmp(ro_sess.state, "closed") != 0) {
+                    /* Case A: active → proceed with termination */
 
-        /* Ro metrics */
-        ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_CCR_TERMINATE);
-        if (used_seconds > 0)
-            ocs_metrics_inst_global_add(OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_USED,
-                    (int)used_seconds);
+                    /* Debit voice_used and release all remaining reservation */
+                    {
+                        int64_t actual_granted = 0;
+
+                        /* Always debit voice_used */
+                        if (used_seconds > 0 && imsi[0]) {
+                            ocs_db_debit_voice(imsi, (int64_t)used_seconds);
+                            ogs_info("[ocs] Ro CCR-T voice debited: "
+                                     "imsi=%s used=%u",
+                                    imsi, used_seconds);
+                        }
+
+                        /* Release all remaining reservation (swap with grant=0) */
+                        if (imsi[0]) {
+                            ocs_db_swap_voice_reservation(imsi, 0, &actual_granted);
+                        }
+
+                        /* Close voice reservation record */
+                        ocs_db_close_voice_reservation(sid ? (char *)sid : "");
+                    }
+
+                    /* Write Ro TERMINATION usage record */
+                    ocs_db_insert_ro_usage(
+                            sid ? (char *)sid : "",
+                            imsi[0] ? imsi : "",
+                            service_context_id,
+                            cc_request_type, cc_request_number,
+                            used_seconds, "voice_time");
+
+                    /* Close session */
+                    ocs_db_close_ro_session(
+                            sid ? (char *)sid : "", used_seconds);
+
+                    ogs_thread_mutex_unlock(slock);
+
+                    ocs_metrics_inst_global_dec(
+                            OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+
+                    /* Ro metrics */
+                    ocs_metrics_inst_global_inc(
+                            OCS_METR_GLOB_CTR_RO_CCR_TERMINATE);
+                    if (used_seconds > 0)
+                        ocs_metrics_inst_global_add(
+                                OCS_METR_GLOB_CTR_RO_VOICE_SECONDS_USED,
+                                (int)used_seconds);
+
+                } else {
+                    /* Case C: state=closed, TERM Usage missing
+                     * Interrupted termination candidate — reject */
+                    ogs_warn("[ocs] Ro CCR-T interrupted termination: "
+                             "session=%s state=closed, no TERM usage "
+                             "cc_request_number=%d",
+                            sid ? (char *)sid : "unknown",
+                            cc_request_number);
+                    ogs_thread_mutex_unlock(slock);
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
+            }
+        }
 
         return ocs_ro_send_cca_terminate(
                 msg, sid, (char *)imsi, cc_request_number);
