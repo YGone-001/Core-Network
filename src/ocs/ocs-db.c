@@ -1730,6 +1730,47 @@ int ocs_db_update_ro_session_used(const char *session_id,
 }
 
 /*
+ * Update Ro session granted_seconds (for CCR-U).
+ * Called after swap_voice_reservation to persist the current grant
+ * so CCR-T can compute per-session remaining reservation.
+ */
+int ocs_db_update_ro_session_granted(const char *session_id,
+        int64_t granted_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!session_id) return OGS_ERROR;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "granted_seconds", BCON_INT64(granted_seconds),
+                "last_update_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB update ro session granted_seconds failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
  * Check if a Ro usage record already exists for the given
  * session_id + cc_request_type + cc_request_number.
  * Used for idempotency: if a duplicate CCR-U arrives,

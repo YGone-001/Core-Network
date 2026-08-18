@@ -1009,26 +1009,35 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 if (strcmp(ro_sess.state, "closed") != 0) {
                     /* Case A: active → proceed with termination */
 
-                    /* Debit voice_used and release all remaining reservation */
-                    {
-                        int64_t actual_granted = 0;
-
-                        /* Always debit voice_used */
-                        if (used_seconds > 0 && imsi[0]) {
-                            ocs_db_debit_voice(imsi, (int64_t)used_seconds);
-                            ogs_info("[ocs] Ro CCR-T voice debited: "
-                                     "imsi=%s used=%u",
-                                    imsi, used_seconds);
-                        }
-
-                        /* Release all remaining reservation (swap with grant=0) */
-                        if (imsi[0]) {
-                            ocs_db_swap_voice_reservation(imsi, 0, &actual_granted);
-                        }
-
-                        /* Close voice reservation record */
-                        ocs_db_close_voice_reservation(sid ? (char *)sid : "");
+                    /* Debit voice_used */
+                    if (used_seconds > 0 && imsi[0]) {
+                        ocs_db_debit_voice(imsi, (int64_t)used_seconds);
+                        ogs_info("[ocs] Ro CCR-T voice debited: "
+                                 "imsi=%s used=%u",
+                                imsi, used_seconds);
                     }
+
+                    /* Release this session's remaining reservation.
+                     * remaining = granted_seconds - (prior_used + current_used)
+                     * Clamp to 0 if used exceeded grant. */
+                    if (imsi[0]) {
+                        int64_t total_used = ro_sess.used_seconds
+                                + (int64_t)used_seconds;
+                        int64_t remaining = ro_sess.granted_seconds
+                                - total_used;
+                        if (remaining < 0) remaining = 0;
+
+                        if (remaining > 0) {
+                            ocs_db_release_voice_reservation(
+                                    imsi, remaining);
+                            ogs_info("[ocs] Ro CCR-T released reservation: "
+                                     "imsi=%s remaining=%ld",
+                                    imsi, (long)remaining);
+                        }
+                    }
+
+                    /* Close voice reservation record */
+                    ocs_db_close_voice_reservation(sid ? (char *)sid : "");
 
                     /* Write Ro TERMINATION usage record */
                     ocs_db_insert_ro_usage(
@@ -1173,6 +1182,12 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             (int64_t)granted_seconds, &actual_granted);
 
                     granted_seconds = (uint32_t)actual_granted;
+
+                    /* Persist current grant so CCR-T can compute
+                     * per-session remaining reservation */
+                    ocs_db_update_ro_session_granted(
+                            sid ? (char *)sid : "",
+                            actual_granted);
                 }
 
                 /* Write usage record */

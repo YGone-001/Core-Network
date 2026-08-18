@@ -696,6 +696,9 @@ int ocs_db_close_ro_session(const char *session_id, uint64_t used_seconds);
 int ocs_db_update_ro_session_used(const char *session_id,
         uint64_t add_used_seconds);
 
+int ocs_db_update_ro_session_granted(const char *session_id,
+        int64_t granted_seconds);
+
 bool ocs_db_find_ro_usage_exists(const char *session_id,
         const char *cc_request_type, int cc_request_number);
 
