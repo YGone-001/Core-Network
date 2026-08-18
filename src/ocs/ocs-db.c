@@ -1625,6 +1625,7 @@ int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
             "used_total", BCON_INT64(0),
             "granted_seconds", BCON_INT64((int64_t)granted_seconds),
             "used_seconds", BCON_INT64(0),
+            "current_reservation", BCON_INT64((int64_t)granted_seconds),
             "calling_party", BCON_UTF8(calling_party ? calling_party : ""),
             "called_party", BCON_UTF8(called_party ? called_party : ""),
             "service_context_id", BCON_UTF8(service_context_id ? service_context_id : ""),
@@ -1730,9 +1731,12 @@ int ocs_db_update_ro_session_used(const char *session_id,
 }
 
 /*
- * Update Ro session granted_seconds (for CCR-U).
+ * Update Ro session granted_seconds and current_reservation (for CCR-U).
  * Called after swap_voice_reservation to persist the current grant
  * so CCR-T can compute per-session remaining reservation.
+ * - granted_seconds: the current outstanding grant (for reference)
+ * - current_reservation: the actual voice_reserved contribution of
+ *   this session (used by CCR-T to release exactly this session's share)
  */
 int ocs_db_update_ro_session_granted(const char *session_id,
         int64_t granted_seconds)
@@ -1753,6 +1757,7 @@ int ocs_db_update_ro_session_granted(const char *session_id,
             "$set",
             "{",
                 "granted_seconds", BCON_INT64(granted_seconds),
+                "current_reservation", BCON_INT64(granted_seconds),
                 "last_update_at", BCON_UTF8(timestamp),
             "}");
 
@@ -2666,6 +2671,15 @@ int ocs_db_find_ro_session(const char *session_id,
             BSON_ITER_HOLDS_UTF8(&iter))
             ogs_cpystrn(out->interface_type, bson_iter_utf8(&iter, NULL),
                     sizeof(out->interface_type));
+        if (bson_iter_init_find(&iter, doc, "granted_seconds") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            out->granted_seconds = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "used_seconds") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            out->used_seconds = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "current_reservation") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            out->current_reservation = bson_iter_int64(&iter);
         found = 1;
     }
     mongoc_cursor_destroy(cursor);

@@ -87,6 +87,7 @@ typedef struct ocs_db_session_s {
     char service_context_id[128];
     int64_t granted_seconds;
     int64_t used_seconds;
+    int64_t current_reservation;  /* actual outstanding reservation after last swap */
     char charging_type[32];
     /* Lifecycle recovery fields */
     char cleanup_stage[32];

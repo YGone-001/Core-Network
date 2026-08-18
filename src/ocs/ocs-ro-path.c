@@ -1018,21 +1018,23 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     }
 
                     /* Release this session's remaining reservation.
-                     * remaining = granted_seconds - (prior_used + current_used)
-                     * Clamp to 0 if used exceeded grant. */
-                    if (imsi[0]) {
-                        int64_t total_used = ro_sess.used_seconds
-                                + (int64_t)used_seconds;
-                        int64_t remaining = ro_sess.granted_seconds
-                                - total_used;
+                     * current_reservation tracks the actual voice_reserved
+                     * contribution of this session (updated by CCR-U swap).
+                     * debit_voice already reduced voice_reserved by used,
+                     * so remaining = current_reservation - used. */
+                    if (imsi[0] && ro_sess.current_reservation > 0) {
+                        int64_t remaining = ro_sess.current_reservation
+                                - (int64_t)used_seconds;
                         if (remaining < 0) remaining = 0;
-
                         if (remaining > 0) {
                             ocs_db_release_voice_reservation(
                                     imsi, remaining);
                             ogs_info("[ocs] Ro CCR-T released reservation: "
-                                     "imsi=%s remaining=%ld",
-                                    imsi, (long)remaining);
+                                     "imsi=%s remaining=%ld "
+                                     "(current_reservation=%ld - used=%u)",
+                                    imsi, (long)remaining,
+                                    (long)ro_sess.current_reservation,
+                                    used_seconds);
                         }
                     }
 
