@@ -751,10 +751,10 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 }
             }
 
-            /* Reserve voice quota using atomic swap */
+            /* Reserve voice quota using delta-based approach */
             {
                 int64_t actual_granted = 0;
-                ocs_db_swap_voice_reservation(imsi,
+                ocs_db_reserve_voice_delta(imsi,
                         (int64_t)granted_seconds, &actual_granted);
                 if (actual_granted <= 0) {
                     ogs_warn("[ocs] Ro CCR-I voice reserve failed: imsi=%s "
@@ -1176,16 +1176,20 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
                 }
 
-                /* Always swap reservation: releases old, reserves new quota */
+                /* Always swap reservation: delta-based per-session adjustment */
                 if (imsi[0]) {
                     int64_t actual_granted = 0;
+                    int64_t old_remaining = ro_sess.current_reservation
+                            - (int64_t)used_seconds_update;
+                    if (old_remaining < 0) old_remaining = 0;
 
-                    ocs_db_swap_voice_reservation(imsi,
+                    ocs_db_reserve_voice_swap_session(imsi,
+                            old_remaining,
                             (int64_t)granted_seconds, &actual_granted);
 
                     granted_seconds = (uint32_t)actual_granted;
 
-                    /* Persist current grant so CCR-T can compute
+                    /* Persist current reservation so CCR-T can compute
                      * per-session remaining reservation */
                     ocs_db_update_ro_session_granted(
                             sid ? (char *)sid : "",

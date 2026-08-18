@@ -2246,6 +2246,186 @@ int ocs_db_swap_voice_reservation(const char *imsi,
     return OGS_OK;
 }
 
+int ocs_db_reserve_voice_delta(const char *imsi,
+        int64_t requested_seconds, int64_t *out_granted)
+{
+    ocs_context_t *ctx = ocs_self();
+    ocs_db_balance_t bal;
+    int64_t actual_grant;
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+    if (out_granted) *out_granted = 0;
+
+    /*
+     * Delta-based reservation for multi-session safety.
+     *
+     * CCR-I: delta = min(requested, voice_available)
+     *   Only reads voice_available — does NOT touch voice_reserved.
+     *   Two concurrent CCR-I calls use independent $inc on voice_available
+     *   and voice_reserved, so neither overwrites the other's reservation.
+     *
+     * Invariant maintained: voice_used + voice_reserved + voice_available
+     *   = voice_total (constant)
+     */
+
+    /* Read current balance */
+    if (ocs_db_find_balance_by_imsi(imsi, &bal) != OGS_OK) {
+        ogs_error("[ocs] reserve_voice_delta: balance not found imsi=%s",
+                imsi);
+        return OGS_ERROR;
+    }
+
+    /* Delta: actual_grant = min(requested, voice_available) */
+    actual_grant = requested_seconds;
+    if (actual_grant > bal.voice_available)
+        actual_grant = bal.voice_available;
+    if (actual_grant <= 0) {
+        ogs_warn("[ocs] reserve_voice_delta: no voice quota: imsi=%s "
+                 "requested=%ld available=%ld",
+                imsi, (long)requested_seconds, (long)bal.voice_available);
+        if (out_granted) *out_granted = 0;
+        return OGS_OK;
+    }
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Atomic $inc: voice_reserved += actual_grant, voice_available -= actual_grant */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_reserved", BCON_INT64(actual_grant),
+                "voice_available", BCON_INT64(-actual_grant),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB reserve voice delta failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    if (out_granted) *out_granted = actual_grant;
+
+    ogs_info("[ocs] reserve_voice_delta imsi=%s "
+             "old_available=%ld requested=%ld actual_grant=%ld "
+             "new_reserved=%ld new_available=%ld",
+            imsi, (long)bal.voice_available, (long)requested_seconds,
+            (long)actual_grant,
+            (long)(bal.voice_reserved + actual_grant),
+            (long)(bal.voice_available - actual_grant));
+
+    return OGS_OK;
+}
+
+int ocs_db_reserve_voice_swap_session(const char *imsi,
+        int64_t old_remaining, int64_t new_grant_seconds,
+        int64_t *out_granted)
+{
+    ocs_context_t *ctx = ocs_self();
+    ocs_db_balance_t bal;
+    int64_t actual_grant, delta, session_available;
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+    if (out_granted) *out_granted = 0;
+
+    /*
+     * Delta-based reservation swap for CCR-U.
+     *
+     * CCR-U: old_remaining = max(old_current - used, 0)
+     *        session_available = voice_available + old_remaining
+     *        new_current = min(new_grant, session_available)
+     *        delta = new_current - old_remaining
+     *
+     * The key insight: old_remaining is already counted in voice_reserved.
+     * We only need to adjust by the delta between new and old remaining.
+     * This avoids touching other sessions' reservations.
+     */
+
+    /* Read current balance */
+    if (ocs_db_find_balance_by_imsi(imsi, &bal) != OGS_OK) {
+        ogs_error("[ocs] reserve_voice_swap_session: balance not found imsi=%s",
+                imsi);
+        return OGS_ERROR;
+    }
+
+    /* session_available = voice_available + old_remaining */
+    session_available = bal.voice_available + old_remaining;
+
+    actual_grant = new_grant_seconds;
+    if (actual_grant > session_available)
+        actual_grant = session_available;
+
+    /* delta = actual_grant - old_remaining */
+    delta = actual_grant - old_remaining;
+
+    if (delta == 0) {
+        ogs_info("[ocs] reserve_voice_swap_session imsi=%s "
+                 "old_remaining=%ld new_grant=%ld delta=0 (no change)",
+                imsi, (long)old_remaining, (long)new_grant_seconds);
+        if (out_granted) *out_granted = actual_grant;
+        return OGS_OK;
+    }
+
+    get_iso8601(timestamp, sizeof(timestamp));
+
+    /* Atomic $inc: voice_reserved += delta, voice_available -= delta */
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_reserved", BCON_INT64(delta),
+                "voice_available", BCON_INT64(-delta),
+            "}",
+            "$set",
+            "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB reserve voice swap session failed: %s",
+                error.message);
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+
+    if (out_granted) *out_granted = actual_grant;
+
+    ogs_info("[ocs] reserve_voice_swap_session imsi=%s "
+             "old_remaining=%ld new_grant=%ld actual_grant=%ld delta=%ld "
+             "new_reserved=%ld new_available=%ld",
+            imsi, (long)old_remaining, (long)new_grant_seconds,
+            (long)actual_grant, (long)delta,
+            (long)(bal.voice_reserved + delta),
+            (long)(bal.voice_available - delta));
+
+    return OGS_OK;
+}
+
 int ocs_db_insert_usage(const char *session_id, const char *imsi,
         const char *apn, int cc_request_type, int cc_request_number,
         uint64_t input_octets, uint64_t output_octets, uint64_t total_octets,

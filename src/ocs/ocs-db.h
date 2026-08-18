@@ -738,6 +738,11 @@ int ocs_db_close_voice_reservation(const char *session_id);
  */
 int ocs_db_swap_voice_reservation(const char *imsi,
         int64_t new_grant_seconds, int64_t *out_granted);
+int ocs_db_reserve_voice_delta(const char *imsi,
+        int64_t requested_seconds, int64_t *out_granted);
+int ocs_db_reserve_voice_swap_session(const char *imsi,
+        int64_t old_remaining, int64_t new_grant_seconds,
+        int64_t *out_granted);
 
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
