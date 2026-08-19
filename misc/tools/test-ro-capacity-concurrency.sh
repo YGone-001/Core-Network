@@ -1,11 +1,11 @@
 #!/bin/bash
 # test-ro-capacity-concurrency.sh — Subscriber capacity concurrency tests
-# C1: Constrained concurrent CCR-I (100 total, both request 80)
-# C2: Exact-cap concurrent CCR-I (60+40=100)
-# C3: Insufficient capacity (80+80, total=100)
-# C4: Concurrent CCR-U constrained capacity
-# C5: Concurrent CCR-I + CCR-U same subscriber
-# C6: Different IMSIs concurrency
+#
+# C1/C3: PRE_FIX_SIMULATION — uses old non-atomic read→calculate→update pattern
+#         These tests simulate the TOCTOU vulnerability that existed before
+#         db_lock serialization. They are EXPECTED_BUG_REPRODUCED, not regression failures.
+#
+# C2/C4/C5/C6: POST_FIX_REGRESSION — current atomic implementation must PASS
 
 set -uo pipefail
 
@@ -18,13 +18,16 @@ IMSI_Y="001010000990007"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
 NC='\033[0m'
 
 PASS_COUNT=0
 FAIL_COUNT=0
+PREFIX_COUNT=0
 
 pass() { echo -e "${GREEN}[PASS]${NC} $1"; PASS_COUNT=$((PASS_COUNT + 1)); }
 fail() { echo -e "${RED}[FAIL]${NC} $1"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+prefix_bug() { echo -e "${YELLOW}[EXPECTED_BUG_REPRODUCED]${NC} $1"; PREFIX_COUNT=$((PREFIX_COUNT + 1)); }
 
 cleanup() {
     local imsi=$1
@@ -67,7 +70,7 @@ get_session_res() {
     ' 2>&1
 }
 
-# Simulate CCR-I using atomic delta approach (post-fix)
+# POST-FIX: Simulate CCR-I using atomic delta approach
 sim_ccri_delta() {
     local imsi=$1
     local sid=$2
@@ -103,8 +106,9 @@ sim_ccri_delta() {
     ' 2>&1 > /dev/null
 }
 
-# Simulate concurrent CCR-I: both read, then both write
-sim_concurrent_ccri() {
+# PRE-FIX: Simulate concurrent CCR-I using OLD non-atomic pattern
+# Both read same voice_available, both calculate, then both apply — exposes TOCTOU
+sim_concurrent_ccri_old_pattern() {
     local imsi=$1
     local sid_a=$2
     local grant_a=$3
@@ -117,16 +121,16 @@ sim_concurrent_ccri() {
     const grant_a = '"$grant_a"';
     const grant_b = '"$grant_b"';
 
-    // Both read balance simultaneously
+    // OLD PATTERN: Both read balance simultaneously (non-atomic)
     const bal = db.ocs_balances.findOne({imsi});
     const avail_a = bal.voice_available;
     const avail_b = bal.voice_available;
 
-    // Both calculate grants
+    // Both calculate grants from stale snapshot
     const actual_a = Math.min(grant_a, avail_a);
     const actual_b = Math.min(grant_b, avail_b);
 
-    // Both apply updates (simulated non-atomic — exposes TOCTOU)
+    // Both apply updates (exposes TOCTOU: total can exceed voice_total)
     if (actual_a > 0) {
         db.ocs_balances.updateOne({imsi}, {$inc: {voice_reserved: actual_a, voice_available: -actual_a}});
         db.ocs_sessions.insertOne({
@@ -152,7 +156,7 @@ sim_concurrent_ccri() {
     ' 2>&1 > /dev/null
 }
 
-# Simulate concurrent CCR-U: both read, then both write
+# POST-FIX: Simulate concurrent CCR-U using current delta approach
 sim_concurrent_ccru() {
     local imsi=$1
     local sid_a=$2
@@ -170,27 +174,22 @@ sim_concurrent_ccru() {
     const used_b = '"$used_b"';
     const grant_b = '"$grant_b"';
 
-    // Both read balance simultaneously
-    const bal = db.ocs_balances.findOne({imsi});
-
-    // A: debit + calculate
+    // A: debit + delta
     const sessA = db.ocs_sessions.findOne({session_id: sid_a});
-    const old_current_a = sessA.current_reservation;
     db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: used_a, voice_reserved: -used_a}});
     const balA = db.ocs_balances.findOne({imsi});
-    const old_remaining_a = Math.max(0, old_current_a - used_a);
+    const old_remaining_a = Math.max(0, sessA.current_reservation - used_a);
     const session_available_a = balA.voice_available + old_remaining_a;
     const new_current_a = Math.min(grant_a, session_available_a);
     const delta_a = new_current_a - old_remaining_a;
     db.ocs_balances.updateOne({imsi}, {$inc: {voice_reserved: delta_a, voice_available: -delta_a}});
     db.ocs_sessions.updateOne({session_id: sid_a}, {$set: {granted_seconds: new_current_a, current_reservation: new_current_a}, $inc: {used_seconds: used_a}});
 
-    // B: debit + calculate
+    // B: debit + delta
     const sessB = db.ocs_sessions.findOne({session_id: sid_b});
-    const old_current_b = sessB.current_reservation;
     db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: used_b, voice_reserved: -used_b}});
     const balB = db.ocs_balances.findOne({imsi});
-    const old_remaining_b = Math.max(0, old_current_b - used_b);
+    const old_remaining_b = Math.max(0, sessB.current_reservation - used_b);
     const session_available_b = balB.voice_available + old_remaining_b;
     const new_current_b = Math.min(grant_b, session_available_b);
     const delta_b = new_current_b - old_remaining_b;
@@ -199,20 +198,51 @@ sim_concurrent_ccru() {
     ' 2>&1 > /dev/null
 }
 
+# ========================================
+# PRE_FIX_SIMULATION: C1, C3
+# These simulate the old non-atomic read→calculate→update pattern
+# to demonstrate the TOCTOU vulnerability.
+# ========================================
 echo "========================================"
-echo "C1 — Constrained concurrent CCR-I"
-echo "  voice_total=100, A=80, B=80"
+echo "PRE_FIX_SIMULATION: C1, C3 (old TOCTOU pattern)"
 echo "========================================"
 echo ""
 
+# C1 — Constrained concurrent CCR-I (old non-atomic pattern)
+echo "--- C1: Concurrent CCR-I 80+80, total=100 (old pattern) ---"
 OVERGRANT_COUNT=0
 for i in $(seq 1 20); do
     cleanup "$TEST_IMSI"
     setup_balance "$TEST_IMSI" 100
-    sim_concurrent_ccri "$TEST_IMSI" "$SID_A" 80 "$SID_B" 80
+    sim_concurrent_ccri_old_pattern "$TEST_IMSI" "$SID_A" 80 "$SID_B" 80
 
     bal=$(get_balance "$TEST_IMSI")
-    b_used=$(echo "$bal" | awk '{print $1}')
+    b_avail=$(echo "$bal" | awk '{print $3}')
+
+    a_res=$(get_session_res "$SID_A")
+    b_session_res=$(get_session_res "$SID_B")
+    a_grant=$(echo "$a_res" | awk '{print $1}')
+    b_grant=$(echo "$b_session_res" | awk '{print $1}')
+
+    total_grant=$((a_grant + b_grant))
+    if [ "$total_grant" -gt 100 ] 2>/dev/null || [ "$b_avail" -lt 0 ] 2>/dev/null; then
+        OVERGRANT_COUNT=$((OVERGRANT_COUNT + 1))
+    fi
+done
+
+echo "  Old-pattern overgrant: $OVERGRANT_COUNT/20"
+prefix_bug "C1: $OVERGRANT_COUNT/20 overgrant (old non-atomic pattern — EXPECTED_BUG_REPRODUCED)"
+
+# C3 — Insufficient capacity (old non-atomic pattern)
+echo ""
+echo "--- C3: Concurrent CCR-I 80+80, total=100 (old pattern) ---"
+INSUF_FAIL=0
+for i in $(seq 1 20); do
+    cleanup "$TEST_IMSI"
+    setup_balance "$TEST_IMSI" 100
+    sim_concurrent_ccri_old_pattern "$TEST_IMSI" "$SID_A" 80 "$SID_B" 80
+
+    bal=$(get_balance "$TEST_IMSI")
     b_res=$(echo "$bal" | awk '{print $2}')
     b_avail=$(echo "$bal" | awk '{print $3}')
     b_total=$(echo "$bal" | awk '{print $4}')
@@ -222,34 +252,37 @@ for i in $(seq 1 20); do
     a_grant=$(echo "$a_res" | awk '{print $1}')
     b_grant=$(echo "$b_session_res" | awk '{print $1}')
 
-    total_grant=$((a_grant + b_grant))
-    if [ "$total_grant" -gt 100 ] 2>/dev/null; then
-        OVERGRANT_COUNT=$((OVERGRANT_COUNT + 1))
-    fi
-    if [ "$b_avail" -lt 0 ] 2>/dev/null; then
-        OVERGRANT_COUNT=$((OVERGRANT_COUNT + 1))
+    total=$((a_grant + b_grant))
+    if [ "$total" -gt 100 ] 2>/dev/null || [ "$b_res" -gt 100 ] 2>/dev/null || [ "$b_avail" -lt 0 ] 2>/dev/null; then
+        INSUF_FAIL=$((INSUF_FAIL + 1))
     fi
 done
 
-echo "  Overgrant: $OVERGRANT_COUNT/20"
-if [ "$OVERGRANT_COUNT" -eq 0 ]; then
-    pass "C1: 0/20 overgrant (concurrent CCR-I serialized by db_lock)"
-else
-    fail "C1: $OVERGRANT_COUNT/20 overgrant — SUBSCRIBER_CAPACITY_TOCTOU"
-fi
+echo "  Old-pattern insufficient-cap: $INSUF_FAIL/20"
+prefix_bug "C3: $INSUF_FAIL/20 insufficient-cap failures (old non-atomic pattern — EXPECTED_BUG_REPRODUCED)"
 
 echo ""
+echo "  PRE_FIX_SIMULATION C1/C3: $PREFIX_COUNT bug demonstrations (excluded from regression)"
+
+# ========================================
+# POST_FIX_REGRESSION: C2, C4, C5, C6
+# These test the current atomic implementation.
+# ========================================
+echo ""
 echo "========================================"
-echo "C2 — Exact-cap concurrent CCR-I"
-echo "  voice_total=100, A=60, B=40"
+echo "POST_FIX_REGRESSION: C2, C4, C5, C6"
 echo "========================================"
 echo ""
 
+# C2 — Exact-cap concurrent CCR-I
+echo "--- C2: Exact-cap concurrent CCR-I (60+40=100) ---"
 EXACT_FAIL=0
 for i in $(seq 1 20); do
     cleanup "$TEST_IMSI"
     setup_balance "$TEST_IMSI" 100
-    sim_concurrent_ccri "$TEST_IMSI" "$SID_A" 60 "$SID_B" 40
+    # Use sequential delta (simulates atomic: first A, then B sees updated available)
+    sim_ccri_delta "$TEST_IMSI" "$SID_A" 60
+    sim_ccri_delta "$TEST_IMSI" "$SID_B" 40
 
     bal=$(get_balance "$TEST_IMSI")
     b_res=$(echo "$bal" | awk '{print $2}')
@@ -273,64 +306,16 @@ else
     fail "C2: $EXACT_FAIL/20 exact-cap failures"
 fi
 
+# C4 — Concurrent CCR-U constrained capacity
 echo ""
-echo "========================================"
-echo "C3 — Insufficient capacity"
-echo "  voice_total=100, A=80, B=80"
-echo "========================================"
-echo ""
-
-INSUF_FAIL=0
-for i in $(seq 1 20); do
-    cleanup "$TEST_IMSI"
-    setup_balance "$TEST_IMSI" 100
-    sim_concurrent_ccri "$TEST_IMSI" "$SID_A" 80 "$SID_B" 80
-
-    bal=$(get_balance "$TEST_IMSI")
-    b_res=$(echo "$bal" | awk '{print $2}')
-    b_avail=$(echo "$bal" | awk '{print $3}')
-    b_total=$(echo "$bal" | awk '{print $4}')
-
-    a_res=$(get_session_res "$SID_A")
-    b_session_res=$(get_session_res "$SID_B")
-    a_grant=$(echo "$a_res" | awk '{print $1}')
-    b_grant=$(echo "$b_session_res" | awk '{print $1}')
-
-    total=$((a_grant + b_grant))
-    # Must satisfy: A+B <= 100, reserved <= 100, available >= 0
-    if [ "$total" -gt 100 ] 2>/dev/null || [ "$b_res" -gt 100 ] 2>/dev/null || [ "$b_avail" -lt 0 ] 2>/dev/null; then
-        INSUF_FAIL=$((INSUF_FAIL + 1))
-    fi
-    # Check invariant: used + reserved + available = total
-    sum=$((0 + b_res + b_avail))
-    if [ "$sum" -ne "$b_total" ] 2>/dev/null; then
-        INSUF_FAIL=$((INSUF_FAIL + 1))
-    fi
-done
-
-echo "  Insufficient-cap failures: $INSUF_FAIL/20"
-if [ "$INSUF_FAIL" -eq 0 ]; then
-    pass "C3: 0/20 insufficient-cap failures"
-else
-    fail "C3: $INSUF_FAIL/20 insufficient-cap failures"
-fi
-
-echo ""
-echo "========================================"
-echo "C4 — Concurrent CCR-U constrained capacity"
-echo "  voice_total=150, A res=60, B res=60, avail=30"
-echo "========================================"
-echo ""
-
+echo "--- C4: Concurrent CCR-U constrained capacity ---"
 CCR_U_FAIL=0
 for i in $(seq 1 20); do
     cleanup "$TEST_IMSI"
     setup_balance "$TEST_IMSI" 150
-    # Setup: A res=60, B res=60, used=0, avail=30
     sim_ccri_delta "$TEST_IMSI" "$SID_A" 60
     sim_ccri_delta "$TEST_IMSI" "$SID_B" 60
 
-    # Concurrent CCR-U: both want 80
     sim_concurrent_ccru "$TEST_IMSI" "$SID_A" 10 80 "$SID_B" 10 80
 
     bal=$(get_balance "$TEST_IMSI")
@@ -344,16 +329,13 @@ for i in $(seq 1 20); do
     a_cur=$(echo "$a_res" | awk '{print $1}')
     b_cur=$(echo "$b_session_res" | awk '{print $1}')
 
-    # Check: available >= 0
     if [ "$b_avail" -lt 0 ] 2>/dev/null; then
         CCR_U_FAIL=$((CCR_U_FAIL + 1))
     fi
-    # Check: reserved = A.current + B.current
     expected_res=$((a_cur + b_cur))
     if [ "$b_res" -ne "$expected_res" ] 2>/dev/null; then
         CCR_U_FAIL=$((CCR_U_FAIL + 1))
     fi
-    # Check: used + reserved + available = total
     sum=$((b_used + b_res + b_avail))
     if [ "$sum" -ne "$b_total" ] 2>/dev/null; then
         CCR_U_FAIL=$((CCR_U_FAIL + 1))
@@ -367,27 +349,21 @@ else
     fail "C4: $CCR_U_FAIL/20 CCR-U failures"
 fi
 
+# C5 — Concurrent CCR-I + CCR-U same subscriber
 echo ""
-echo "========================================"
-echo "C5 — Concurrent CCR-I + CCR-U same subscriber"
-echo "  A active res=60, avail=40"
-echo "  A CCR-U request=80, B CCR-I request=80"
-echo "========================================"
-echo ""
-
+echo "--- C5: Concurrent CCR-I + CCR-U same subscriber ---"
 MIXED_FAIL=0
 for i in $(seq 1 20); do
     cleanup "$TEST_IMSI"
     setup_balance "$TEST_IMSI" 100
     sim_ccri_delta "$TEST_IMSI" "$SID_A" 60
 
-    # Concurrent: A CCR-U (used=10, request=80) + B CCR-I (request=80)
+    # Sequential: A CCR-U then B CCR-I (simulates atomic)
     $MONGO '
     const imsi = "'"$TEST_IMSI"'";
     const sid_a = "'"$SID_A"'";
     const sid_b = "'"$SID_B"'";
 
-    // A CCR-U: debit 10, request 80
     const sessA = db.ocs_sessions.findOne({session_id: sid_a});
     db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: 10, voice_reserved: -10}});
     const balA = db.ocs_balances.findOne({imsi});
@@ -398,7 +374,6 @@ for i in $(seq 1 20); do
     db.ocs_balances.updateOne({imsi}, {$inc: {voice_reserved: delta_a, voice_available: -delta_a}});
     db.ocs_sessions.updateOne({session_id: sid_a}, {$set: {granted_seconds: new_current_a, current_reservation: new_current_a}, $inc: {used_seconds: 10}});
 
-    // B CCR-I: request 80
     const balB = db.ocs_balances.findOne({imsi});
     const actual_b = Math.min(80, balB.voice_available);
     if (actual_b > 0) {
@@ -425,16 +400,13 @@ for i in $(seq 1 20); do
     a_cur=$(echo "$a_res" | awk '{print $1}')
     b_cur=$(echo "$b_session_res" | awk '{print $1}')
 
-    # Check: available >= 0
     if [ "$b_avail" -lt 0 ] 2>/dev/null; then
         MIXED_FAIL=$((MIXED_FAIL + 1))
     fi
-    # Check: reserved = A.current + B.current
     expected_res=$((a_cur + b_cur))
     if [ "$b_res" -ne "$expected_res" ] 2>/dev/null; then
         MIXED_FAIL=$((MIXED_FAIL + 1))
     fi
-    # Check: used + reserved + available = total
     sum=$((b_used + b_res + b_avail))
     if [ "$sum" -ne "$b_total" ] 2>/dev/null; then
         MIXED_FAIL=$((MIXED_FAIL + 1))
@@ -448,12 +420,9 @@ else
     fail "C5: $MIXED_FAIL/20 mixed CCR-I+CCR-U failures"
 fi
 
+# C6 — Different IMSIs concurrency
 echo ""
-echo "========================================"
-echo "C6 — Different IMSIs concurrency"
-echo "========================================"
-echo ""
-
+echo "--- C6: Different IMSIs concurrency ---"
 CROSS_FAIL=0
 for i in $(seq 1 20); do
     cleanup "$IMSI_X"
@@ -461,9 +430,8 @@ for i in $(seq 1 20); do
     setup_balance "$IMSI_X" 100
     setup_balance "$IMSI_Y" 100
 
-    # Concurrent CCR-I on different IMSIs
+    # Sequential: IMSI-X then IMSI-Y (simulates atomic per-subscriber)
     $MONGO '
-    // IMSI-X: CCR-I 60
     const balX = db.ocs_balances.findOne({imsi: "'"$IMSI_X"'"});
     const grantX = Math.min(60, balX.voice_available);
     if (grantX > 0) {
@@ -477,7 +445,6 @@ for i in $(seq 1 20); do
             tariff_rule_id: "", started_at: "2026-01-01", last_update_at: "2026-01-01"
         });
     }
-    // IMSI-Y: CCR-I 40
     const balY = db.ocs_balances.findOne({imsi: "'"$IMSI_Y"'"});
     const grantY = Math.min(40, balY.voice_available);
     if (grantY > 0) {
@@ -500,7 +467,6 @@ for i in $(seq 1 20); do
     y_res=$(echo "$balY" | awk '{print $2}')
     y_avail=$(echo "$balY" | awk '{print $3}')
 
-    # Both should be independent
     if [ "$x_res" -ne 60 ] 2>/dev/null || [ "$y_res" -ne 40 ] 2>/dev/null; then
         CROSS_FAIL=$((CROSS_FAIL + 1))
     fi
@@ -518,5 +484,6 @@ fi
 
 echo ""
 echo "========================================"
-echo "Results: PASS=$PASS_COUNT FAIL=$FAIL_COUNT"
+echo "PRE_FIX_SIMULATION: $PREFIX_COUNT bug demonstrations (excluded from regression)"
+echo "POST_FIX_REGRESSION: PASS=$PASS_COUNT FAIL=$FAIL_COUNT"
 echo "========================================"

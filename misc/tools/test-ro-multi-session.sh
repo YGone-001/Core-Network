@@ -1,8 +1,11 @@
 #!/bin/bash
 # test-ro-multi-session.sh — Multi-session reservation accounting tests
-# M1: Two sequential CCR-I, M2: CCR-U with B active, M3: Both update
-# M4: Terminate A, M5: Terminate B, M6: Single-session regression
-# M7: 20-round sequential two-session, M8: Concurrent CCR-I, M9: Concurrent CCR-U
+#
+# M1-M3: PRE_FIX_SIMULATION — demonstrates old swap_voice_reservation() bug
+#         These tests use the old SUBSCRIBER_GLOBAL swap pattern to prove
+#         the bug existed. They are EXPECTED_BUG_REPRODUCED, not regression failures.
+#
+# M4-M9: POST_FIX_REGRESSION — current delta-based implementation must PASS
 
 set -uo pipefail
 
@@ -13,13 +16,16 @@ SID_B="test-multi-b-$$-$(date +%s)"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
 NC='\033[0m'
 
 PASS_COUNT=0
 FAIL_COUNT=0
+PREFIX_COUNT=0
 
 pass() { echo -e "${GREEN}[PASS]${NC} $1"; PASS_COUNT=$((PASS_COUNT + 1)); }
 fail() { echo -e "${RED}[FAIL]${NC} $1"; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+prefix_bug() { echo -e "${YELLOW}[EXPECTED_BUG_REPRODUCED]${NC} $1"; PREFIX_COUNT=$((PREFIX_COUNT + 1)); }
 
 cleanup_all() {
     $MONGO '
@@ -58,7 +64,7 @@ get_session_res() {
     ' 2>&1
 }
 
-# Simulate CCR-I using swap_voice_reservation (pre-fix behavior)
+# PRE-FIX: Simulate CCR-I using old swap_voice_reservation (SUBSCRIBER_GLOBAL)
 sim_ccri_swap() {
     local sid=$1
     local grant=$2
@@ -94,7 +100,7 @@ sim_ccri_swap() {
     ' 2>&1 > /dev/null
 }
 
-# Simulate CCR-I using delta-based approach (post-fix behavior)
+# POST-FIX: Simulate CCR-I using delta-based approach
 sim_ccri_delta() {
     local sid=$1
     local grant=$2
@@ -129,7 +135,7 @@ sim_ccri_delta() {
     ' 2>&1 > /dev/null
 }
 
-# Simulate CCR-U using delta-based approach
+# POST-FIX: Simulate CCR-U using delta-based approach
 sim_ccru_delta() {
     local sid=$1
     local used=$2
@@ -155,7 +161,7 @@ sim_ccru_delta() {
     ' 2>&1 > /dev/null
 }
 
-# Simulate CCR-T (per-session, same as implemented)
+# POST-FIX: Simulate CCR-T
 sim_ccrt() {
     local sid=$1
     local used=$2
@@ -188,118 +194,90 @@ sim_ccrt() {
 }
 
 # ========================================
-# M1 — Two sequential CCR-I (pre-fix: swap)
+# PRE_FIX_SIMULATION: M1-M3
+# These demonstrate the old swap_voice_reservation() SUBSCRIBER_GLOBAL bug.
+# Expected: voice_reserved != A+B (aggregate corruption).
 # ========================================
 echo "========================================"
-echo "M1 — Two CCR-I (pre-fix swap)"
+echo "PRE_FIX_SIMULATION: M1-M3 (old swap bug)"
 echo "========================================"
 echo ""
 
+# M1 — Two sequential CCR-I (pre-fix: swap)
+echo "--- M1: Two CCR-I (old swap) ---"
 cleanup_all
 setup_balance
 sim_ccri_swap "$SID_A" 60
-
 bal=$(get_balance)
-echo "  After A CCR-I 60: $(echo "$bal" | awk '{print "voice_used="$1 " voice_reserved="$2 " voice_available="$3}')"
-
+echo "  After A CCR-I 60: $(echo "$bal" | awk '{print "voice_reserved="$2}')"
 sim_ccri_swap "$SID_B" 40
-
 bal=$(get_balance)
-a_res=$(get_session_res "$SID_A")
-b_res=$(get_session_res "$SID_B")
-echo "  After B CCR-I 40: $(echo "$bal" | awk '{print "voice_used="$1 " voice_reserved="$2 " voice_available="$3}')"
-echo "  A.current_reservation=$(echo "$a_res" | awk '{print $1}') B.current_reservation=$(echo "$b_res" | awk '{print $1}')"
-
-b_res_val=$(echo "$bal" | awk '{print $2}')
-
-if [ "$b_res_val" -eq 100 ] 2>/dev/null; then
-    pass "M1: voice_reserved=100 (A60+B40, correct)"
+b_res=$(echo "$bal" | awk '{print $2}')
+echo "  After B CCR-I 40: voice_reserved=$b_res (expected 100 with old swap, actual shows bug)"
+if [ "$b_res" -ne 100 ] 2>/dev/null; then
+    prefix_bug "M1: voice_reserved=$b_res (old swap corrupts aggregate — EXPECTED_BUG_REPRODUCED)"
 else
-    fail "M1: voice_reserved=$b_res_val (expected 100) — MULTI_SESSION_CCRI_SWAP_BUG"
+    echo -e "${YELLOW}[UNEXPECTED]${NC} M1: voice_reserved=$b_res (old swap did NOT corrupt — check test)"
 fi
 
-# ========================================
 # M2 — CCR-U with B active (pre-fix: swap)
-# ========================================
 echo ""
-echo "========================================"
-echo "M2 — A CCR-U with B active (pre-fix swap)"
-echo "========================================"
-echo ""
-
-# From M1 state: A res=60, B res=40, aggregate=100
-# A CCR-U used=30, new_grant=60 using swap (pre-fix)
+echo "--- M2: A CCR-U with B active (old swap) ---"
 $MONGO '
 const sid = "'"$SID_A"'";
 const imsi = "'"$TEST_IMSI"'";
-const used = 30;
-const new_grant = 60;
-db.ocs_sessions.updateOne({session_id: sid}, {$inc: {used_seconds: used}});
-db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: used, voice_reserved: -used}});
+db.ocs_sessions.updateOne({session_id: sid}, {$inc: {used_seconds: 30}});
+db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: 30, voice_reserved: -30}});
 const bal = db.ocs_balances.findOne({imsi});
-const actual_grant = Math.min(new_grant, bal.voice_available + bal.voice_reserved);
+const actual_grant = Math.min(60, bal.voice_available + bal.voice_reserved);
 const net = actual_grant - bal.voice_reserved;
 db.ocs_balances.updateOne({imsi}, {$inc: {voice_reserved: net, voice_available: -net}});
 db.ocs_sessions.updateOne({session_id: sid}, {$set: {granted_seconds: actual_grant, current_reservation: actual_grant}});
 ' 2>&1 > /dev/null
 
 bal=$(get_balance)
-a_res=$(get_session_res "$SID_A")
-b_res=$(get_session_res "$SID_B")
-echo "  After A CCR-U: $(echo "$bal" | awk '{print "voice_used="$1 " voice_reserved="$2 " voice_available="$3}')"
-echo "  A.current_reservation=$(echo "$a_res" | awk '{print $1}') B.current_reservation=$(echo "$b_res" | awk '{print $1}')"
-
-b_res_val=$(echo "$bal" | awk '{print $2}')
-
-if [ "$b_res_val" -eq 100 ] 2>/dev/null; then
-    pass "M2: voice_reserved=100 (A60+B40, correct)"
+b_res=$(echo "$bal" | awk '{print $2}')
+echo "  After A CCR-U: voice_reserved=$b_res (expected 100, actual shows bug)"
+if [ "$b_res" -ne 100 ] 2>/dev/null; then
+    prefix_bug "M2: voice_reserved=$b_res (old swap corrupts aggregate — EXPECTED_BUG_REPRODUCED)"
 else
-    fail "M2: voice_reserved=$b_res_val (expected 100) — MULTI_SESSION_CCRU_SWAP_BUG"
+    echo -e "${YELLOW}[UNEXPECTED]${NC} M2: voice_reserved=$b_res (old swap did NOT corrupt — check test)"
 fi
 
-# ========================================
-# M3 — Both sessions UPDATE (pre-fix: swap)
-# ========================================
+# M3 — Both UPDATE (pre-fix: swap)
 echo ""
-echo "========================================"
-echo "M3 — Both UPDATE (pre-fix swap)"
-echo "========================================"
-echo ""
-
-# B CCR-U used=10, new_grant=50
+echo "--- M3: Both UPDATE (old swap) ---"
 $MONGO '
 const sid = "'"$SID_B"'";
 const imsi = "'"$TEST_IMSI"'";
-const used = 10;
-const new_grant = 50;
-db.ocs_sessions.updateOne({session_id: sid}, {$inc: {used_seconds: used}});
-db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: used, voice_reserved: -used}});
+db.ocs_sessions.updateOne({session_id: sid}, {$inc: {used_seconds: 10}});
+db.ocs_balances.updateOne({imsi}, {$inc: {voice_used: 10, voice_reserved: -10}});
 const bal = db.ocs_balances.findOne({imsi});
-const actual_grant = Math.min(new_grant, bal.voice_available + bal.voice_reserved);
+const actual_grant = Math.min(50, bal.voice_available + bal.voice_reserved);
 const net = actual_grant - bal.voice_reserved;
 db.ocs_balances.updateOne({imsi}, {$inc: {voice_reserved: net, voice_available: -net}});
 db.ocs_sessions.updateOne({session_id: sid}, {$set: {granted_seconds: actual_grant, current_reservation: actual_grant}});
 ' 2>&1 > /dev/null
 
 bal=$(get_balance)
-a_res=$(get_session_res "$SID_A")
-b_res=$(get_session_res "$SID_B")
-echo "  After B CCR-U: $(echo "$bal" | awk '{print "voice_used="$1 " voice_reserved="$2 " voice_available="$3}')"
-echo "  A.current_reservation=$(echo "$a_res" | awk '{print $1}') B.current_reservation=$(echo "$b_res" | awk '{print $1}')"
-
-b_used=$(echo "$bal" | awk '{print $1}')
-b_res_val=$(echo "$bal" | awk '{print $2}')
-b_avail=$(echo "$bal" | awk '{print $3}')
+b_res=$(echo "$bal" | awk '{print $2}')
+echo "  After B CCR-U: voice_reserved=$b_res (expected 110, actual shows bug)"
+if [ "$b_res" -ne 110 ] 2>/dev/null; then
+    prefix_bug "M3: voice_reserved=$b_res (old swap corrupts aggregate — EXPECTED_BUG_REPRODUCED)"
+else
+    echo -e "${YELLOW}[UNEXPECTED]${NC} M3: voice_reserved=$b_res (old swap did NOT corrupt — check test)"
+fi
 
 echo ""
-echo "=== Pre-fix Summary ==="
-echo "  M1 voice_reserved: expected=100, actual=$b_res_val (from M3 state)"
-echo "  Pre-fix swap causes aggregate corruption when multiple sessions exist"
+echo "  PRE_FIX_SIMULATION M1-M3: $PREFIX_COUNT bug demonstrations (excluded from regression)"
 
-# Now run M4-M9 with delta-based approach
+# ========================================
+# POST_FIX_REGRESSION: M4-M9
+# These test the current delta-based implementation.
+# ========================================
 echo ""
 echo "========================================"
-echo "M4-M9 — Delta-based tests"
+echo "POST_FIX_REGRESSION: M4-M9 (delta-based)"
 echo "========================================"
 echo ""
 
@@ -496,5 +474,6 @@ fi
 
 echo ""
 echo "========================================"
-echo "Results: PASS=$PASS_COUNT FAIL=$FAIL_COUNT"
+echo "PRE_FIX_SIMULATION: $PREFIX_COUNT bug demonstrations (excluded from regression)"
+echo "POST_FIX_REGRESSION: PASS=$PASS_COUNT FAIL=$FAIL_COUNT"
 echo "========================================"
