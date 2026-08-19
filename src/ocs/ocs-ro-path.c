@@ -926,16 +926,15 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) {
         /*
-         * Ro CCR-T (Phase 34.4.2.2):
+         * Ro CCR-T (Phase 34.4.2.2 + 34.4.2.3.2):
          * 1. Parse Used-Service-Unit / CC-Time
          * 2. Fast TERMINATION idempotency check
          * 3. Acquire session lock
          * 4. Lock-inside idempotency recheck
          * 5. Session state gate
-         * 6. Debit voice_used + release reservation
-         * 7. Write TERMINATION usage record
-         * 8. Close session
-         * 9. Return CCA-T
+         * 6. T1-T5 forward with error checking + compensation
+         * 7. On TERM found + session not closed → T5 resume
+         * 8. Return CCA-T
          */
         uint32_t used_seconds = 0;
         int is_duplicate = 0;
@@ -1007,51 +1006,187 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                  *   → interrupted termination, reject
                  */
                 if (strcmp(ro_sess.state, "closed") != 0) {
-                    /* Case A: active → proceed with termination */
+                    /* Case A: active → proceed with termination
+                     * T1: debit_voice
+                     * T2: release_voice_reservation
+                     * T3: close_voice_reservation
+                     * T4: insert_ro_usage (TERMINATION)
+                     * T5: close_ro_session
+                     *
+                     * On any T1-T4 failure: reverse-compensate in order.
+                     * T5 failure: TERM Usage preserved, session stays open
+                     *             (RESUMABLE_TERMINATION).
+                     */
+                    int64_t remaining = ro_sess.current_reservation
+                            - (int64_t)used_seconds;
+                    int t1_ok = 0, t2_ok = 0, t3_ok = 0;
+                    int compensation_failed = 0;
+                    int64_t released_remaining = 0;
+                    int rc;
 
-                    /* Debit voice_used */
+                    if (remaining < 0) remaining = 0;
+
+                    /* T1: debit voice_used */
                     if (used_seconds > 0 && imsi[0]) {
-                        ocs_db_debit_voice(imsi, (int64_t)used_seconds);
+                        rc = ocs_db_debit_voice(imsi, (int64_t)used_seconds);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-T T1 failed: "
+                                      "imsi=%s used=%u",
+                                    imsi, used_seconds);
+                            /* No forward steps done, no compensation needed */
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        t1_ok = 1;
                         ogs_info("[ocs] Ro CCR-T voice debited: "
                                  "imsi=%s used=%u",
                                 imsi, used_seconds);
                     }
 
-                    /* Release this session's remaining reservation.
-                     * current_reservation tracks the actual voice_reserved
-                     * contribution of this session (updated by CCR-U swap).
-                     * debit_voice already reduced voice_reserved by used,
-                     * so remaining = current_reservation - used. */
-                    if (imsi[0] && ro_sess.current_reservation > 0) {
-                        int64_t remaining = ro_sess.current_reservation
-                                - (int64_t)used_seconds;
-                        if (remaining < 0) remaining = 0;
-                        if (remaining > 0) {
-                            ocs_db_release_voice_reservation(
-                                    imsi, remaining);
-                            ogs_info("[ocs] Ro CCR-T released reservation: "
-                                     "imsi=%s remaining=%ld "
-                                     "(current_reservation=%ld - used=%u)",
-                                    imsi, (long)remaining,
-                                    (long)ro_sess.current_reservation,
-                                    used_seconds);
+                    /* T2: release remaining reservation */
+                    if (imsi[0] && remaining > 0) {
+                        rc = ocs_db_release_voice_reservation(
+                                imsi, remaining);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-T T2 failed: "
+                                      "imsi=%s remaining=%ld",
+                                    imsi, (long)remaining);
+                            /* Compensation: reverse T1 */
+                            if (t1_ok) {
+                                if (ocs_db_rollback_voice_debit_ct(
+                                        imsi, (int64_t)used_seconds)
+                                        != OGS_OK) {
+                                    compensation_failed = 1;
+                                }
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                ogs_error("[ocs] RO_CCRT_COMPENSATION_INCOMPLETE"
+                                          " session=%s cc_request_number=%d"
+                                          " failed_stage=T2"
+                                          " rollback_failed_stage=T1",
+                                        sid ? (char *)sid : "unknown",
+                                        cc_request_number);
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        t2_ok = 1;
+                        released_remaining = remaining;
+                        ogs_info("[ocs] Ro CCR-T released reservation: "
+                                 "imsi=%s remaining=%ld",
+                                imsi, (long)remaining);
+                    }
+
+                    /* T3: close voice reservation record */
+                    rc = ocs_db_close_voice_reservation(
+                            sid ? (char *)sid : "");
+                    if (rc != OGS_OK) {
+                        ogs_error("[ocs] Ro CCR-T T3 failed: session=%s",
+                                sid ? (char *)sid : "unknown");
+                        /* Compensation: reverse T2, T1 */
+                        if (t2_ok) {
+                            if (ocs_db_rollback_voice_release(
+                                    imsi, released_remaining) != OGS_OK)
+                                compensation_failed = 1;
+                        }
+                        if (t1_ok && !compensation_failed) {
+                            if (ocs_db_rollback_voice_debit_ct(
+                                    imsi, (int64_t)used_seconds) != OGS_OK)
+                                compensation_failed = 1;
+                        }
+                        ogs_thread_mutex_unlock(slock);
+                        if (compensation_failed) {
+                            ogs_error("[ocs] RO_CCRT_COMPENSATION_INCOMPLETE"
+                                      " session=%s cc_request_number=%d"
+                                      " failed_stage=T3"
+                                      " rollback_failed_stage=%s",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number,
+                                    t2_ok ? "T2" : "T1");
+                        }
+                        return ocs_ro_send_error_cca(msg,
+                                "DIAMETER_UNABLE_TO_COMPLY",
+                                cc_request_type, cc_request_number);
+                    }
+                    t3_ok = 1;
+
+                    /* T4: write TERMINATION usage record */
+                    {
+                        int usage_rc = ocs_db_insert_ro_usage(
+                                sid ? (char *)sid : "",
+                                imsi[0] ? imsi : "",
+                                service_context_id,
+                                cc_request_type, cc_request_number,
+                                used_seconds, "voice_time");
+
+                        if (usage_rc == OCS_DB_INSERT_DUPLICATE) {
+                            /* E11000: re-read to confirm same request.
+                             * If same → treat as existing termination evidence.
+                             * If session still active → T5 resume. */
+                            ogs_info("[ocs] Ro CCR-T usage duplicate: "
+                                     "session=%s cc_request_number=%d",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number);
+                        } else if (usage_rc != OCS_DB_INSERT_OK) {
+                            ogs_error("[ocs] Ro CCR-T T4 failed: "
+                                      "session=%s cc_request_number=%d",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number);
+                            /* Compensation: reopen reservation, restore
+                             * released remaining, reverse debit.
+                             * Do NOT close session (T5 not reached). */
+                            if (t3_ok) {
+                                if (ocs_db_reopen_voice_reservation(
+                                        sid ? (char *)sid : "") != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (t2_ok && !compensation_failed) {
+                                if (ocs_db_rollback_voice_release(
+                                        imsi, released_remaining) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (t1_ok && !compensation_failed) {
+                                if (ocs_db_rollback_voice_debit_ct(
+                                        imsi, (int64_t)used_seconds) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                ogs_error("[ocs] RO_CCRT_COMPENSATION_INCOMPLETE"
+                                          " session=%s cc_request_number=%d"
+                                          " failed_stage=T4"
+                                          " rollback_failed_stage=%s",
+                                        sid ? (char *)sid : "unknown",
+                                        cc_request_number,
+                                        t3_ok ? "T3" : t2_ok ? "T2" : "T1");
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
                         }
                     }
 
-                    /* Close voice reservation record */
-                    ocs_db_close_voice_reservation(sid ? (char *)sid : "");
-
-                    /* Write Ro TERMINATION usage record */
-                    ocs_db_insert_ro_usage(
-                            sid ? (char *)sid : "",
-                            imsi[0] ? imsi : "",
-                            service_context_id,
-                            cc_request_type, cc_request_number,
-                            used_seconds, "voice_time");
-
-                    /* Close session */
-                    ocs_db_close_ro_session(
+                    /* T5: close session */
+                    rc = ocs_db_close_ro_session(
                             sid ? (char *)sid : "", used_seconds);
+                    if (rc != OGS_OK) {
+                        ogs_error("[ocs] Ro CCR-T T5 failed: "
+                                  "session=%s used=%u — "
+                                  "RESUMABLE_TERMINATION (TERM Usage preserved)",
+                                sid ? (char *)sid : "unknown",
+                                used_seconds);
+                        /* T5 failure: do NOT rollback T1-T4.
+                         * TERM Usage is durable evidence.
+                         * Session stays open for resume on next retry. */
+                        ogs_thread_mutex_unlock(slock);
+                        return ocs_ro_send_error_cca(msg,
+                                "DIAMETER_UNABLE_TO_COMPLY",
+                                cc_request_type, cc_request_number);
+                    }
 
                     ogs_thread_mutex_unlock(slock);
 
@@ -1080,6 +1215,39 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             cc_request_type, cc_request_number);
                 }
             }
+        } else {
+            /* is_duplicate: TERM Usage found.
+             * Check session state:
+             *   - state=closed → normal replay
+             *   - state!=closed → T5 RESUME (close session only)
+             */
+            ocs_db_session_t ro_sess_dup;
+
+            if (ocs_db_find_ro_session(sid ? (char *)sid : "",
+                    &ro_sess_dup) == OGS_OK &&
+                strcmp(ro_sess_dup.state, "closed") != 0) {
+                /* T5 RESUME: TERM exists but session not closed */
+                ogs_info("[ocs] Ro CCR-T T5 RESUME: session=%s "
+                         "state=%s cc_request_number=%d",
+                        sid ? (char *)sid : "unknown",
+                        ro_sess_dup.state, cc_request_number);
+
+                if (ocs_db_close_ro_session(
+                        sid ? (char *)sid : "",
+                        ro_sess_dup.used_seconds) != OGS_OK) {
+                    ogs_error("[ocs] Ro CCR-T T5 RESUME FAILED: session=%s",
+                            sid ? (char *)sid : "unknown");
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
+
+                ocs_metrics_inst_global_dec(
+                        OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_RO_CCR_TERMINATE);
+            }
+            /* else: state=closed → normal replay, fall through to CCA */
         }
 
         return ocs_ro_send_cca_terminate(
