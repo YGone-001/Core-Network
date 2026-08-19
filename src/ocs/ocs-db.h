@@ -766,6 +766,16 @@ int ocs_db_rollback_voice_debit_ct(const char *imsi, int64_t used_seconds);
 int ocs_db_rollback_voice_release(const char *imsi, int64_t released_seconds);
 int ocs_db_reopen_voice_reservation(const char *session_id);
 
+/*
+ * CCR-I crash durability helpers.
+ * ocs_db_sum_active_session_reservations: SUM current_reservation of active sessions
+ * ocs_db_find_reservation_for_resume: find INITIAL reservation for session reconstruction
+ */
+int ocs_db_sum_active_session_reservations(const char *imsi, int64_t *out_sum);
+int ocs_db_find_reservation_for_resume(
+        const char *session_id, int cc_request_number,
+        int64_t *out_granted, char *out_imsi, size_t imsi_buf_size);
+
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
 

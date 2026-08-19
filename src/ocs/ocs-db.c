@@ -1641,6 +1641,9 @@ int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
             (mongoc_collection_t *)db_state.collection.session,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
         ogs_error("[ocs] MongoDB insert ro session failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(doc);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -5819,4 +5822,102 @@ int ocs_db_find_auto_cleanup_candidates(
 
     *total_count = n;
     return OGS_OK;
+}
+
+/*
+ * Sum current_reservation of all active Ro Voice sessions for an IMSI.
+ * Used by CCR-I gap guard to detect unattributed reservation from crash.
+ * Returns OGS_OK and sets *out_sum, or OGS_ERROR on failure.
+ */
+int ocs_db_sum_active_session_reservations(const char *imsi, int64_t *out_sum)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int64_t sum = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!imsi || !out_sum) return OGS_ERROR;
+
+    *out_sum = 0;
+
+    query = BCON_NEW(
+            "imsi", BCON_UTF8(imsi),
+            "state", BCON_UTF8("active"),
+            "interface_type", BCON_UTF8("ro"));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.session,
+            query, NULL, NULL);
+    while (cursor && mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "current_reservation") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            sum += bson_iter_int64(&iter);
+    }
+    if (cursor) mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+
+    *out_sum = sum;
+    return OGS_OK;
+}
+
+/*
+ * Find an INITIAL reservation document and extract fields needed
+ * to reconstruct a missing session (I-CRASH2 resume).
+ *
+ * Returns OGS_OK if found, OGS_ERROR if not.
+ * Out parameters are set only on OGS_OK.
+ */
+int ocs_db_find_reservation_for_resume(
+        const char *session_id, int cc_request_number,
+        int64_t *out_granted, char *out_imsi, size_t imsi_buf_size)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *opts = NULL;
+    mongoc_cursor_t *cursor = NULL;
+    const bson_t *doc = NULL;
+    bson_iter_t iter;
+    int found = 0;
+
+    if (!db_state.initialized) return OGS_ERROR;
+    if (!session_id || !out_granted || !out_imsi) return OGS_ERROR;
+
+    *out_granted = 0;
+    out_imsi[0] = '\0';
+
+    query = BCON_NEW(
+            "session_id", BCON_UTF8(session_id),
+            "interface_type", BCON_UTF8("ro"),
+            "cc_request_type", BCON_UTF8("INITIAL"),
+            "cc_request_number", BCON_INT32(cc_request_number));
+    opts = BCON_NEW("limit", BCON_INT64(1));
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    cursor = mongoc_collection_find_with_opts(
+            (mongoc_collection_t *)db_state.collection.reservation,
+            query, opts, NULL);
+    if (cursor && mongoc_cursor_next(cursor, &doc)) {
+        if (bson_iter_init_find(&iter, doc, "granted") &&
+            BSON_ITER_HOLDS_INT64(&iter))
+            *out_granted = bson_iter_int64(&iter);
+        if (bson_iter_init_find(&iter, doc, "imsi") &&
+            BSON_ITER_HOLDS_UTF8(&iter)) {
+            const char *s = bson_iter_utf8(&iter, NULL);
+            if (s) ogs_cpystrn(out_imsi, s, imsi_buf_size);
+        }
+        found = 1;
+    }
+    if (cursor) mongoc_cursor_destroy(cursor);
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    return found ? OGS_OK : OGS_ERROR;
 }

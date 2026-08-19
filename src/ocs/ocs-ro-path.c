@@ -717,6 +717,34 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 called_party[0] ? called_party : "-");
 
         /*
+         * Reservation gap guard (I-CRASH1 fail-closed):
+         * If voice_reserved > SUM(active session current_reservation),
+         * there exists an unattributed reservation from a crashed CCR-I.
+         * Do NOT continue — fail-closed to prevent double-reserve.
+         */
+        {
+            int64_t active_resv_sum = 0;
+            if (ocs_db_sum_active_session_reservations(
+                    imsi, &active_resv_sum) == OGS_OK) {
+                if (balance.voice_reserved > active_resv_sum) {
+                    ogs_error("[ocs] Ro CCR-I RESERVATION GAP: "
+                              "imsi=%s session=%s "
+                              "balance_reserved=%ld active_sum=%ld "
+                              "difference=%ld — RECONCILIATION_REQUIRED",
+                            imsi, sid ? (char *)sid : "unknown",
+                            (long)balance.voice_reserved,
+                            (long)active_resv_sum,
+                            (long)(balance.voice_reserved - active_resv_sum));
+                    ocs_metrics_inst_global_inc(
+                            OCS_METR_GLOB_CTR_RO_CCR_INITIAL);
+                    return ocs_ro_send_error_cca(msg,
+                            "DIAMETER_UNABLE_TO_COMPLY",
+                            cc_request_type, cc_request_number);
+                }
+            }
+        }
+
+        /*
          * Session lock: serialize CCR-I for the same Session-Id.
          * Prevents concurrent CCR-I from double-reserving voice balance.
          * Double-check idempotency inside the lock.
@@ -726,7 +754,11 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     ocs_session_lock_get(sid ? (char *)sid : "");
             ogs_thread_mutex_lock(slock);
 
-            /* Re-check idempotency inside lock */
+            /* Re-check idempotency inside lock.
+             * If reservation exists: check session state.
+             *   - Session exists → normal replay (complete CCR-I)
+             *   - Session missing → I-CRASH2 resume (reconstruct session)
+             */
             {
                 int64_t cached_granted = 0;
                 int cached_final_unit = 0;
@@ -739,10 +771,64 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         &cached_granted, &cached_final_unit,
                         &cached_final_unit_action,
                         &cached_validity) == OGS_OK) {
-                    ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
-                             "duplicate=true replay=true (inside lock)",
-                            imsi,
-                            sid ? (char *)sid : "unknown");
+                    /* Reservation exists — check if session also exists */
+                    ocs_db_session_t existing_sess;
+                    if (ocs_db_find_ro_session(sid ? (char *)sid : "",
+                            &existing_sess) == OGS_OK) {
+                        /* Both exist: normal replay */
+                        ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
+                                 "duplicate=true replay=true (inside lock)",
+                                imsi,
+                                sid ? (char *)sid : "unknown");
+                        ogs_thread_mutex_unlock(slock);
+                        return ocs_ro_send_cca_initial(
+                                msg, sid, (char *)imsi, cc_request_number,
+                                (uint32_t)cached_granted, cached_validity,
+                                cached_final_unit, cached_final_unit_action);
+                    }
+
+                    /* I-CRASH2: reservation exists, session missing.
+                     * Resume: only create session from reservation. */
+                    ogs_warn("[ocs] Ro CCR-I I-CRASH2 RESUME: "
+                             "session=%s imsi=%s — "
+                             "reservation exists, session missing",
+                            sid ? (char *)sid : "unknown", imsi);
+                    {
+                        int64_t resv_granted = 0;
+                        char resv_imsi[16] = "";
+                        if (ocs_db_find_reservation_for_resume(
+                                sid ? (char *)sid : "",
+                                (int)cc_request_number,
+                                &resv_granted, resv_imsi,
+                                sizeof(resv_imsi)) != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-I I-CRASH2 resume "
+                                      "failed to read reservation: session=%s",
+                                    sid ? (char *)sid : "unknown");
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        if (ocs_db_insert_ro_session(
+                                sid ? (char *)sid : "",
+                                resv_imsi[0] ? resv_imsi : imsi,
+                                "", "", "",
+                                cc_request_number,
+                                (uint64_t)resv_granted,
+                                0, 0) != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-I I-CRASH2 resume "
+                                      "session insert failed: session=%s",
+                                    sid ? (char *)sid : "unknown");
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                    }
+                    ogs_info("[ocs] Ro CCR-I I-CRASH2 resume OK: "
+                             "session=%s imsi=%s granted=%ld",
+                            sid ? (char *)sid : "unknown", imsi,
+                            (long)cached_granted);
                     ogs_thread_mutex_unlock(slock);
                     return ocs_ro_send_cca_initial(
                             msg, sid, (char *)imsi, cc_request_number,
