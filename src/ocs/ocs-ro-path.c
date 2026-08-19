@@ -1164,47 +1164,245 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             cc_request_type, cc_request_number);
                 }
 
-                /* Update session used_seconds */
-                if (used_seconds_update > 0) {
-                    ocs_db_update_ro_session_used(
-                            sid ? (char *)sid : "",
-                            used_seconds_update);
-                }
-
-                /* Debit voice_used, then atomically swap reservation */
-                if (used_seconds_update > 0 && imsi[0]) {
-                    ocs_db_debit_voice(imsi, (int64_t)used_seconds_update);
-                }
-
-                /* Always swap reservation: delta-based per-session adjustment */
-                if (imsi[0]) {
-                    int64_t actual_granted = 0;
-                    int64_t old_remaining = ro_sess.current_reservation
+                /*
+                 * Snapshot: save pre-request state for precise compensation.
+                 * All values are captured BEFORE any mutation.
+                 */
+                {
+                    int64_t old_current_reservation = ro_sess.current_reservation;
+                    int64_t old_granted_seconds = (int64_t)ro_sess.granted_seconds;
+                    int64_t old_remaining = old_current_reservation
                             - (int64_t)used_seconds_update;
+                    int64_t actual_granted = 0;
+                    int64_t reservation_delta = 0;
+                    int rc;
+                    int s1_ok = 0, s2_ok = 0, s3_ok = 0, s4_ok = 0;
+                    int compensation_failed = 0;
+
                     if (old_remaining < 0) old_remaining = 0;
 
-                    ocs_db_reserve_voice_swap_session(imsi,
-                            old_remaining,
-                            (int64_t)granted_seconds, &actual_granted);
+                    /*
+                     * S1: update session used_seconds
+                     */
+                    if (used_seconds_update > 0) {
+                        rc = ocs_db_update_ro_session_used(
+                                sid ? (char *)sid : "",
+                                used_seconds_update);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-U S1 failed: "
+                                      "session=%s used=%u",
+                                    sid ? (char *)sid : "unknown",
+                                    used_seconds_update);
+                            ogs_thread_mutex_unlock(slock);
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        s1_ok = 1;
+                    }
 
-                    granted_seconds = (uint32_t)actual_granted;
+                    /*
+                     * S2: debit voice_used
+                     */
+                    if (used_seconds_update > 0 && imsi[0]) {
+                        rc = ocs_db_debit_voice(imsi,
+                                (int64_t)used_seconds_update);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-U S2 failed: "
+                                      "imsi=%s used=%u",
+                                    imsi, used_seconds_update);
+                            /* Compensation: reverse S1 */
+                            if (s1_ok) {
+                                if (ocs_db_rollback_ro_session_used(
+                                        sid ? (char *)sid : "",
+                                        used_seconds_update) != OGS_OK) {
+                                    ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
+                                              " session=%s cc_request_number=%d"
+                                              " failed_stage=S2"
+                                              " rollback_failed_stage=S1",
+                                            sid ? (char *)sid : "unknown",
+                                            cc_request_number);
+                                    compensation_failed = 1;
+                                }
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                return ocs_ro_send_error_cca(msg,
+                                        "DIAMETER_UNABLE_TO_COMPLY",
+                                        cc_request_type, cc_request_number);
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        s2_ok = 1;
+                    }
 
-                    /* Persist current reservation so CCR-T can compute
-                     * per-session remaining reservation */
-                    ocs_db_update_ro_session_granted(
-                            sid ? (char *)sid : "",
-                            actual_granted);
+                    /*
+                     * S3: swap reservation (atomic read+calc+update)
+                     */
+                    if (imsi[0]) {
+                        rc = ocs_db_reserve_voice_swap_session(imsi,
+                                old_remaining,
+                                (int64_t)granted_seconds, &actual_granted);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-U S3 failed: "
+                                      "imsi=%s old_remaining=%ld new_grant=%u",
+                                    imsi, (long)old_remaining,
+                                    granted_seconds);
+                            /* Compensation: reverse S2, S1 */
+                            if (s2_ok) {
+                                if (ocs_db_rollback_voice_debit(imsi,
+                                        (int64_t)used_seconds_update)
+                                        != OGS_OK) {
+                                    compensation_failed = 1;
+                                }
+                            }
+                            if (s1_ok && !compensation_failed) {
+                                if (ocs_db_rollback_ro_session_used(
+                                        sid ? (char *)sid : "",
+                                        used_seconds_update) != OGS_OK) {
+                                    compensation_failed = 1;
+                                }
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
+                                          " session=%s cc_request_number=%d"
+                                          " failed_stage=S3"
+                                          " rollback_failed_stage=%s",
+                                        sid ? (char *)sid : "unknown",
+                                        cc_request_number,
+                                        s2_ok ? "S2" : "S1");
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        s3_ok = 1;
+                        /* reservation_delta = actual_grant - old_remaining
+                         * This is what was added to voice_reserved */
+                        reservation_delta = actual_granted - old_remaining;
+                        granted_seconds = (uint32_t)actual_granted;
+                    }
+
+                    /*
+                     * S4: persist current_reservation to session
+                     */
+                    if (imsi[0]) {
+                        rc = ocs_db_update_ro_session_granted(
+                                sid ? (char *)sid : "",
+                                actual_granted);
+                        if (rc != OGS_OK) {
+                            ogs_error("[ocs] Ro CCR-U S4 failed: "
+                                      "session=%s granted=%ld",
+                                    sid ? (char *)sid : "unknown",
+                                    (long)actual_granted);
+                            /* Compensation: reverse S3, S2, S1 */
+                            if (s3_ok) {
+                                if (ocs_db_rollback_voice_reservation_delta_imsi(
+                                        imsi, reservation_delta) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (s2_ok && !compensation_failed) {
+                                if (ocs_db_rollback_voice_debit(imsi,
+                                        (int64_t)used_seconds_update)
+                                        != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (s1_ok && !compensation_failed) {
+                                if (ocs_db_rollback_ro_session_used(
+                                        sid ? (char *)sid : "",
+                                        used_seconds_update) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
+                                          " session=%s cc_request_number=%d"
+                                          " failed_stage=S4"
+                                          " rollback_failed_stage=%s",
+                                        sid ? (char *)sid : "unknown",
+                                        cc_request_number,
+                                        s3_ok ? "S3" : s2_ok ? "S2" : "S1");
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                        s4_ok = 1;
+                    }
+
+                    /*
+                     * S5: write usage record
+                     */
+                    {
+                        int usage_rc = ocs_db_insert_ro_usage(
+                                sid ? (char *)sid : "",
+                                imsi[0] ? imsi : "",
+                                service_context_id,
+                                cc_request_type, cc_request_number,
+                                used_seconds_update, "voice_time");
+
+                        if (usage_rc == OCS_DB_INSERT_DUPLICATE) {
+                            /* E11000: idempotent — same request already recorded.
+                             * This is NOT a failure; treat as success replay. */
+                            ogs_info("[ocs] Ro CCR-U usage duplicate: "
+                                     "session=%s cc_request_number=%d, "
+                                     "treating as idempotent",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number);
+                        } else if (usage_rc != OCS_DB_INSERT_OK) {
+                            ogs_error("[ocs] Ro CCR-U S5 failed: "
+                                      "session=%s cc_request_number=%d",
+                                    sid ? (char *)sid : "unknown",
+                                    cc_request_number);
+                            /*
+                             * Full compensation: reverse S4→S3→S2→S1.
+                             * Restore to pre-request snapshot.
+                             */
+                            if (s4_ok) {
+                                if (ocs_db_restore_ro_session_granted(
+                                        sid ? (char *)sid : "",
+                                        old_granted_seconds) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (s3_ok && !compensation_failed) {
+                                if (ocs_db_rollback_voice_reservation_delta_imsi(
+                                        imsi, reservation_delta) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (s2_ok && !compensation_failed) {
+                                if (ocs_db_rollback_voice_debit(imsi,
+                                        (int64_t)used_seconds_update)
+                                        != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            if (s1_ok && !compensation_failed) {
+                                if (ocs_db_rollback_ro_session_used(
+                                        sid ? (char *)sid : "",
+                                        used_seconds_update) != OGS_OK)
+                                    compensation_failed = 1;
+                            }
+                            ogs_thread_mutex_unlock(slock);
+                            if (compensation_failed) {
+                                ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
+                                          " session=%s cc_request_number=%d"
+                                          " failed_stage=S5"
+                                          " rollback_failed_stage=%s",
+                                        sid ? (char *)sid : "unknown",
+                                        cc_request_number,
+                                        s4_ok ? "S4" : s3_ok ? "S3" :
+                                        s2_ok ? "S2" : "S1");
+                            }
+                            return ocs_ro_send_error_cca(msg,
+                                    "DIAMETER_UNABLE_TO_COMPLY",
+                                    cc_request_type, cc_request_number);
+                        }
+                    }
+
+                    ogs_thread_mutex_unlock(slock);
                 }
-
-                /* Write usage record */
-                ocs_db_insert_ro_usage(
-                        sid ? (char *)sid : "",
-                        imsi[0] ? imsi : "",
-                        service_context_id,
-                        cc_request_type, cc_request_number,
-                        used_seconds_update, "voice_time");
-
-                ogs_thread_mutex_unlock(slock);
             }
         }
 

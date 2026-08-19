@@ -744,6 +744,19 @@ int ocs_db_reserve_voice_swap_session(const char *imsi,
         int64_t old_remaining, int64_t new_grant_seconds,
         int64_t *out_granted);
 
+/*
+ * CCR-U compensation helpers.
+ * Reverse the exact delta from a successful forward step.
+ * Safe for multi-session: use $inc with negated delta, not absolute overwrite.
+ */
+int ocs_db_rollback_ro_session_used(const char *session_id,
+        uint64_t add_used_seconds);
+int ocs_db_rollback_voice_debit(const char *imsi, int64_t used_seconds);
+int ocs_db_rollback_voice_reservation_delta_imsi(const char *imsi,
+        int64_t delta);
+int ocs_db_restore_ro_session_granted(const char *session_id,
+        int64_t old_granted);
+
 int ocs_db_count_active_reservations(int64_t *count);
 int ocs_db_count_active_subscribers(int64_t *count);
 

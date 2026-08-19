@@ -1722,6 +1722,10 @@ int ocs_db_update_ro_session_used(const char *session_id,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB update ro session used_seconds failed: %s",
                 error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -1767,6 +1771,10 @@ int ocs_db_update_ro_session_granted(const char *session_id,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB update ro session granted_seconds failed: %s",
                 error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -1865,12 +1873,24 @@ int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
     if (!mongoc_collection_insert(
             (mongoc_collection_t *)db_state.collection.usage,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        if (error.code == 11000) {
+            ogs_info("[ocs] MongoDB insert ro usage duplicate: "
+                     "session=%s type=%s cc_request_number=%d",
+                    session_id ? session_id : "",
+                    type_str, cc_request_number);
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(doc);
+            return OCS_DB_INSERT_DUPLICATE;
+        }
         ogs_error("[ocs] MongoDB insert ro usage failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(doc);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
     bson_destroy(doc);
-    return OGS_OK;
+    return OCS_DB_INSERT_OK;
 }
 
 /*
@@ -2075,6 +2095,10 @@ int ocs_db_debit_voice(const char *imsi, int64_t add_used_seconds)
             (mongoc_collection_t *)db_state.collection.balance,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB debit voice failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -2461,6 +2485,10 @@ int ocs_db_reserve_voice_swap_session(const char *imsi,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB reserve voice swap session failed: %s",
                 error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
     }
 
     ogs_thread_mutex_unlock(&ctx->db_lock);
@@ -2478,6 +2506,164 @@ int ocs_db_reserve_voice_swap_session(const char *imsi,
             (long)(voice_reserved + delta),
             (long)(voice_available - delta));
 
+    return OGS_OK;
+}
+
+/*
+ * Rollback helpers for CCR-U compensation.
+ * These reverse the exact delta produced by a successful forward step.
+ * They use $inc with the negated delta, NOT absolute value overwrite,
+ * so concurrent sessions are not affected.
+ */
+
+/* Reverse ocs_db_update_ro_session_used: $inc used_seconds -= add_used_seconds */
+int ocs_db_rollback_ro_session_used(const char *session_id,
+        uint64_t add_used_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!session_id) return OGS_ERROR;
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "used_seconds", BCON_INT64(-(int64_t)add_used_seconds),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] rollback ro session used failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/* Reverse ocs_db_debit_voice: $inc voice_used -= used, voice_reserved += used */
+int ocs_db_rollback_voice_debit(const char *imsi, int64_t used_seconds)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_used", BCON_INT64(-used_seconds),
+                "voice_reserved", BCON_INT64(used_seconds),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] rollback voice debit failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/* Reverse ocs_db_reserve_voice_swap_session:
+ * $inc voice_reserved -= delta, voice_available += delta
+ * Uses the IMSI from the request context. */
+int ocs_db_rollback_voice_reservation_delta_imsi(const char *imsi,
+        int64_t delta)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi) return OGS_ERROR;
+    if (delta == 0) return OGS_OK;
+
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc",
+            "{",
+                "voice_reserved", BCON_INT64(-delta),
+                "voice_available", BCON_INT64(delta),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] rollback voice reservation delta failed: %s",
+                error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/* Restore ocs_db_update_ro_session_granted to previous values.
+ * Sets granted_seconds and current_reservation back to old_granted. */
+int ocs_db_restore_ro_session_granted(const char *session_id,
+        int64_t old_granted)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!session_id) return OGS_ERROR;
+
+    query = BCON_NEW("session_id", BCON_UTF8(session_id));
+    update = BCON_NEW(
+            "$set",
+            "{",
+                "granted_seconds", BCON_INT64(old_granted),
+                "current_reservation", BCON_INT64(old_granted),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.session,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] restore ro session granted failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
     return OGS_OK;
 }
 
