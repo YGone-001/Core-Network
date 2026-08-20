@@ -717,42 +717,46 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 called_party[0] ? called_party : "-");
 
         /*
-         * Reservation gap guard (I-CRASH1 fail-closed):
-         * If voice_reserved > SUM(active session current_reservation),
-         * there exists an unattributed reservation from a crashed CCR-I.
-         * Do NOT continue — fail-closed to prevent double-reserve.
+         * CCR-I global critical section.
+         * Serializes gap check + reserve + insert across ALL sessions
+         * for the same subscriber, preventing transient gap false positives
+         * when concurrent CCR-I for different sessions on the same IMSI
+         * are in-flight (one reserved but not yet inserted).
          */
         {
-            int64_t active_resv_sum = 0;
-            if (ocs_db_sum_active_session_reservations(
-                    imsi, &active_resv_sum) == OGS_OK) {
-                if (balance.voice_reserved > active_resv_sum) {
-                    ogs_error("[ocs] Ro CCR-I RESERVATION GAP: "
-                              "imsi=%s session=%s "
-                              "balance_reserved=%ld active_sum=%ld "
-                              "difference=%ld — RECONCILIATION_REQUIRED",
-                            imsi, sid ? (char *)sid : "unknown",
-                            (long)balance.voice_reserved,
-                            (long)active_resv_sum,
-                            (long)(balance.voice_reserved - active_resv_sum));
-                    ocs_metrics_inst_global_inc(
-                            OCS_METR_GLOB_CTR_RO_CCR_INITIAL);
-                    return ocs_ro_send_error_cca(msg,
-                            "DIAMETER_UNABLE_TO_COMPLY",
-                            cc_request_type, cc_request_number);
+            ocs_context_t *ctx = ocs_self();
+            ogs_thread_mutex_lock(&ctx->ccri_lock);
+
+            /*
+             * Reservation gap guard (I-CRASH1 fail-closed):
+             * If voice_reserved > SUM(active session current_reservation),
+             * there exists an unattributed reservation from a crashed CCR-I.
+             * Do NOT continue — fail-closed to prevent double-reserve.
+             *
+             * Inside ccri_lock: no concurrent reserve can create transient gaps.
+             */
+            {
+                int64_t active_resv_sum = 0;
+                if (ocs_db_sum_active_session_reservations(
+                        imsi, &active_resv_sum) == OGS_OK) {
+                    if (balance.voice_reserved > active_resv_sum) {
+                        ogs_error("[ocs] Ro CCR-I RESERVATION GAP: "
+                                  "imsi=%s session=%s "
+                                  "balance_reserved=%ld active_sum=%ld "
+                                  "difference=%ld — RECONCILIATION_REQUIRED",
+                                imsi, sid ? (char *)sid : "unknown",
+                                (long)balance.voice_reserved,
+                                (long)active_resv_sum,
+                                (long)(balance.voice_reserved - active_resv_sum));
+                        ogs_thread_mutex_unlock(&ctx->ccri_lock);
+                        ocs_metrics_inst_global_inc(
+                                OCS_METR_GLOB_CTR_RO_CCR_INITIAL);
+                        return ocs_ro_send_error_cca(msg,
+                                "DIAMETER_UNABLE_TO_COMPLY",
+                                cc_request_type, cc_request_number);
+                    }
                 }
             }
-        }
-
-        /*
-         * Session lock: serialize CCR-I for the same Session-Id.
-         * Prevents concurrent CCR-I from double-reserving voice balance.
-         * Double-check idempotency inside the lock.
-         */
-        {
-            ogs_thread_mutex_t *slock =
-                    ocs_session_lock_get(sid ? (char *)sid : "");
-            ogs_thread_mutex_lock(slock);
 
             /* Re-check idempotency inside lock.
              * If reservation exists: check session state.
@@ -780,7 +784,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                  "duplicate=true replay=true (inside lock)",
                                 imsi,
                                 sid ? (char *)sid : "unknown");
-                        ogs_thread_mutex_unlock(slock);
+                        ogs_thread_mutex_unlock(&ctx->ccri_lock);
                         return ocs_ro_send_cca_initial(
                                 msg, sid, (char *)imsi, cc_request_number,
                                 (uint32_t)cached_granted, cached_validity,
@@ -804,7 +808,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             ogs_error("[ocs] Ro CCR-I I-CRASH2 resume "
                                       "failed to read reservation: session=%s",
                                     sid ? (char *)sid : "unknown");
-                            ogs_thread_mutex_unlock(slock);
+                            ogs_thread_mutex_unlock(&ctx->ccri_lock);
                             return ocs_ro_send_error_cca(msg,
                                     "DIAMETER_UNABLE_TO_COMPLY",
                                     cc_request_type, cc_request_number);
@@ -819,7 +823,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             ogs_error("[ocs] Ro CCR-I I-CRASH2 resume "
                                       "session insert failed: session=%s",
                                     sid ? (char *)sid : "unknown");
-                            ogs_thread_mutex_unlock(slock);
+                            ogs_thread_mutex_unlock(&ctx->ccri_lock);
                             return ocs_ro_send_error_cca(msg,
                                     "DIAMETER_UNABLE_TO_COMPLY",
                                     cc_request_type, cc_request_number);
@@ -829,7 +833,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                              "session=%s imsi=%s granted=%ld",
                             sid ? (char *)sid : "unknown", imsi,
                             (long)cached_granted);
-                    ogs_thread_mutex_unlock(slock);
+                    ogs_thread_mutex_unlock(&ctx->ccri_lock);
                     return ocs_ro_send_cca_initial(
                             msg, sid, (char *)imsi, cc_request_number,
                             (uint32_t)cached_granted, cached_validity,
@@ -846,7 +850,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     ogs_warn("[ocs] Ro CCR-I voice reserve failed: imsi=%s "
                              "grant=%u actual_granted=%ld",
                             imsi, granted_seconds, (long)actual_granted);
-                    ogs_thread_mutex_unlock(slock);
+                    ogs_thread_mutex_unlock(&ctx->ccri_lock);
                     return ocs_ro_send_error_cca(msg,
                             "DIAMETER_CREDIT_LIMIT_REACHED",
                             cc_request_type, cc_request_number);
@@ -857,7 +861,6 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
                 /* Insert reservation record */
                 {
-                    ocs_context_t *ctx = ocs_self();
                     bson_t *res_doc = NULL;
                     bson_error_t error;
                     int resv_insert_ok = 0;
@@ -917,7 +920,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                         "INITIAL", (int)cc_request_number,
                                         &cached_granted, &cached_fui,
                                         &cached_fua, &cached_vt) == OGS_OK) {
-                                    ogs_thread_mutex_unlock(slock);
+                                    ogs_thread_mutex_unlock(&ctx->ccri_lock);
                                     return ocs_ro_send_cca_initial(
                                             msg, sid, (char *)imsi,
                                             cc_request_number,
@@ -926,7 +929,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                             cached_fui, cached_fua);
                                 }
                             }
-                            ogs_thread_mutex_unlock(slock);
+                            ogs_thread_mutex_unlock(&ctx->ccri_lock);
                             return ocs_ro_send_error_cca(msg,
                                     "DIAMETER_UNABLE_TO_COMPLY",
                                     cc_request_type, cc_request_number);
@@ -938,7 +941,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             ocs_db_swap_voice_reservation(imsi, 0, NULL);
                             ogs_thread_mutex_unlock(&ctx->db_lock);
                             bson_destroy(res_doc);
-                            ogs_thread_mutex_unlock(slock);
+                            ogs_thread_mutex_unlock(&ctx->ccri_lock);
                             return ocs_ro_send_error_cca(msg,
                                     "DIAMETER_UNABLE_TO_COMPLY",
                                     cc_request_type, cc_request_number);
@@ -983,7 +986,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                 ogs_thread_mutex_unlock(&ctx->db_lock);
                                 bson_destroy(del_query);
                             }
-                            ogs_thread_mutex_unlock(slock);
+                            ogs_thread_mutex_unlock(&ctx->ccri_lock);
                             return ocs_ro_send_error_cca(msg,
                                     "DIAMETER_UNABLE_TO_COMPLY",
                                     cc_request_type, cc_request_number);
@@ -992,7 +995,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 }
             }
 
-            ogs_thread_mutex_unlock(slock);
+            ogs_thread_mutex_unlock(&ctx->ccri_lock);
         }
 
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_GAUGE_SESSIONS_ACTIVE);
@@ -1391,6 +1394,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
              */
             ogs_thread_mutex_t *slock =
                     ocs_session_lock_get(sid ? (char *)sid : "");
+            ocs_context_t *ctx_u = ocs_self();
             ogs_thread_mutex_lock(slock);
 
             /* Lock-inside idempotency recheck */
@@ -1493,6 +1497,15 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     }
 
                     /*
+                     * Acquire ccri_lock around S3+S4 to prevent CCR-I
+                     * gap check from observing the mid-flight state where
+                     * balance.voice_reserved is updated but
+                     * session.current_reservation is not yet updated.
+                     * Lock ordering: slock → ccri_lock → db_lock
+                     */
+                    ogs_thread_mutex_lock(&ctx_u->ccri_lock);
+
+                    /*
                      * S3: swap reservation (atomic read+calc+update)
                      */
                     if (imsi[0]) {
@@ -1519,6 +1532,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                     compensation_failed = 1;
                                 }
                             }
+                            ogs_thread_mutex_unlock(&ctx_u->ccri_lock);
                             ogs_thread_mutex_unlock(slock);
                             if (compensation_failed) {
                                 ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
@@ -1570,6 +1584,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                         used_seconds_update) != OGS_OK)
                                     compensation_failed = 1;
                             }
+                            ogs_thread_mutex_unlock(&ctx_u->ccri_lock);
                             ogs_thread_mutex_unlock(slock);
                             if (compensation_failed) {
                                 ogs_error("[ocs] RO_CCRU_COMPENSATION_INCOMPLETE"
@@ -1586,6 +1601,10 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         }
                         s4_ok = 1;
                     }
+
+                    /* Release ccri_lock: S3+S4 atomicity complete.
+                     * S5 (usage record) proceeds under slock only. */
+                    ogs_thread_mutex_unlock(&ctx_u->ccri_lock);
 
                     /*
                      * S5: write usage record

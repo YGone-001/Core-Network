@@ -42,6 +42,7 @@ typedef struct ocs_context_s {
     const char          *diam_conf_path;  /* OCS Diameter conf path */
     ogs_diam_config_t   *diam_config;     /* OCS Diameter config */
     ogs_thread_mutex_t   db_lock;         /* MongoDB operation lock */
+    ogs_thread_mutex_t   ccri_lock;       /* CCR-I global critical section */
     ogs_thread_mutex_t   session_lock_pool[OCS_SESSION_LOCK_POOL_SIZE];
 } ocs_context_t;
 

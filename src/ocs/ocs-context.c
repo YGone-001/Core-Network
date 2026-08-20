@@ -46,6 +46,7 @@ void ocs_context_init(void)
     memset(&self, 0, sizeof(ocs_context_t));
     self.diam_config = &g_diam_conf;
     ogs_thread_mutex_init(&self.db_lock);
+    ogs_thread_mutex_init(&self.ccri_lock);
 
     for (int i = 0; i < OCS_SESSION_LOCK_POOL_SIZE; i++) {
         ogs_thread_mutex_init(&self.session_lock_pool[i]);
@@ -67,6 +68,7 @@ void ocs_context_final(void)
     }
 
     ogs_thread_mutex_destroy(&self.db_lock);
+    ogs_thread_mutex_destroy(&self.ccri_lock);
 
     context_initialized = 0;
 }
