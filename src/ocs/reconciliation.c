@@ -155,6 +155,22 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
 
     [OCS_ANOMALY_RO_VOICE_NEGATIVE_USAGE] =
         { "RO_VOICE_NEGATIVE_USAGE", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_RESERVED_AGGREGATE_MISMATCH] =
+        { "RO_VOICE_RESERVED_AGGREGATE_MISMATCH", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_BALANCE_USAGE_MISMATCH] =
+        { "RO_VOICE_BALANCE_USAGE_MISMATCH", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_SESSION_USAGE_MISMATCH] =
+        { "RO_VOICE_SESSION_USAGE_MISMATCH", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_RESERVATION_WITHOUT_SESSION] =
+        { "RO_VOICE_RESERVATION_WITHOUT_SESSION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION] =
+        { "RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION] =
+        { "RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE] =
+        { "RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE", OCS_RECON_WARNING },
+    [OCS_ANOMALY_RO_VOICE_BALANCE_INVARIANT_VIOLATION] =
+        { "RO_VOICE_BALANCE_INVARIANT_VIOLATION", OCS_RECON_CRITICAL },
 
     [OCS_ANOMALY_DUPLICATE_SMS_CHARGE_EVENT] =
         { "DUPLICATE_SMS_CHARGE_EVENT", OCS_RECON_ERROR },
@@ -404,6 +420,10 @@ typedef struct {
     int64_t used_total;
     int64_t granted_total;
     int cc_request_number;
+    /* Ro Voice fields */
+    int64_t current_reservation;
+    int64_t granted_seconds;
+    int64_t used_seconds;
 } recon_session_t;
 
 /* Lightweight reservation descriptor */
@@ -419,6 +439,11 @@ typedef struct {
     char grant_cc_request_type[16];
     int grant_cc_request_number;
     bool final_unit;
+    /* Ro Voice fields (different BSON field names than Gy) */
+    char interface_type[8];
+    char cc_request_type[16];
+    int cc_request_number;
+    int64_t granted;             /* voice seconds granted */
 } recon_reservation_t;
 
 /* Lightweight usage record descriptor */
@@ -1541,6 +1566,314 @@ static void check_ro_voice_invariants(
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * Ro Voice Reconciliation Rules (RV1-RV9)
+ * ──────────────────────────────────────────────────────────────────── */
+
+/*
+ * RV1: Voice reserved aggregate mismatch.
+ * Balance.voice_reserved != SUM(current_reservation of active Ro Voice Sessions)
+ */
+static void check_rv1_reserved_aggregate(
+        const recon_session_t *sess, int sess_count,
+        int64_t balance_voice_reserved,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    int64_t active_sum = 0;
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_ro_voice) continue;
+        if (strcmp(sess[i].state, "active") != 0) continue;
+        active_sum += sess[i].current_reservation;
+    }
+    if (balance_voice_reserved != active_sum) {
+        char expected_s[64], actual_s[64], expl[512];
+        snprintf(expected_s, sizeof(expected_s),
+                 "voice_reserved=%" PRId64, active_sum);
+        snprintf(actual_s, sizeof(actual_s),
+                 "voice_reserved=%" PRId64, balance_voice_reserved);
+        snprintf(expl, sizeof(expl),
+                 "Balance.voice_reserved(%" PRId64 ") != "
+                 "SUM(active Ro Voice session.current_reservation)(%" PRId64 ") "
+                 "difference=%" PRId64,
+                 balance_voice_reserved, active_sum,
+                 balance_voice_reserved - active_sum);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_VOICE_RESERVED_AGGREGATE_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/*
+ * RV2: Voice balance used vs Usage.
+ * Balance.voice_used != SUM(used_seconds of UPDATE+TERMINATION Ro Voice Usage)
+ */
+static void check_rv2_balance_usage(
+        const recon_usage_t *usage, int usage_count,
+        int64_t balance_voice_used,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    int64_t usage_sum = 0;
+    for (int i = 0; i < usage_count; i++) {
+        if (strcmp(usage[i].charging_type, "voice_time") != 0) continue;
+        if (strcmp(usage[i].cc_request_type, "UPDATE") != 0 &&
+            strcmp(usage[i].cc_request_type, "TERMINATION") != 0)
+            continue;
+        usage_sum += usage[i].used_seconds;
+    }
+    if (balance_voice_used != usage_sum) {
+        char expected_s[64], actual_s[64], expl[512];
+        snprintf(expected_s, sizeof(expected_s),
+                 "voice_used=%" PRId64, usage_sum);
+        snprintf(actual_s, sizeof(actual_s),
+                 "voice_used=%" PRId64, balance_voice_used);
+        snprintf(expl, sizeof(expl),
+                 "Balance.voice_used(%" PRId64 ") != "
+                 "SUM(Ro Voice UPDATE+TERM usage.used_seconds)(%" PRId64 ") "
+                 "difference=%" PRId64,
+                 balance_voice_used, usage_sum,
+                 balance_voice_used - usage_sum);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_VOICE_BALANCE_USAGE_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/*
+ * RV3: Session used vs Usage.
+ * Per Ro Voice Session: Session.used_seconds vs SUM(UPDATE+TERM Usage.used_seconds)
+ */
+static void check_rv3_session_usage(
+        const recon_session_t *sess, int sess_count,
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_ro_voice) continue;
+
+        int64_t usage_sum = 0;
+        for (int j = 0; j < usage_count; j++) {
+            if (strcmp(usage[j].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[j].charging_type, "voice_time") != 0) continue;
+            if (strcmp(usage[j].cc_request_type, "UPDATE") != 0 &&
+                strcmp(usage[j].cc_request_type, "TERMINATION") != 0)
+                continue;
+            usage_sum += usage[j].used_seconds;
+        }
+        if (sess[i].used_seconds != usage_sum) {
+            char expected_s[64], actual_s[64], expl[512];
+            snprintf(expected_s, sizeof(expected_s),
+                     "usage_sum=%" PRId64, usage_sum);
+            snprintf(actual_s, sizeof(actual_s),
+                     "session.used_seconds=%" PRId64, sess[i].used_seconds);
+            snprintf(expl, sizeof(expl),
+                     "Session.used_seconds(%" PRId64 ") != "
+                     "SUM(UPDATE+TERM usage.used_seconds)(%" PRId64 ") "
+                     "for session %s",
+                     sess[i].used_seconds, usage_sum,
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_RO_VOICE_SESSION_USAGE_MISMATCH,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        expected_s, actual_s, expl, 0);
+        }
+    }
+}
+
+/*
+ * RV4: INITIAL Reservation without Session.
+ * Ro Voice INITIAL Reservation exists but matching Session missing.
+ */
+static void check_rv4_reservation_without_session(
+        const recon_reservation_t *resv, int resv_count,
+        const recon_session_t *sess, int sess_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < resv_count; i++) {
+        if (strcmp(resv[i].interface_type, "ro") != 0) continue;
+        if (strcmp(resv[i].cc_request_type, "INITIAL") != 0) continue;
+
+        bool session_found = false;
+        for (int j = 0; j < sess_count; j++) {
+            if (strcmp(sess[j].session_id, resv[i].session_id) == 0) {
+                session_found = true;
+                break;
+            }
+        }
+        if (!session_found) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Ro Voice INITIAL Reservation exists for session %s "
+                     "but no matching Session found (I-CRASH2 residue)",
+                     resv[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_RO_VOICE_RESERVATION_WITHOUT_SESSION,
+                        resv[i].imsi, resv[i].session_id, NULL, NULL,
+                        "session exists", "session missing", expl, 0);
+        }
+    }
+}
+
+/*
+ * RV5: Session without INITIAL Reservation.
+ * Ro Voice Session exists but no matching INITIAL Reservation.
+ */
+static void check_rv5_session_without_reservation(
+        const recon_session_t *sess, int sess_count,
+        const recon_reservation_t *resv, int resv_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_ro_voice) continue;
+
+        bool resv_found = false;
+        for (int j = 0; j < resv_count; j++) {
+            if (strcmp(resv[j].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(resv[j].cc_request_type, "INITIAL") != 0) continue;
+            resv_found = true;
+            break;
+        }
+        if (!resv_found) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Ro Voice Session %s exists but no matching "
+                     "INITIAL Reservation found",
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "reservation exists", "reservation missing", expl, 0);
+        }
+    }
+}
+
+/*
+ * RV7: Active Session + TERMINATION Usage.
+ * Ro Voice Session state=active but TERMINATION Usage exists (T5 residue).
+ */
+static void check_rv7_term_usage_active_session(
+        const recon_session_t *sess, int sess_count,
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_ro_voice) continue;
+        if (strcmp(sess[i].state, "active") != 0) continue;
+
+        for (int j = 0; j < usage_count; j++) {
+            if (strcmp(usage[j].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[j].cc_request_type, "TERMINATION") != 0)
+                continue;
+
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Ro Voice Session %s is active but TERMINATION Usage "
+                     "exists (T5/interrupted termination residue)",
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "session closed or no TERM usage",
+                        "active session + TERM usage", expl, 0);
+            break;
+        }
+    }
+}
+
+/*
+ * RV8: Closed Session missing TERMINATION Usage.
+ * Ro Voice Session state=closed but no TERMINATION Usage.
+ */
+static void check_rv8_closed_missing_term(
+        const recon_session_t *sess, int sess_count,
+        const recon_usage_t *usage, int usage_count,
+        ocs_recon_subscriber_result_t *result)
+{
+    for (int i = 0; i < sess_count; i++) {
+        if (!sess[i].is_ro_voice) continue;
+        if (strcmp(sess[i].state, "closed") != 0) continue;
+
+        bool has_term = false;
+        for (int j = 0; j < usage_count; j++) {
+            if (strcmp(usage[j].session_id, sess[i].session_id) != 0)
+                continue;
+            if (strcmp(usage[j].cc_request_type, "TERMINATION") != 0)
+                continue;
+            has_term = true;
+            break;
+        }
+        if (!has_term) {
+            char expl[512];
+            snprintf(expl, sizeof(expl),
+                     "Ro Voice Session %s is closed but no TERMINATION "
+                     "Usage found (T4/historical incomplete terminal state)",
+                     sess[i].session_id);
+            add_anomaly(result,
+                        OCS_ANOMALY_RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE,
+                        sess[i].imsi, sess[i].session_id, NULL, NULL,
+                        "TERMINATION usage exists",
+                        "no TERMINATION usage", expl, 0);
+        }
+    }
+}
+
+/*
+ * Balance invariant: voice_used + voice_reserved + voice_available = voice_total
+ * and all values >= 0.
+ */
+static void check_rv_balance_invariant(
+        int64_t voice_total, int64_t voice_used,
+        int64_t voice_reserved, int64_t voice_available,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    if (voice_total == 0 && voice_used == 0 &&
+        voice_reserved == 0 && voice_available == 0)
+        return; /* No voice balance configured */
+
+    if (voice_used < 0 || voice_reserved < 0 || voice_available < 0) {
+        char actual_s[128], expl[512];
+        snprintf(actual_s, sizeof(actual_s),
+                 "used=%" PRId64 " reserved=%" PRId64 " available=%" PRId64,
+                 voice_used, voice_reserved, voice_available);
+        snprintf(expl, sizeof(expl),
+                 "Voice balance has negative values for imsi=%s", imsi);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_VOICE_BALANCE_INVARIANT_VIOLATION,
+                    imsi, NULL, NULL, NULL,
+                    "all values >= 0", actual_s, expl, 0);
+        return;
+    }
+
+    int64_t sum = voice_used + voice_reserved + voice_available;
+    if (sum != voice_total) {
+        char expected_s[64], actual_s[128], expl[512];
+        snprintf(expected_s, sizeof(expected_s),
+                 "voice_total=%" PRId64, voice_total);
+        snprintf(actual_s, sizeof(actual_s),
+                 "used+reserved+available=%" PRId64
+                 " (%" PRId64 "+%" PRId64 "+%" PRId64 ")",
+                 sum, voice_used, voice_reserved, voice_available);
+        snprintf(expl, sizeof(expl),
+                 "Voice balance arithmetic violation for imsi=%s: "
+                 "voice_used(%" PRId64 ")+voice_reserved(%" PRId64 ")+"
+                 "voice_available(%" PRId64 ")=%" PRId64
+                 " != voice_total(%" PRId64 ")",
+                 imsi, voice_used, voice_reserved, voice_available,
+                 sum, voice_total);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_VOICE_BALANCE_INVARIANT_VIOLATION,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Invariant Ro SMS — basic integrity
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -1626,6 +1959,10 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     /* ── Step 1: Read balance ──────────────────────────────────────── */
     int64_t balance_data_reserved = 0;
+    int64_t balance_voice_total = 0;
+    int64_t balance_voice_used = 0;
+    int64_t balance_voice_reserved = 0;
+    int64_t balance_voice_available = 0;
     bool has_balance = false;
 
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
@@ -1638,6 +1975,10 @@ int ocs_reconcile_subscriber(const char *imsi,
         result->balance_count++;
         has_balance = true;
         balance_data_reserved = bson_get_int64(doc, "data_reserved");
+        balance_voice_total = bson_get_int64(doc, "voice_total");
+        balance_voice_used = bson_get_int64(doc, "voice_used");
+        balance_voice_reserved = bson_get_int64(doc, "voice_reserved");
+        balance_voice_available = bson_get_int64(doc, "voice_available");
 
         /* B1: Balance accounting */
         check_balance_invariant(imsi, doc, result);
@@ -1683,6 +2024,10 @@ int ocs_reconcile_subscriber(const char *imsi,
         s->granted_total = bson_get_int64(doc, "granted_total");
         s->cc_request_number = bson_get_int32(doc, "cc_request_number");
         s->last_update_epoch = (int64_t)parse_iso_time(s->last_update_at);
+        /* Ro Voice fields */
+        s->current_reservation = bson_get_int64(doc, "current_reservation");
+        s->granted_seconds = bson_get_int64(doc, "granted_seconds");
+        s->used_seconds = bson_get_int64(doc, "used_seconds");
 
         /* Determine charging interface */
         const char *iface = bson_get_utf8(doc, "interface_type");
@@ -1731,6 +2076,15 @@ int ocs_reconcile_subscriber(const char *imsi,
         r->grant_cc_request_number =
                 bson_get_int32(doc, "grant_cc_request_number");
         r->final_unit = bson_get_bool(doc, "final_unit");
+        /* Ro Voice fields (different BSON names than Gy) */
+        ogs_cpystrn(r->interface_type,
+                    bson_get_utf8(doc, "interface_type"),
+                    sizeof(r->interface_type));
+        ogs_cpystrn(r->cc_request_type,
+                    bson_get_utf8(doc, "cc_request_type"),
+                    sizeof(r->cc_request_type));
+        r->cc_request_number = bson_get_int32(doc, "cc_request_number");
+        r->granted = bson_get_int64(doc, "granted");
 
         result->reservation_count++;
         if (strcmp(r->state, "active") == 0) {
@@ -1882,6 +2236,27 @@ int ocs_reconcile_subscriber(const char *imsi,
 
     /* Ro Voice: voice usage checks */
     check_ro_voice_invariants(usage, usage_count, result);
+
+    /* Ro Voice: RV1-RV9 reconciliation rules */
+    if (has_balance) {
+        check_rv1_reserved_aggregate(sessions, sess_count,
+                                     balance_voice_reserved, imsi, result);
+        check_rv2_balance_usage(usage, usage_count,
+                                balance_voice_used, imsi, result);
+        check_rv_balance_invariant(balance_voice_total, balance_voice_used,
+                                   balance_voice_reserved,
+                                   balance_voice_available, imsi, result);
+    }
+    check_rv3_session_usage(sessions, sess_count,
+                            usage, usage_count, result);
+    check_rv4_reservation_without_session(reservations, resv_count,
+                                          sessions, sess_count, result);
+    check_rv5_session_without_reservation(sessions, sess_count,
+                                          reservations, resv_count, result);
+    check_rv7_term_usage_active_session(sessions, sess_count,
+                                        usage, usage_count, result);
+    check_rv8_closed_missing_term(sessions, sess_count,
+                                  usage, usage_count, result);
 
     /* Ro SMS: SMS checks */
     check_ro_sms_invariants(usage, usage_count, events, event_count,
