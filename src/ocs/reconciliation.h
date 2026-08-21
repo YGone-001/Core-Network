@@ -118,6 +118,8 @@ typedef enum ocs_recon_anomaly_type_e {
     /* Ro SMS database-side checks (ERROR) */
     OCS_ANOMALY_DUPLICATE_SMS_CHARGE_EVENT,
     OCS_ANOMALY_ORPHAN_SMS_USAGE,
+    OCS_ANOMALY_RO_SMS_BALANCE_USAGE_MISMATCH,
+    OCS_ANOMALY_RO_SMS_BALANCE_INVARIANT_VIOLATION,
 
     _OCS_ANOMALY_TYPE_MAX,
 } ocs_recon_anomaly_type_t;

@@ -176,6 +176,10 @@ static const anomaly_meta_t anomaly_meta[_OCS_ANOMALY_TYPE_MAX] = {
         { "DUPLICATE_SMS_CHARGE_EVENT", OCS_RECON_ERROR },
     [OCS_ANOMALY_ORPHAN_SMS_USAGE] =
         { "ORPHAN_SMS_USAGE", OCS_RECON_WARNING },
+    [OCS_ANOMALY_RO_SMS_BALANCE_USAGE_MISMATCH] =
+        { "RO_SMS_BALANCE_USAGE_MISMATCH", OCS_RECON_ERROR },
+    [OCS_ANOMALY_RO_SMS_BALANCE_INVARIANT_VIOLATION] =
+        { "RO_SMS_BALANCE_INVARIANT_VIOLATION", OCS_RECON_CRITICAL },
 };
 
 const char *ocs_recon_anomaly_type_name(ocs_recon_anomaly_type_t t)
@@ -457,6 +461,7 @@ typedef struct {
     int64_t total_octets;
     int64_t granted_octets;
     int64_t used_seconds;
+    int64_t used_events;
     bool charged;
 } recon_usage_t;
 
@@ -1874,6 +1879,95 @@ static void check_rv_balance_invariant(
 }
 
 /* ────────────────────────────────────────────────────────────────────
+ * SR1: SMS Balance / Usage mismatch
+ * Balance.sms_used != SUM(used_events of committed SMS EVENT usage)
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void check_sr1_sms_balance_usage(
+        const recon_usage_t *usage, int usage_count,
+        int64_t balance_sms_used,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    int64_t usage_event_sum = 0;
+    int usage_record_count = 0;
+
+    for (int i = 0; i < usage_count; i++) {
+        if (strcmp(usage[i].charging_type, "sms_event") != 0) continue;
+        if (strcmp(usage[i].cc_request_type, "EVENT") != 0) continue;
+        usage_event_sum += usage[i].used_events;
+        usage_record_count++;
+    }
+
+    if (balance_sms_used != usage_event_sum) {
+        char expected_s[64], actual_s[64], expl[512];
+        snprintf(expected_s, sizeof(expected_s),
+                 "sms_used=%" PRId64, usage_event_sum);
+        snprintf(actual_s, sizeof(actual_s),
+                 "sms_used=%" PRId64, balance_sms_used);
+        snprintf(expl, sizeof(expl),
+                 "Balance.sms_used(%" PRId64 ") != "
+                 "SUM(SMS EVENT usage.used_events)(%" PRId64 ") "
+                 "difference=%" PRId64 " usage_records=%d",
+                 balance_sms_used, usage_event_sum,
+                 balance_sms_used - usage_event_sum,
+                 usage_record_count);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_SMS_BALANCE_USAGE_MISMATCH,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/*
+ * SR2: SMS balance arithmetic invariant
+ * sms_used >= 0, sms_available >= 0
+ * sms_used + sms_available = sms_total
+ */
+static void check_sr2_sms_balance_invariant(
+        int64_t sms_total, int64_t sms_used, int64_t sms_available,
+        const char *imsi,
+        ocs_recon_subscriber_result_t *result)
+{
+    if (sms_total == 0 && sms_used == 0 && sms_available == 0)
+        return; /* No SMS balance configured */
+
+    if (sms_used < 0 || sms_available < 0) {
+        char actual_s[128], expl[512];
+        snprintf(actual_s, sizeof(actual_s),
+                 "sms_used=%" PRId64 " sms_available=%" PRId64,
+                 sms_used, sms_available);
+        snprintf(expl, sizeof(expl),
+                 "SMS balance has negative values for imsi=%s", imsi);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_SMS_BALANCE_INVARIANT_VIOLATION,
+                    imsi, NULL, NULL, NULL,
+                    "all values >= 0", actual_s, expl, 0);
+        return;
+    }
+
+    int64_t sum = sms_used + sms_available;
+    if (sum != sms_total) {
+        char expected_s[64], actual_s[128], expl[512];
+        snprintf(expected_s, sizeof(expected_s),
+                 "sms_total=%" PRId64, sms_total);
+        snprintf(actual_s, sizeof(actual_s),
+                 "sms_used+sms_available=%" PRId64
+                 " (%" PRId64 "+%" PRId64 ")",
+                 sum, sms_used, sms_available);
+        snprintf(expl, sizeof(expl),
+                 "SMS balance arithmetic violation for imsi=%s: "
+                 "sms_used(%" PRId64 ")+sms_available(%" PRId64 ")=%" PRId64
+                 " != sms_total(%" PRId64 ")",
+                 imsi, sms_used, sms_available, sum, sms_total);
+        add_anomaly(result,
+                    OCS_ANOMALY_RO_SMS_BALANCE_INVARIANT_VIOLATION,
+                    imsi, NULL, NULL, NULL,
+                    expected_s, actual_s, expl, 0);
+    }
+}
+
+/* ────────────────────────────────────────────────────────────────────
  * Invariant Ro SMS — basic integrity
  * ──────────────────────────────────────────────────────────────────── */
 
@@ -1963,6 +2057,9 @@ int ocs_reconcile_subscriber(const char *imsi,
     int64_t balance_voice_used = 0;
     int64_t balance_voice_reserved = 0;
     int64_t balance_voice_available = 0;
+    int64_t balance_sms_total = 0;
+    int64_t balance_sms_used = 0;
+    int64_t balance_sms_available = 0;
     bool has_balance = false;
 
     query = BCON_NEW("imsi", BCON_UTF8(imsi));
@@ -1979,6 +2076,9 @@ int ocs_reconcile_subscriber(const char *imsi,
         balance_voice_used = bson_get_int64(doc, "voice_used");
         balance_voice_reserved = bson_get_int64(doc, "voice_reserved");
         balance_voice_available = bson_get_int64(doc, "voice_available");
+        balance_sms_total = bson_get_int64(doc, "sms_total");
+        balance_sms_used = bson_get_int64(doc, "sms_used");
+        balance_sms_available = bson_get_int64(doc, "sms_available");
 
         /* B1: Balance accounting */
         check_balance_invariant(imsi, doc, result);
@@ -2120,6 +2220,7 @@ int ocs_reconcile_subscriber(const char *imsi,
         u->total_octets = bson_get_int64(doc, "total_octets");
         u->granted_octets = bson_get_int64(doc, "granted_octets");
         u->used_seconds = bson_get_int64(doc, "used_seconds");
+        u->used_events = bson_get_int64(doc, "used_events");
         u->charged = bson_get_bool(doc, "charged");
 
         result->usage_record_count++;
@@ -2261,6 +2362,14 @@ int ocs_reconcile_subscriber(const char *imsi,
     /* Ro SMS: SMS checks */
     check_ro_sms_invariants(usage, usage_count, events, event_count,
                             imsi, result);
+
+    /* SR1: SMS Balance / Usage mismatch */
+    if (has_balance) {
+        check_sr1_sms_balance_usage(usage, usage_count,
+                                    balance_sms_used, imsi, result);
+        check_sr2_sms_balance_invariant(balance_sms_total, balance_sms_used,
+                                        balance_sms_available, imsi, result);
+    }
 
     /* ── Step 7: Sort ALL detected anomalies, then cap returned count ─ */
     result->anomaly_count = result->total_anomalies_detected;
