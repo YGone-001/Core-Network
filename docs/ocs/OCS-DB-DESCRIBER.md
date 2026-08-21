@@ -886,6 +886,15 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 | `last_seen_at` | datetime | ✓ | 最近检测时间 | `ISODate("2026-08-07T...")` |
 | `resolved_at` | datetime | | 标记为 RESOLVED 的时间 | `ISODate("2026-08-07T...")` |
 | `consecutive_detections` | int32 | ✓ | 连续检测次数（用于 PERSISTING 判定） | `3` |
+| `extra_key` | string | | 额外标识键（用于区分同类异常） | — |
+| `severity_base` | string | ✓ | 首次检测时的严重级别 | `"ERROR"` |
+| `severity_effective` | string | ✓ | 年龄调整后的有效严重级别 | `"ERROR"` |
+| `stabilization_state` | string | ✓ | 稳定状态 | `"TRANSIENT"` / `"CONFIRMED"` / `"LONG_LIVED"` |
+| `observation_count` | int32 | ✓ | 总观察次数 | `5` |
+| `resolution_missing_scans` | int32 | ✓ | 连续完整扫描未检测到的次数 | `0` |
+| `reopened_count` | int32 | ✓ | RESOLVED 后重新打开的次数 | `0` |
+| `first_scan_id` | string | ✓ | 首次检测的扫描 ID | `"scan-..."` |
+| `last_scan_id` | string | ✓ | 最近检测的扫描 ID | `"scan-..."` |
 
 ### 生命周期
 
@@ -901,6 +910,25 @@ NEW ──→ OPEN ──→ PERSISTING ──→ RESOLVED
 - **RESOLVED**：连续 2 次完整扫描未检测到
 - **reopened**：已 RESOLVED 的异常再次出现 → 回到 OPEN
 
+### Stabilization State
+
+| 状态 | 条件 | 说明 |
+|------|------|------|
+| TRANSIENT | age ≤ 300s | 可能是瞬态问题 |
+| CONFIRMED | age > 300s | 超过 grace period |
+| LONG_LIVED | age > 3600s | 长期存在的异常，可能是系统性问题 |
+
+**年龄调整规则：**
+- 对于 age-escalated 类型（当前仅 `GY_ACTIVE_SESSION_WITHOUT_RESERVATION`）：
+  - age ≤ 300s → effective=WARNING, state=TRANSIENT
+  - age > 300s → effective=WARNING, state=CONFIRMED
+  - age > 3600s → effective=ERROR, state=LONG_LIVED
+- 其他类型：effective = base severity, state = TRANSIENT
+
+### 索引
+
+当前无显式索引定义。查询性能依赖 MongoDB 默认 `_id` 索引。
+
 ### Mongosh 查询示例
 
 ```javascript
@@ -912,6 +940,12 @@ db.ocs_reconciliation_anomalies.find({imsi: "417010000000003"}).sort({last_seen_
 
 // 按类型统计
 db.ocs_reconciliation_anomalies.aggregate([{$group: {_id: "$type", count: {$sum: 1}}}])
+
+// 查询长期存在的异常
+db.ocs_reconciliation_anomalies.find({stabilization_state: "LONG_LIVED"}).pretty()
+
+// 查询 RESOLVED 后重新打开的异常
+db.ocs_reconciliation_anomalies.find({reopened_count: {$gt: 0}}).pretty()
 ```
 
 ---

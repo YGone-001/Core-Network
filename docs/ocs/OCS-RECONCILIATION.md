@@ -5,10 +5,23 @@
 The OCS Reconciliation Engine is a **read-only** auditing layer that performs deterministic, idempotent consistency checks across all OCS MongoDB collections. It detects data anomalies, classifies them by severity, and produces explainable reports.
 
 **Guarantees:**
-- **READ ONLY** — never writes to MongoDB
+- **READ ONLY** — never writes to business MongoDB collections
 - **DETERMINISTIC** — same data snapshot → same results
 - **IDEMPOTENT** — repeated scans produce identical anomaly IDs
 - **EXPLAINABLE** — every anomaly includes human-readable explanation
+
+## Architecture
+
+The reconciliation engine uses a unified Phase 34 reconciliation framework:
+
+- **Subscriber scan**: Per-subscriber consistency checks (balance, sessions, reservations, usage, events)
+- **Global scan**: Cross-subscriber checks (orphan reservations, orphan usage)
+- **History tracking**: Anomaly lifecycle management (`ocs_reconciliation_anomalies` collection)
+- **Pagination**: Large result sets handled via page/page_size parameters
+- **Metrics**: Prometheus counters for reconciliation runs, anomalies, and durations
+- **Stable anomaly IDs**: SHA-256 based deterministic identity
+
+All Ro Voice (RV1-RV9) and SMS (SR1-SR2) checks are implemented as part of the same subscriber scan, not as separate scanners.
 
 ## HTTP API
 
@@ -129,6 +142,52 @@ This allows legitimate lifecycle recovery where the reservation is being cleaned
 
 ## Anomaly Types
 
+### Current Supported Related Anomaly Types
+
+Total: 13 types (9 Ro Voice + 4 SMS)
+
+**Ro Voice (9 types):**
+- RO_VOICE_NEGATIVE_USAGE
+- RO_VOICE_RESERVED_AGGREGATE_MISMATCH (RV1)
+- RO_VOICE_BALANCE_USAGE_MISMATCH (RV2)
+- RO_VOICE_SESSION_USAGE_MISMATCH (RV3)
+- RO_VOICE_RESERVATION_WITHOUT_SESSION (RV4)
+- RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION (RV5)
+- RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION (RV7)
+- RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE (RV8)
+- RO_VOICE_BALANCE_INVARIANT_VIOLATION (RV9)
+
+**SMS (4 types):**
+- DUPLICATE_SMS_CHARGE_EVENT
+- ORPHAN_SMS_USAGE
+- RO_SMS_BALANCE_USAGE_MISMATCH (SR1)
+- RO_SMS_BALANCE_INVARIANT_VIOLATION (SR2)
+
+### New Types Introduced in Phase 34.4
+
+Phase 34.4 introduced 10 new anomaly types:
+
+**Ro Voice (8 new):**
+- RO_VOICE_RESERVED_AGGREGATE_MISMATCH (RV1)
+- RO_VOICE_BALANCE_USAGE_MISMATCH (RV2)
+- RO_VOICE_SESSION_USAGE_MISMATCH (RV3)
+- RO_VOICE_RESERVATION_WITHOUT_SESSION (RV4)
+- RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION (RV5)
+- RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION (RV7)
+- RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE (RV8)
+- RO_VOICE_BALANCE_INVARIANT_VIOLATION (RV9)
+
+**SMS (2 new):**
+- RO_SMS_BALANCE_USAGE_MISMATCH (SR1)
+- RO_SMS_BALANCE_INVARIANT_VIOLATION (SR2)
+
+### Pre-Existing Types (Before Phase 34.4)
+
+3 types existed before Phase 34.4:
+- RO_VOICE_NEGATIVE_USAGE
+- DUPLICATE_SMS_CHARGE_EVENT
+- ORPHAN_SMS_USAGE
+
 | Type | Severity | Description |
 |------|----------|-------------|
 | BALANCE_ACCOUNTING_MISMATCH | CRITICAL | Balance equation violated |
@@ -151,7 +210,7 @@ This allows legitimate lifecycle recovery where the reservation is being cleaned
 | GY_ACTIVE_SESSION_WITHOUT_RESERVATION | WARNING | Active Gy session without reservation |
 | GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION | ERROR | Closed Gy session with active reservation |
 | RO_VOICE_NEGATIVE_USAGE | ERROR | Negative voice usage seconds |
-| RO_VOICE_RESERVED_AGGREGATE_MISMATCH | ERROR | RV1: voice_reserved ≠ SUM(active reservation.current_reservation) |
+| RO_VOICE_RESERVED_AGGREGATE_MISMATCH | ERROR | RV1: voice_reserved ≠ SUM(active Ro Voice reservation.current_reservation) |
 | RO_VOICE_BALANCE_USAGE_MISMATCH | ERROR | RV2: voice_used ≠ SUM(voice_time usage.used_seconds) |
 | RO_VOICE_SESSION_USAGE_MISMATCH | ERROR | RV3: voice_used ≠ SUM(Ro session.used_seconds) |
 | RO_VOICE_RESERVATION_WITHOUT_SESSION | ERROR | RV4: Active Ro reservation has no matching session |
@@ -276,6 +335,52 @@ This ordering is applied BEFORE truncation to ensure consistent top-256 selectio
 |--------------|--------|
 | SESSION_REFERENCES_MISSING_RESERVATION | No explicit reservation_id field on session document |
 
+## Fault-State Detectability
+
+### Ro Voice Fault Mapping
+
+| Fault Type | Detected By | Notes |
+|------------|-------------|-------|
+| I-CRASH1 (reservation gap) | RV1 | voice_reserved ≠ SUM(active reservations) |
+| I-CRASH2 (reservation durable, session missing) | RV4 | Reservation exists without matching session |
+| CCR-U durable inconsistency | RV1/RV2/RV3 | Detected by balance/usage/session checks |
+| CCR-T partial state | RV1/RV7/RV8 | TERM usage state checks |
+| Compensation incomplete | RV1/RV2 | Reserved aggregate or usage mismatch |
+
+### SMS Fault Mapping
+
+| Fault Type | Detected By | Notes |
+|------------|-------------|-------|
+| debit committed + Usage missing | SR1 | sms_used > SUM(used_events) |
+| Usage exists + debit missing | SR1 | sms_used < SUM(used_events) |
+| compensation incomplete | SR1 and/or SR2 | Balance or arithmetic mismatch |
+| zero-balance normal rejection | EXPECTED_NO_ANOMALY | No anomaly expected |
+
+**Note:** Reconciliation detects but does NOT auto-repair anomalies.
+
+## Ro Voice Rule Scope
+
+All Ro Voice checks use strict scope filtering:
+- `interface_type = "ro"`
+- `charging_type = "voice_time"`
+
+**Important:** Do not use the naive rule `Reservation.granted != Session.current_reservation`. The `granted` field records the INITIAL historical grant, while `current_reservation` tracks the current outstanding grant. After CCR-U, these can legitimately differ.
+
+## SMS Rule Scope
+
+SMS checks use strict scope filtering:
+- `interface_type = "ro"`
+- `charging_type = "sms_event"`
+- `cc_request_type = "EVENT"`
+
+**Authoritative usage formula:**
+```
+COMMITTED_SMS_USAGE = SUM(used_events)
+WHERE charging_type = "sms_event" AND cc_request_type = "EVENT"
+```
+
+**Note:** `COUNT(Usage documents)` is NOT authoritative usage. When each SMS has `used_events=1`, count can serve as an auxiliary observation.
+
 ## Testing
 
 ```bash
@@ -337,10 +442,23 @@ Each anomaly document includes:
 ## Known Limitations
 
 - Session/reservation/usage record limits per subscriber scan (2048/4096/4096)
-- No automatic periodic scan (manual invocation only)
-- No repair/remediation API (read-only by design)
 - Stuck closing session timeout uses hardcoded300s default
 - BSON double values are handled (mongosh stores numbers as doubles by default)
+- Single ocsd process concurrency model is supported; multiple ocsd sharing same MongoDB is NOT SUPPORTED / NOT PROVEN
+- `ccri_lock` / `db_lock` may serialize cross-subscriber paths (performance limitation, not correctness failure)
+
+## Execution Policy
+
+| Capability | Status |
+|------------|--------|
+| Periodic reconciliation | SUPPORTED (capability exists) |
+| Production periodic execution | OFF by policy/default |
+| Manual read-only reconciliation | SUPPORTED |
+| Automatic repair/remediation | NOT SUPPORTED (read-only by design) |
+
+**Production write policy:**
+- Business collections (`ocs_balances`, `ocs_sessions`, `ocs_reservations`, `ocs_usage_records`): READ ONLY during reconciliation
+- Metadata collection (`ocs_reconciliation_anomalies`): ALLOWED WRITE for anomaly lifecycle tracking
 
 ## Future Work
 

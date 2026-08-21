@@ -1260,3 +1260,24 @@ curl -s "http://127.0.0.17:9090/reconciliation" | jq .
 | DUPLICATE_USAGE_RECORD | ERROR | 重复 usage |
 
 详细文档见 `docs/ocs/OCS-RECONCILIATION.md`。
+
+### Reconciliation 执行策略
+
+| 能力 | 状态 |
+|------|------|
+| Periodic reconciliation | SUPPORTED（能力存在） |
+| Production periodic execution | OFF（默认关闭） |
+| Manual read-only reconciliation | SUPPORTED |
+| Automatic repair/remediation | NOT SUPPORTED（只读设计） |
+
+**生产写入策略：**
+- 业务集合（`ocs_balances`、`ocs_sessions`、`ocs_reservations`、`ocs_usage_records`）：reconciliation 期间只读
+- 元数据集合（`ocs_reconciliation_anomalies`）：允许写入（anomaly 生命周期跟踪）
+
+### 运行时限制
+
+| 限制 | 说明 |
+|------|------|
+| Single ocsd process | 支持的并发模型 |
+| Multiple ocsd sharing same MongoDB | NOT SUPPORTED / NOT PROVEN |
+| `ccri_lock` / `db_lock` | 可能序列化跨 subscriber 路径（性能限制，非正确性问题） |

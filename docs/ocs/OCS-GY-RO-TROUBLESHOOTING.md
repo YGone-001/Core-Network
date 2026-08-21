@@ -1702,3 +1702,160 @@ mongosh open5gs --eval '
 **修复方向**：
 - 以 `sms_total` 为基准，重新计算 `sms_available = sms_total - sms_used`。
 - 不要修改 `sms_total`（这是套餐总量）。
+
+---
+
+## 45. RECONCILIATION_REQUIRED
+
+**现象**：OCS 日志中出现 `RECONCILIATION_REQUIRED`。
+
+**含义**：OCS 检测到需要人工分析的 durable state gap，但无法自动修复。
+
+**触发场景**：
+- Ro CCR-I unattributed reservation gap (I-CRASH1)
+- CCR-U compensation incomplete
+- CCR-T compensation incomplete
+- SMS compensation incomplete
+
+**处理方式**：
+- 执行 reconciliation 扫描定位具体异常
+- 分析异常根因
+- **不要自动修复** — 除非后续 Repair phase 明确证明安全
+
+---
+
+## 46. Ro Voice Anomaly Troubleshooting
+
+### RO_VOICE_RESERVED_AGGREGATE_MISMATCH (RV1)
+
+**现象**：`balance.voice_reserved ≠ SUM(active Ro Voice reservations.current_reservation)`
+
+**检查命令**：
+```bash
+# 查看 balance voice_reserved
+mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_reserved:1})'
+
+# 查看 active Ro Voice reservations
+mongosh open5gs --eval '
+  db.ocs_reservations.aggregate([
+    {$match: {imsi:"<IMSI>", interface_type:"ro", charging_type:"voice_time", state:"active"}},
+    {$group: {_id:null, total:{$sum:"$current_reservation"}}}
+  ])
+'
+```
+
+**修复方向**：DO NOT AUTO-REPAIR。分析 reservation 缺失或多余原因。
+
+### RO_VOICE_BALANCE_USAGE_MISMATCH (RV2)
+
+**现象**：`balance.voice_used ≠ SUM(voice_time usage.used_seconds)`
+
+**检查命令**：
+```bash
+# 查看 balance voice_used
+mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_used:1})'
+
+# 查看 committed voice usage
+mongosh open5gs --eval '
+  db.ocs_usage_records.aggregate([
+    {$match: {imsi:"<IMSI>", charging_type:"voice_time", cc_request_type:"TERMINATION"}},
+    {$group: {_id:null, total:{$sum:"$used_seconds"}}}
+  ])
+'
+```
+
+**修复方向**：DO NOT AUTO-REPAIR。分析 usage 记录缺失或 balance 错误原因。
+
+### RO_VOICE_SESSION_USAGE_MISMATCH (RV3)
+
+**现象**：`Session.used_seconds ≠ SUM(exact-session committed Usage)`
+
+**检查命令**：
+```bash
+# 查看 session used_seconds
+mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"}, {used_seconds:1})'
+
+# 查看该 session 的 usage sum
+mongosh open5gs --eval '
+  db.ocs_usage_records.aggregate([
+    {$match: {session_id:"<SESSION_ID>", charging_type:"voice_time"}},
+    {$group: {_id:null, total:{$sum:"$used_seconds"}}}
+  ])
+'
+```
+
+### RO_VOICE_RESERVATION_WITHOUT_SESSION (RV4)
+
+**现象**：Active Ro Voice reservation 存在但无匹配 session。
+
+**含义**：I-CRASH2 场景 — reservation durable 但 session 创建失败。
+
+**修复方向**：可安全重试 session 创建（幂等）。
+
+### RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION (RV5)
+
+**现象**：Active Ro Voice session 存在但无 INITIAL reservation。
+
+**修复方向**：DO NOT AUTO-REPAIR。分析 session 创建流程异常。
+
+### RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION (RV7)
+
+**现象**：Active session 存在但已有 TERMINATION usage record。
+
+**含义**：CCR-T usage durable 但 session close 未完成。
+
+**修复方向**：DO NOT AUTO-REPAIR。可安全重试 session close。
+
+### RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE (RV8)
+
+**现象**：Closed session 无 TERMINATION usage record。
+
+**修复方向**：WARNING 级别。分析 CCR-T 处理流程。
+
+### RO_VOICE_BALANCE_INVARIANT_VIOLATION (RV9)
+
+**现象**：`voice_used + voice_reserved + voice_available ≠ voice_total`
+
+**检查命令**：
+```bash
+mongosh open5gs --eval '
+  var b = db.ocs_balances.findOne({imsi:"<IMSI>"});
+  var sum = b.voice_used.toNumber() + b.voice_reserved.toNumber() + b.voice_available.toNumber();
+  print("voice_used=" + b.voice_used.toNumber() + " voice_reserved=" + b.voice_reserved.toNumber() + " voice_available=" + b.voice_available.toNumber());
+  print("sum=" + sum + " voice_total=" + b.voice_total.toNumber());
+  print("violation=" + (sum !== b.voice_total.toNumber()));
+'
+```
+
+**修复方向**：DO NOT AUTO-REPAIR。CRITICAL 级别，需要人工分析。
+
+---
+
+## 47. Known Durability Windows
+
+### Ro Voice
+
+| 场景 | 检测规则 | 处理方式 |
+|------|----------|----------|
+| CCR-I I-CRASH1: unattributed reservation gap | RV1 | FAIL_CLOSED → RECONCILIATION_REQUIRED |
+| CCR-I I-CRASH2: Reservation durable + Session missing | RV4 | retry can resume Session creation |
+| CCR-U pre-durable process death | RV1/RV2/RV3 | KNOWN NON_ATOMIC DURABILITY WINDOW |
+| CCR-T pre-TERM | RV1/RV7/RV8 | KNOWN NON_ATOMIC DURABILITY WINDOW |
+| TERM Usage durable + Session close missing | RV7 | SAFE_RESUME |
+
+### SMS
+
+| 场景 | 检测规则 | 处理方式 |
+|------|----------|----------|
+| debit_sms committed → process death → Usage insert missing | SR1 | KNOWN NON_ATOMIC DURABILITY WINDOW |
+| SR1 can detect aggregate mismatch | SR1 | automatic event attribution: NOT SUPPORTED |
+
+---
+
+## 48. System Limitations
+
+| 限制 | 说明 |
+|------|------|
+| Fully transactional | NOT SUPPORTED |
+| Fully crash atomic | NOT SUPPORTED |
+| Multiple ocsd sharing same MongoDB | NOT SUPPORTED / NOT PROVEN |

@@ -2365,6 +2365,11 @@ RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
 bash misc/tools/test-sms-event-safety.sh
 ```
 
+**并发安全性说明：**
+- 旧 runtime 中 concurrent same EVENT 曾可产生 double debit
+- Current: exactly-once within supported same-process model
+- SMS 余额在 settle 时扣减（reserve 时仅预留）
+
 ---
 
 ## 24. SMS Reconciliation Tests
@@ -2440,3 +2445,43 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 - Voice reservation 使用 `ocs_reservations` WHERE `interface_type='ro' AND charging_type='voice_time'`
 - Voice session 使用 `ocs_sessions` WHERE `charging_type='voice_time'`
 - Gy data reservations (`interface_type=null, charging_type=data_volume`) 不计入 Ro Voice 对账
+
+---
+
+## 26. Test Classification Policy
+
+测试套件按以下分类：
+
+| 分类 | 说明 |
+|------|------|
+| CURRENT_REGRESSION | 当前有效的回归测试，必须全部通过 |
+| PRE_FIX_REPRODUCER | 修复前的问题复现脚本（历史参考） |
+| PRE_FIX_SIMULATION | 修复前的模拟场景（历史参考） |
+| ANALYSIS_TOOL | 分析工具，非回归测试 |
+| MIXED | 混合套件，包含 CURRENT 和 PRE_FIX 测试 |
+
+**MIXED 套件示例：**
+
+- `test-ro-capacity-concurrency.sh`: C2/C4/C5/C6=CURRENT, C1/C3=PRE_FIX
+- `test-ro-multi-session.sh`: M4-M9=CURRENT, M1-M3=PRE_FIX
+
+不要把整个 MIXED suite 当成 PRE_FIX 排除。
+
+---
+
+## 27. Frozen Phase 34.4 Baseline
+
+**Phase 34.4 Closure Snapshot:**
+
+| 指标 | 值 |
+|------|-----|
+| Unique CURRENT regression suites | 31 |
+| CURRENT assertions | 303 |
+| PASS | 303 |
+| FAIL | 0 |
+| TIMEOUT | 0 |
+| NONZERO EXIT | 0 |
+
+**注：** 这是 Phase 34.4 closure baseline snapshot，不是永远固定的测试总数。以后新增测试时数字可增长。
+
+详细 closure 报告见 `misc/tools/PHASE34_4_FINAL.md`。
