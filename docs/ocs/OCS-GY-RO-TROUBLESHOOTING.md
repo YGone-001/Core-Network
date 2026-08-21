@@ -1643,3 +1643,62 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle.a
 ```
 
 预期 `activation_remaining=0`, `activation_budget_exhausted=true`。
+
+---
+
+## 43. RO_SMS_BALANCE_USAGE_MISMATCH
+
+**现象**：Reconciliation 报告 `RO_SMS_BALANCE_USAGE_MISMATCH` 异常。
+
+**含义**：SMS Balance 中的 `sms_used` 与 `SUM(ocs_usage_records)` 中 SMS Event 的 `used_bytes` 不一致。
+
+**可能原因**：
+1. SMS Event 扣费成功但 usage_record 写入失败（补偿未完成）。
+2. 手动修改了 `ocs_balances.sms_used`。
+3. 重复 usage_record 导致 SUM 偏高。
+4. 进程崩溃发生在 reserve 之后、usage_record 写入之前。
+
+**检查命令**：
+```bash
+# 查看 balance sms_used
+mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {sms_used:1, sms_available:1, sms_total:1})'
+
+# 查看实际 SMS usage sum
+mongosh open5gs --eval '
+  db.ocs_usage_records.aggregate([
+    {$match: {imsi:"<IMSI>", charging_type:"sms_event", cc_request_type:"EVENT"}},
+    {$group: {_id:null, total:{$sum:"$used_bytes"}}}
+  ])
+'
+```
+
+**修复方向**：
+- 手动对齐 `sms_used` 或清理重复 usage_record。
+- 以 `SUM(used_events)` 为准修正 `sms_used`。
+
+---
+
+## 44. RO_SMS_BALANCE_INVARIANT_VIOLATION
+
+**现象**：Reconciliation 报告 `RO_SMS_BALANCE_INVARIANT_VIOLATION` 异常。
+
+**含义**：`sms_used + sms_available ≠ sms_total`。
+
+**可能原因**：
+1. 补偿操作中断（reserve 成功但 settle 未完成）。
+2. 手动修改了 balance 字段之一。
+3. MongoDB 写入原子性问题（不应发生，使用 `$inc`）。
+
+**检查命令**：
+```bash
+mongosh open5gs --eval '
+  var b = db.ocs_balances.findOne({imsi:"<IMSI>"});
+  var sum = b.sms_used.toNumber() + b.sms_available.toNumber();
+  print("sms_used=" + b.sms_used.toNumber() + " sms_available=" + b.sms_available.toNumber() + " sum=" + sum + " sms_total=" + b.sms_total.toNumber());
+  print("violation=" + (sum !== b.sms_total.toNumber()));
+'
+```
+
+**修复方向**：
+- 以 `sms_total` 为基准，重新计算 `sms_available = sms_total - sms_used`。
+- 不要修改 `sms_total`（这是套餐总量）。

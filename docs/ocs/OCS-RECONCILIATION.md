@@ -86,7 +86,17 @@ Returns aggregate summary across all subscribers:
 | Gy2 | Closed Gy session should not have active reservation | ERROR |
 | Gy3 | Active session should not have terminal reservation (released/settled/orphaned) | ERROR |
 | Ro1 | Voice usage seconds must be non-negative | ERROR |
+| RV1 | SUM(active Ro reservations.current_reservation) == balance.voice_reserved | ERROR |
+| RV2 | balance.voice_used == SUM(voice_time usage.used_seconds) | ERROR |
+| RV3 | balance.voice_used == SUM(Ro session.used_seconds) | ERROR |
+| RV4 | Active Ro reservation must have matching session | ERROR |
+| RV5 | Active Ro session must have at least one INITIAL reservation | ERROR |
+| RV7 | Active Ro session should not have TERMINATION usage record | ERROR |
+| RV8 | Closed Ro session must have TERMINATION usage record | ERROR |
+| RV9 | voice_used + voice_available == voice_total (when voice_total > 0) | CRITICAL |
 | Ro2 | No duplicate SMS charge events | ERROR |
+| SR1 | balance.sms_used == SUM(SMS EVENT usage.used_events) | ERROR |
+| SR2 | sms_used + sms_available == sms_total (when sms_total > 0) | CRITICAL |
 
 ## Session/Reservation State Matrix
 
@@ -141,8 +151,18 @@ This allows legitimate lifecycle recovery where the reservation is being cleaned
 | GY_ACTIVE_SESSION_WITHOUT_RESERVATION | WARNING | Active Gy session without reservation |
 | GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION | ERROR | Closed Gy session with active reservation |
 | RO_VOICE_NEGATIVE_USAGE | ERROR | Negative voice usage seconds |
+| RO_VOICE_RESERVED_AGGREGATE_MISMATCH | ERROR | RV1: voice_reserved ≠ SUM(active reservation.current_reservation) |
+| RO_VOICE_BALANCE_USAGE_MISMATCH | ERROR | RV2: voice_used ≠ SUM(voice_time usage.used_seconds) |
+| RO_VOICE_SESSION_USAGE_MISMATCH | ERROR | RV3: voice_used ≠ SUM(Ro session.used_seconds) |
+| RO_VOICE_RESERVATION_WITHOUT_SESSION | ERROR | RV4: Active Ro reservation has no matching session |
+| RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION | ERROR | RV5: Active Ro session has no INITIAL reservation |
+| RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION | ERROR | RV7: Active session has TERMINATION usage |
+| RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE | ERROR | RV8: Closed session missing TERMINATION usage |
+| RO_VOICE_BALANCE_INVARIANT_VIOLATION | CRITICAL | RV9: voice_used + voice_available ≠ voice_total |
 | DUPLICATE_SMS_CHARGE_EVENT | ERROR | Duplicate SMS charge event |
 | ORPHAN_SMS_USAGE | WARNING | SMS usage without matching session |
+| RO_SMS_BALANCE_USAGE_MISMATCH | ERROR | SR1: sms_used ≠ SUM(SMS EVENT usage.used_events) |
+| RO_SMS_BALANCE_INVARIANT_VIOLATION | CRITICAL | SR2: sms_used + sms_available ≠ sms_total |
 
 ## Stable Anomaly ID
 
@@ -199,9 +219,9 @@ This ordering is applied BEFORE truncation to ensure consistent top-256 selectio
 | `ocs_reconciliation_error_total` | counter | ERROR anomalies |
 | `ocs_reconciliation_critical_total` | counter | CRITICAL anomalies |
 
-## Anomaly Coverage Classification (25 types)
+## Anomaly Coverage Classification (38 types)
 
-### RUNTIME_TESTED (21)
+### RUNTIME_TESTED (35)
 
 | Anomaly Type | Test |
 |--------------|------|
@@ -226,8 +246,23 @@ This ordering is applied BEFORE truncation to ensure consistent top-256 selectio
 | GY_CLOSED_SESSION_WITH_ACTIVE_RESERVATION | T24 |
 | DUPLICATE_SMS_CHARGE_EVENT | T25 |
 | RO_VOICE_NEGATIVE_USAGE | T27 |
+| RO_VOICE_RESERVED_AGGREGATE_MISMATCH | test-reconciliation-ro-voice.sh RV1 |
+| RO_VOICE_BALANCE_USAGE_MISMATCH | test-reconciliation-ro-voice.sh RV2 |
+| RO_VOICE_SESSION_USAGE_MISMATCH | test-reconciliation-ro-voice.sh RV3 |
+| RO_VOICE_RESERVATION_WITHOUT_SESSION | test-reconciliation-ro-voice.sh RV4 |
+| RO_VOICE_SESSION_WITHOUT_INITIAL_RESERVATION | test-reconciliation-ro-voice.sh RV5 |
+| RO_VOICE_TERMINATION_USAGE_WITH_ACTIVE_SESSION | test-reconciliation-ro-voice.sh RV7 |
+| RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE | test-reconciliation-ro-voice.sh RV8 |
+| RO_VOICE_BALANCE_INVARIANT_VIOLATION | test-reconciliation-ro-voice.sh RV9 |
+| RO_SMS_BALANCE_USAGE_MISMATCH | test-reconciliation-sms.sh SR1 |
+| RO_SMS_BALANCE_INVARIANT_VIOLATION | test-reconciliation-sms.sh SR2 |
+| ACTIVE_RESERVATION_WITHOUT_SUBSCRIBER | test-reconciliation-global.sh |
+| GY_CCRI_MISSING_INITIAL_RESERVATION | test-reconciliation-gy-ccri.sh |
+| GY_CCRI_DUPLICATE_INITIAL_RESERVATION | test-reconciliation-gy-ccri.sh |
+| GY_CCRI_INVALID_REQUEST_NUMBER | test-reconciliation-gy-ccri.sh |
+| GY_CCRI_INITIAL_GRANT_MISMATCH | test-reconciliation-gy-ccri.sh |
 
-### DEFERRED_TO_GLOBAL_SCAN (3)
+### DEFERRED_TO_GLOBAL_SCAN (2)
 
 | Anomaly Type | Reason |
 |--------------|--------|
@@ -247,6 +282,17 @@ This ordering is applied BEFORE truncation to ensure consistent top-256 selectio
 # Run full test suite (isolated test DB: open5gs_reconciliation_test)
 bash misc/tools/test-reconciliation.sh
 
+# Ro Voice reconciliation (RV1-RV9)
+bash misc/tools/test-reconciliation-ro-voice.sh
+
+# SMS reconciliation (SR1-SR2)
+bash misc/tools/test-reconciliation-sms.sh
+
+# Gy reconciliation (CCR-I/U/T anomaly detection)
+bash misc/tools/test-reconciliation-gy-ccri.sh
+bash misc/tools/test-reconciliation-gy-ccru.sh
+bash misc/tools/test-reconciliation-gy-ccrt.sh
+
 # Per-subscriber (production)
 curl -s "http://127.0.0.17:9090/reconciliation?imsi=001" | jq .
 
@@ -263,6 +309,31 @@ All destructive test fixtures use `open5gs_reconciliation_test` via `?test_db=` 
 The test script **refuses** to run if `DB=open5gs` (production guard: `REFUSED_PRODUCTION_DATABASE`).
 After tests complete, the test database is dropped via `db.dropDatabase()`.
 
+## Anomaly History Lifecycle
+
+Anomalies are tracked across scans in the `ocs_reconciliation_anomalies` collection:
+
+```
+NEW → OPEN → PERSISTING → RESOLVED
+```
+
+- **NEW**: First detection in current scan
+- **OPEN**: Detected again in subsequent scan (same stable anomaly_id)
+- **PERSISTING**: Detected in 3+ consecutive scans
+- **RESOLVED**: Not detected in 2 consecutive complete scans
+
+When a resolved anomaly re-appears, it transitions back to OPEN (reopened).
+
+Each anomaly document includes:
+- `anomaly_id`: Stable SHA-256 based identity
+- `type`: Anomaly type enum name
+- `imsi`: Subscriber IMSI
+- `severity`: CRITICAL / ERROR / WARNING
+- `status`: NEW / OPEN / PERSISTING / RESOLVED
+- `expected` / `actual` / `explanation`: Human-readable evidence
+- `first_seen_at` / `last_seen_at` / `resolved_at`: Timestamps
+- `consecutive_detections`: Counter for persistence tracking
+
 ## Known Limitations
 
 - Session/reservation/usage record limits per subscriber scan (2048/4096/4096)
@@ -273,6 +344,5 @@ After tests complete, the test database is dropped via `db.dropDatabase()`.
 
 ## Future Work
 
-- Phase 34.2: Repair workflow
-- Phase 34.3: Automatic periodic reconciliation
-- Phase 34.4: Historical anomaly tracking
+- Phase 34.5: Repair workflow for historical gaps
+- Production periodic reconciliation (currently disabled)

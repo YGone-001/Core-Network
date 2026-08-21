@@ -2342,3 +2342,101 @@ RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
 **Anomaly ID 稳定性：** 身份字段（type, imsi, session_id, reservation_id, extra_key）决定 ID；非身份字段（severity, expected, actual, explanation）变化不影响 ID。
 
 **排序：** severity DESC → type ASC → session_id ASC → reservation_id ASC → anomaly_id ASC。排序在截断前执行，确保300+异常时返回一致的top256。
+
+---
+
+## 23. SMS Safety Tests
+
+**脚本：** `misc/tools/test-sms-event-safety.sh`
+**Database:** `open5gs_sms_safety_test`（自动创建/清理）
+**SMS Balance:** 每个 test case 自动创建 `sms_total=100, sms_used=0, sms_available=100`
+
+验证 SMS Event-Report-Request/Answer (EVT) 路径的安全性：
+
+| Test | Case | 验证 |
+|------|------|------|
+| S1 | 正常 SMS Event | sms_used 从 0→1, sms_available 从 100→99 |
+| S2 | SMS Event 幂等性 | 重复 Event 不产生双扣费 |
+| S3 | SMS 余额耗尽 | sms_available=0 时拒绝 SMS |
+| S4 | SMS + Data 并发 | data 和 SMS 计数器独立，互不干扰 |
+| S5 | SMS 余额边界 | sms_available=1 时允许最后一条 SMS |
+
+```bash
+bash misc/tools/test-sms-event-safety.sh
+```
+
+---
+
+## 24. SMS Reconciliation Tests
+
+**脚本：** `misc/tools/test-reconciliation-sms.sh`
+**Database:** `open5gs_recon_sms_test`（IMSI 前缀 99999000000800）
+**隔离:** RECONCILIATION_SMS_DB 环境变量，默认 `open5gs_recon_sms_test`
+
+验证 SMS 对账规则 SR1 和 SR2：
+
+| Test | Case | Rule | 验证 |
+|------|------|------|------|
+| 1 | SR1 Positive | SR1 | sms_used > SUM(used_events) 时产生 `RO_SMS_BALANCE_USAGE_MISMATCH` |
+| 2 | SR1 Inverse | SR1 | sms_used < SUM(used_events) 时同样产生异常 |
+| 3 | SR1 Healthy | SR1 | sms_used = SUM(used_events) 时无 SR1 异常 |
+| 4 | SR2 Violated | SR2 | sms_used + sms_available ≠ sms_total 时产生 `RO_SMS_BALANCE_INVARIANT_VIOLATION` |
+| 5 | SR2 Healthy | SR2 | 等式成立时无 SR2 异常 |
+| 6 | SR2 Negative | SR2 | sms_total=0 且 sms_used=0 时不产生异常 |
+| 7 | Crash Residue | SR2 | 残留 reservation 不影响 SR2 判断（reservation 不参与 SMS 等式） |
+| 8 | Compensation Failure | SR1 | sms_used > SUM(used_events) 表示补偿失败 |
+| 9 | Opposite Direction | SR1 | sms_used < SUM(used_events) 表示 Event 多于 Balance |
+| 10 | Duplicate Usage | SR1 | 重复 usage_record 不影响 SR1（SUM 会放大） |
+| 11 | Multi-Event | SR1 | 多条 Event 累加后与 sms_used 比较 |
+| 12 | Production Scan | — | 对生产 IMSI 执行 SMS 对账不影响业务数据 |
+| 13 | Stable Anomaly-ID | — | 同一异常多次扫描产生相同 anomaly_id |
+| 14 | History Lifecycle | — | NEW→OPEN→PERSISTING→RESOLVED 状态流转 |
+
+```bash
+bash misc/tools/test-reconciliation-sms.sh
+```
+
+**关键实现：**
+- SMS balance 使用独立字段 (`sms_total`, `sms_used`, `sms_available`)
+- `COMMITTED_SMS_USAGE = SUM(ocs_usage_records)` WHERE `charging_type='sms_event' AND cc_request_type='EVENT'`
+- SMS reservation 使用 `ocs_reservations` WHERE `charging_type='sms_events'`
+- SMS 余额在 settle 时扣减（reserve 时仅预留）
+
+---
+
+## 25. Ro Voice Reconciliation Tests
+
+**脚本：** `misc/tools/test-reconciliation-ro-voice.sh`
+**Database:** `open5gs_recon_rv_test`（IMSI 前缀 99999000000500）
+**隔离:** RECONCILIATION_RV_DB 环境变量，默认 `open5gs_recon_rv_test`
+
+验证 Ro Voice 对账规则 RV1-RV5, RV7-RV9：
+
+| Test | Case | Rule | 验证 |
+|------|------|------|------|
+| 1 | RV1 Healthy | RV1 | SUM(active_voice_reservations) = balance.voice_reserved |
+| 2 | RV1 Violated | RV1 | 不等时产生 `RO_VOICE_RESERVATION_BALANCE_MISMATCH` |
+| 3 | RV2 Healthy | RV2 | voice_used = SUM(voice_events) |
+| 4 | RV2 Violated | RV2 | 不等时产生 `RO_VOICE_BALANCE_USAGE_MISMATCH` |
+| 5 | RV3 Healthy | RV3 | active voice sessions = active voice reservations |
+| 6 | RV3 Violated | RV3 | 不等时产生 `RO_VOICE_SESSION_RESERVATION_MISMATCH` |
+| 7 | RV4 | RV4 | 存在 active reservation 但无 active session → `RO_VOICE_RESERVATION_WITHOUT_SESSION` |
+| 8 | RV5 | RV5 | 存在 active session 但无 active reservation → `RO_VOICE_SESSION_WITHOUT_RESERVATION` |
+| 9 | RV7 | RV7 | TERM usage 但 session 仍 active → `RO_VOICE_TERM_USAGE_ACTIVE_SESSION` |
+| 10 | RV8 | RV8 | closed session 缺少 TERM usage → `RO_VOICE_CLOSED_SESSION_NO_TERM` |
+| 11 | RV9 | RV9 | voice_used + voice_available ≠ voice_total → `RO_VOICE_BALANCE_INVARIANT_VIOLATION` |
+| 12 | Multi-Session | RV3 | 多个 voice session 时 RV3 检查 count 匹配 |
+| 13 | Production Scan | — | 对生产 IMSI 执行 Ro Voice 对账不影响业务数据 |
+| 14 | Stable Anomaly-ID | — | 同一异常多次扫描产生相同 anomaly_id |
+| 15 | History Lifecycle | — | NEW→OPEN→PERSISTING→RESOLVED 状态流转 |
+
+```bash
+bash misc/tools/test-reconciliation-ro-voice.sh
+```
+
+**关键实现：**
+- Voice balance 使用独立字段 (`voice_total`, `voice_used`, `voice_available`, `voice_reserved`)
+- `COMMITTED_VOICE_USAGE = SUM(ocs_usage_records)` WHERE `charging_type='voice_time' AND cc_request_type='TERMINATION'`
+- Voice reservation 使用 `ocs_reservations` WHERE `interface_type='ro' AND charging_type='voice_time'`
+- Voice session 使用 `ocs_sessions` WHERE `charging_type='voice_time'`
+- Gy data reservations (`interface_type=null, charging_type=data_volume`) 不计入 Ro Voice 对账

@@ -857,7 +857,66 @@ db.ocs_events.find({ event_type: "manual_balance_reconciliation_audit" })
 
 ---
 
-## 9. ocs_config — OCS 运行时配置
+## 9. ocs_reconciliation_anomalies — Reconciliation 异常跟踪
+
+**用途**：跟踪 reconciliation 扫描发现的异常生命周期。每次扫描检测到的异常与此集合比对，更新状态（NEW→OPEN→PERSISTING→RESOLVED）。
+
+**数据来源**：Reconciliation scanner 自动写入。仅写元数据，不修改业务集合。
+
+**写入时机**：每次 reconciliation 扫描完成后。
+
+**读取时机**：reconciliation API 返回、全局汇总、运维排查。
+
+### 字段说明
+
+| 字段 | BSON 类型 | 必填 | 含义 | 示例 |
+|---|---|---|---|---|
+| `_id` | ObjectId | 自动 | MongoDB 默认主键 | — |
+| `anomaly_id` | string | ✓ | 稳定 SHA-256 标识（type+imsi+session_id+reservation_id+extra_key） | `"a1b2c3..."` |
+| `type` | string | ✓ | 异常类型枚举名 | `"RO_SMS_BALANCE_USAGE_MISMATCH"` |
+| `imsi` | string | ✓ | 订户 IMSI | `"417010000000003"` |
+| `session_id` | string | | 关联会话 ID | `"smf.epc..."` |
+| `reservation_id` | string | | 关联预留 ID | — |
+| `severity` | string | ✓ | 严重级别 | `"ERROR"` / `"CRITICAL"` / `"WARNING"` |
+| `status` | string | ✓ | 生命周期状态 | `"NEW"` / `"OPEN"` / `"PERSISTING"` / `"RESOLVED"` |
+| `expected` | string | | 预期值描述 | `"sms_used=10"` |
+| `actual` | string | | 实际值描述 | `"sms_used=27"` |
+| `explanation` | string | | 人类可读解释 | `"Balance.sms_used(27) != SUM(used_events)(10)"` |
+| `first_seen_at` | datetime | ✓ | 首次检测时间 | `ISODate("2026-08-07T...")` |
+| `last_seen_at` | datetime | ✓ | 最近检测时间 | `ISODate("2026-08-07T...")` |
+| `resolved_at` | datetime | | 标记为 RESOLVED 的时间 | `ISODate("2026-08-07T...")` |
+| `consecutive_detections` | int32 | ✓ | 连续检测次数（用于 PERSISTING 判定） | `3` |
+
+### 生命周期
+
+```
+NEW ──→ OPEN ──→ PERSISTING ──→ RESOLVED
+ ▲                                │
+ └────────── reopened ────────────┘
+```
+
+- **NEW**：首次检测
+- **OPEN**：后续扫描再次检测到（相同 anomaly_id）
+- **PERSISTING**：连续 3+ 次扫描检测到
+- **RESOLVED**：连续 2 次完整扫描未检测到
+- **reopened**：已 RESOLVED 的异常再次出现 → 回到 OPEN
+
+### Mongosh 查询示例
+
+```javascript
+// 查询所有 OPEN 异常
+db.ocs_reconciliation_anomalies.find({status: "OPEN"}).pretty()
+
+// 查询某 IMSI 的异常
+db.ocs_reconciliation_anomalies.find({imsi: "417010000000003"}).sort({last_seen_at: -1})
+
+// 按类型统计
+db.ocs_reconciliation_anomalies.aggregate([{$group: {_id: "$type", count: {$sum: 1}}}])
+```
+
+---
+
+## 10. ocs_config — OCS 运行时配置
 
 **用途**：存储 OCS 进程启动时写入的运行时配置快照，记录自动清理相关参数。
 
@@ -936,8 +995,8 @@ ocs_balances                          │
                                      │
                                      │ (idempotency key)
                                      ▼
-                               ocs_events
-                              (audit log)
+                               ocs_events            ocs_reconciliation_anomalies
+                              (audit log)            (anomaly lifecycle tracking)
 ```
 
 ### 关键关联

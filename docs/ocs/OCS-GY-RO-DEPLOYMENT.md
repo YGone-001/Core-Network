@@ -219,6 +219,7 @@ S-CSCF 在 `route[orig]` 中对 SIP MESSAGE 调用 `Ro_CCR_Event()`，在转发 
 | `ocs_usage_records` | 使用记录 | session_id, cc_request_type, used_seconds, total_octets, used_events |
 | `ocs_reservations` | quota 预留 | session_id, reserved_octets, state |
 | `ocs_events` | 审计事件 | event_type, operator, reason |
+| `ocs_reconciliation_anomalies` | 对账异常元数据 | anomaly_id, type, imsi, severity, status, consecutive_detections |
 
 ### Balance Invariant
 
