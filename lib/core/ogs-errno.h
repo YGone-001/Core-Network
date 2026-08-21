@@ -80,6 +80,7 @@ typedef int ogs_err_t;
 #define OGS_TIMEUP      -3
 #define OGS_DONE        -4
 #define OGS_NOTFOUND    -5
+#define OGS_DUPLICATE   -6
 
 char *ogs_strerror(ogs_err_t err, char *buf, size_t size);
 

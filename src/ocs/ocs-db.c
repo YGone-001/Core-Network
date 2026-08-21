@@ -4947,6 +4947,54 @@ int ocs_db_debit_sms(const char *imsi, int64_t count)
             (mongoc_collection_t *)db_state.collection.balance,
             MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
         ogs_error("[ocs] MongoDB debit_sms failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
+    }
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    bson_destroy(query);
+    bson_destroy(update);
+    return OGS_OK;
+}
+
+/*
+ * Rollback SMS debit: reverse a prior ocs_db_debit_sms(count).
+ * Delta-based: sms_used -= count, sms_available += count.
+ * Used when usage insert fails after debit succeeded.
+ */
+int ocs_db_rollback_sms_debit(const char *imsi, int64_t count)
+{
+    ocs_context_t *ctx = ocs_self();
+    bson_t *query = NULL;
+    bson_t *update = NULL;
+    bson_error_t error;
+    char timestamp[32];
+
+    if (!db_state.initialized) return OGS_OK;
+    if (!imsi || !imsi[0] || count <= 0) return OGS_OK;
+
+    get_iso8601(timestamp, sizeof(timestamp));
+    query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    update = BCON_NEW(
+            "$inc", "{",
+                "sms_used", BCON_INT64(-count),
+                "sms_available", BCON_INT64(count),
+            "}",
+            "$set", "{",
+                "updated_at", BCON_UTF8(timestamp),
+            "}");
+
+    ogs_thread_mutex_lock(&ctx->db_lock);
+    if (!mongoc_collection_update(
+            (mongoc_collection_t *)db_state.collection.balance,
+            MONGOC_UPDATE_NONE, query, update, NULL, &error)) {
+        ogs_error("[ocs] MongoDB rollback_sms_debit failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(query);
+        bson_destroy(update);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
@@ -5013,7 +5061,16 @@ int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
     if (!mongoc_collection_insert(
             (mongoc_collection_t *)db_state.collection.usage,
             MONGOC_INSERT_NONE, doc, NULL, &error)) {
+        if (error.domain == MONGOC_ERROR_SERVER &&
+            error.code == 11000) {
+            ogs_thread_mutex_unlock(&ctx->db_lock);
+            bson_destroy(doc);
+            return OGS_DUPLICATE;
+        }
         ogs_error("[ocs] MongoDB insert sms usage failed: %s", error.message);
+        ogs_thread_mutex_unlock(&ctx->db_lock);
+        bson_destroy(doc);
+        return OGS_ERROR;
     }
     ogs_thread_mutex_unlock(&ctx->db_lock);
 

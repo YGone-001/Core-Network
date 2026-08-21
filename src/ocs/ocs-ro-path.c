@@ -1786,15 +1786,19 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     } else if (cc_request_type ==
             OGS_DIAM_GY_CC_REQUEST_TYPE_EVENT_REQUEST) {
         /*
-         * Ro CCR-E (SMS event charging, Phase 30.1):
+         * Ro CCR-E (SMS event charging):
          * 1. Match tariff rule by rating_group + service_identifier
-         * 2. If sms_event: check sms_available, debit 1, write usage
-         * 3. Idempotent: skip if same session+EVENT+number already processed
-         * 4. No active session or reservation created
+         * 2. Fast idempotency check (outside lock)
+         * 3. Session lock → recheck idempotency
+         * 4. Check sms_available, debit 1, write usage
+         * 5. E11000 → rollback debit → replay success
+         * 6. Real DB error → rollback debit → CCA error
          */
         ocs_db_subscriber_t subscriber;
         ocs_db_balance_t balance;
         ocs_db_tariff_rule_t rule;
+        ogs_thread_mutex_t *slock =
+                ocs_session_lock_get(sid ? (char *)sid : "");
 
         ogs_info("[ocs] Ro CCR-E imsi=%s session=%s "
                  "cc_request_number=%d rating_group=%d service_identifier=%d",
@@ -1838,7 +1842,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         /* Count valid SMS CCR-E received */
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_SMS_CCR_EVENT);
 
-        /* Idempotency check */
+        /* Fast idempotency check (outside lock) */
         if (ocs_db_find_sms_usage_exists(
                 sid ? (char *)sid : "", "EVENT", cc_request_number)) {
             ogs_warn("[ocs] Ro CCR-E duplicate detected, replaying CCA "
@@ -1847,7 +1851,27 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                     cc_request_number);
             ocs_metrics_inst_global_inc(
                     OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY);
-            /* Return success (already debited) */
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_SUCCESS",
+                    cc_request_type, cc_request_number);
+        }
+
+        /*
+         * Acquire session lock for same-event serialization.
+         * Covers: recheck → balance check → debit → usage insert.
+         */
+        ogs_thread_mutex_lock(slock);
+
+        /* Lock-inside recheck: concurrent request may have completed */
+        if (ocs_db_find_sms_usage_exists(
+                sid ? (char *)sid : "", "EVENT", cc_request_number)) {
+            ogs_thread_mutex_unlock(slock);
+            ogs_warn("[ocs] Ro CCR-E duplicate detected after lock, "
+                     "replaying CCA session=%s cc_request_number=%d",
+                    sid ? (char *)sid : "unknown",
+                    cc_request_number);
+            ocs_metrics_inst_global_inc(
+                    OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY);
             return ocs_ro_send_error_cca(msg,
                     "DIAMETER_SUCCESS",
                     cc_request_type, cc_request_number);
@@ -1855,6 +1879,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         /* Find balance */
         if (ocs_db_find_balance_by_imsi(imsi, &balance) != OGS_OK) {
+            ogs_thread_mutex_unlock(slock);
             ogs_warn("[ocs] Ro CCR-E balance not found: imsi=%s", imsi);
             return ocs_ro_send_error_cca(msg,
                     "DIAMETER_UNABLE_TO_COMPLY",
@@ -1863,6 +1888,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         /* Check sms_available */
         if (balance.sms_available <= 0) {
+            ogs_thread_mutex_unlock(slock);
             ogs_warn("[ocs] Ro CCR-E no sms balance: imsi=%s "
                      "sms_available=%ld",
                     imsi, (long)balance.sms_available);
@@ -1876,14 +1902,79 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         }
 
         /* Debit 1 SMS */
-        ocs_db_debit_sms(imsi, 1);
+        if (ocs_db_debit_sms(imsi, 1) != OGS_OK) {
+            ogs_thread_mutex_unlock(slock);
+            ogs_error("[ocs] Ro CCR-E debit failed: imsi=%s session=%s "
+                      "cc_request_number=%d",
+                    imsi, sid ? (char *)sid : "unknown",
+                    cc_request_number);
+            return ocs_ro_send_error_cca(msg,
+                    "DIAMETER_UNABLE_TO_COMPLY",
+                    cc_request_type, cc_request_number);
+        }
         ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RO_SMS_EVENTS_CHARGED);
 
         /* Write usage record */
-        ocs_db_insert_sms_usage(
-                sid ? (char *)sid : "",
-                imsi, cc_request_type, cc_request_number,
-                1, 1, "sms_event", rule.rule_id);
+        {
+            int rc = ocs_db_insert_sms_usage(
+                    sid ? (char *)sid : "",
+                    imsi, cc_request_type, cc_request_number,
+                    1, 1, "sms_event", rule.rule_id);
+
+            if (rc == OGS_DUPLICATE) {
+                /*
+                 * E11000: another concurrent request already inserted
+                 * the same EVENT usage. Rollback our duplicate debit.
+                 */
+                int rollback_rc = ocs_db_rollback_sms_debit(imsi, 1);
+                ogs_thread_mutex_unlock(slock);
+                if (rollback_rc != OGS_OK) {
+                    ogs_error("[ocs] Ro CCR-E rollback after E11000 failed: "
+                              "imsi=%s session=%s cc_request_number=%d "
+                              "RO_SMS_COMPENSATION_INCOMPLETE "
+                              "RECONCILIATION_REQUIRED",
+                            imsi, sid ? (char *)sid : "unknown",
+                            cc_request_number);
+                }
+                ogs_warn("[ocs] Ro CCR-E E11000 duplicate usage, "
+                         "rolled back debit, replaying CCA "
+                         "session=%s cc_request_number=%d",
+                        sid ? (char *)sid : "unknown",
+                        cc_request_number);
+                ocs_metrics_inst_global_inc(
+                        OCS_METR_GLOB_CTR_RO_SMS_IDEMPOTENT_REPLAY);
+                return ocs_ro_send_error_cca(msg,
+                        "DIAMETER_SUCCESS",
+                        cc_request_type, cc_request_number);
+
+            } else if (rc != OGS_OK) {
+                /*
+                 * Real DB error on usage insert.
+                 * Rollback the debit we already performed.
+                 */
+                int rollback_rc = ocs_db_rollback_sms_debit(imsi, 1);
+                ogs_thread_mutex_unlock(slock);
+                if (rollback_rc != OGS_OK) {
+                    ogs_error("[ocs] Ro CCR-E rollback after usage insert "
+                              "failure failed: "
+                              "imsi=%s session=%s cc_request_number=%d "
+                              "RO_SMS_COMPENSATION_INCOMPLETE "
+                              "RECONCILIATION_REQUIRED",
+                            imsi, sid ? (char *)sid : "unknown",
+                            cc_request_number);
+                }
+                ogs_error("[ocs] Ro CCR-E usage insert failed, "
+                          "rolled back debit: imsi=%s session=%s "
+                          "cc_request_number=%d",
+                        imsi, sid ? (char *)sid : "unknown",
+                        cc_request_number);
+                return ocs_ro_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+        }
+
+        ogs_thread_mutex_unlock(slock);
 
         ogs_info("[ocs] Ro CCR-E sms debited: imsi=%s rule_id=%s "
                  "sms_available was=%ld now=%ld",

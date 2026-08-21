@@ -792,6 +792,7 @@ int ocs_db_get_sms_balance_summary(int64_t *sms_available, int64_t *sms_used);
 
 /* SMS event charging (Phase 30.1) */
 int ocs_db_debit_sms(const char *imsi, int64_t count);
+int ocs_db_rollback_sms_debit(const char *imsi, int64_t count);
 int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
         int cc_request_type, int cc_request_number,
         int64_t used_events, int64_t granted_events,
