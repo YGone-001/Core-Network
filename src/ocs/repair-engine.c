@@ -67,25 +67,32 @@ static struct {
 /*
  * Production guard: check if apply is allowed.
  *
- * Apply is BLOCKED when:
- *   - production_disabled is true AND test_db is empty (default production DB)
+ * Apply is ALLOWED only when:
+ *   - actual MongoDB database name == explicitly configured test_db
+ *   - OR production_disabled is false (explicit override, not for production)
  *
- * Apply is ALLOWED when:
- *   - test_db is set (explicit test database)
- *   - production_disabled is false (explicit override, not for production)
+ * Apply is BLOCKED when:
+ *   - actual DB != configured test_db (production or mismatched DB)
+ *   - test_db not configured (default production)
+ *   - any error condition
  */
 static bool is_apply_allowed(void)
 {
-    /* If test_db is explicitly set, allow apply (test environment) */
-    if (repair_ctx.test_db[0] != '\0')
-        return true;
-
     /* If production_disabled is false, allow apply (explicit override) */
     if (!repair_ctx.production_disabled)
         return true;
 
-    /* Default: production DB, apply blocked */
-    return false;
+    /* If test_db is not configured, block (default production) */
+    if (repair_ctx.test_db[0] == '\0')
+        return false;
+
+    /* Get actual MongoDB database name */
+    const char *actual_db = ogs_mongoc()->name;
+    if (!actual_db)
+        return false;  /* No DB connection, block */
+
+    /* Allow only if actual DB matches configured test_db */
+    return strcmp(actual_db, repair_ctx.test_db) == 0;
 }
 
 /*
