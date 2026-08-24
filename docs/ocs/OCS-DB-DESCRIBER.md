@@ -38,6 +38,7 @@
 | `ocs_usage_records` | 流量用量快照 | OCS 运行时自动创建 | = CCR-U/T 总数 |
 | `ocs_events` | 审计事件日志 | 运维工具 / OCS 运行时写入 | 持续增长 |
 | `ocs_config` | OCS 运行时配置快照 | OCS 启动时写入 | = 1 |
+| `ocs_repair_operations` | Repair engine 操作记录 | Repair engine 写入 | = repair 操作数 |
 
 ---
 
@@ -1170,6 +1171,78 @@ Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy` 在 Phase
 
 ---
 
+## 12. ocs_repair_operations — Repair Engine 操作记录
+
+> **用途**：跟踪 CAS-safe repair engine 的操作状态，实现幂等性和 crash recovery。
+>
+> **数据来源**：`src/ocs/repair-engine.c`
+>
+> **写入时机**：Repair apply 时创建
+>
+> **只读场景**：dry-run 不写入此 collection
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `_id` | ObjectId | auto | MongoDB 默认主键 |
+| `repair_operation_id` | string | ✅ | SHA-256 确定性哈希，**唯一索引** |
+| `anomaly_id` | string | ✅ | 关联的 anomaly ID |
+| `imsi` | string | ✅ | 用户 IMSI |
+| `anomaly_type` | int32 | ✅ | Anomaly 类型枚举 |
+| `action_type` | int32 | ✅ | Repair action 枚举 |
+| `app_mode` | int32 | ✅ | Application mode（0=CAS_SINGLE） |
+| `target_collection` | string | ✅ | 目标 collection 名 |
+| `target_document_id` | string | ✅ | 目标文档 ID |
+| `confidence` | int32 | ✅ | Evidence confidence（0=PROVEN） |
+| `exec_safety` | int32 | ✅ | Execution safety（0=SAFE_AUTO） |
+| `automatic_allowed` | bool | ✅ | 是否允许自动执行 |
+| `manual_allowed` | bool | ✅ | 是否允许手动执行 |
+| `state` | int32 | ✅ | 操作状态（见下表） |
+| `expected_before` | string | ✅ | CAS expected state（JSON） |
+| `desired_after` | string | ✅ | CAS desired state（JSON） |
+| `created_at` | string | ✅ | ISO-8601 创建时间 |
+| `updated_at` | string | | ISO-8601 最后更新时间 |
+| `applied_at` | string | | ISO-8601 apply 完成时间 |
+| `verified_at` | string | | ISO-8601 verify 完成时间 |
+| `attempt_count` | int32 | | 尝试次数 |
+| `last_error` | string | | 最后错误信息 |
+| `before_evidence` | string | | Apply 前 target 状态快照 |
+| `after_evidence` | string | | Apply 后 target 状态快照 |
+
+### 操作状态枚举
+
+| 值 | 名称 | 说明 |
+|----|------|------|
+| 0 | PLANNED | 计划生成 |
+| 1 | APPLYING | 正在执行（已 claim） |
+| 2 | APPLIED | CAS 成功 |
+| 3 | VERIFIED | 验证通过（target == desired_after） |
+| 4 | FAILED | 失败 |
+| 5 | PRECONDITION_FAILED | 前置条件不满足 |
+
+### 唯一索引
+
+```javascript
+db.ocs_repair_operations.createIndex({repair_operation_id: 1}, {unique: true})
+```
+
+### 查询示例
+
+```javascript
+// 查找所有操作
+db.ocs_repair_operations.find().pretty()
+
+// 查找特定 IMSI 的操作
+db.ocs_repair_operations.find({imsi: "999000000000001"}).pretty()
+
+// 查找未完成的操作
+db.ocs_repair_operations.find({state: {$in: [0, 1]}}).pretty()
+
+// 查找失败的操作
+db.ocs_repair_operations.find({state: {$in: [4, 5]}}).pretty()
+```
+
+---
+
 *文档生成时间：2026-07-13*
-*最后更新：2026-07-28（补充 Phase 33.11.1-R.1 审计字段对齐说明）*
-*基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/ocs-db.h` / `misc/tools/ocs-session-cleanup.js`*
+*最后更新：2026-08-21（添加 ocs_repair_operations collection）*
+*基于源码版本：`src/ocs/ocs-db.c` / `src/ocs/repair-engine.c`*

@@ -4,7 +4,12 @@
 
 This document defines the safety model for repairing anomalies detected by the reconciliation engine. It establishes authority hierarchy, evidence confidence, execution safety, and repairability classification for each anomaly type.
 
-**Scope:** Analysis and design only. No production writes are performed. No repair engine is implemented.
+**Scope:** Safety model analysis AND minimal repair engine implementation (Phase 34.6).
+
+**Repair engine:** `src/ocs/repair-engine.c` / `repair-engine.h`
+- CAS single-document apply only
+- Production apply: DISABLED by default
+- Test DB: `open5gs_test_repair` with synthetic IMSI `999000000000001`
 
 ---
 
@@ -470,8 +475,120 @@ Cannot attribute to specific reservation.
 
 ---
 
+## 19. Repair Engine Implementation (Phase 34.6)
+
+### 19.1 Scope
+
+Implemented:
+- A. RepairPlan generation (from anomaly history)
+- B. Dry-run validation (no target mutation)
+- C. Durable repair-operation record (`ocs_repair_operations` collection)
+- D. Single-document CAS apply
+- E. Crash/retry semantics (C1/C2/C3 recovery)
+- F. Audit event (`ocs_events` collection)
+- G. Verification state (read target after apply)
+- H. Production write guard (production IMSIs blocked)
+
+NOT implemented:
+- `APPLICATION_MODE_TRANSACTION` (multi-document atomic)
+- `APPLICATION_MODE_RESUMABLE_MULTI` (resumable state machine)
+- `REPAIR_USAGE_RECONSTRUCTION` (fake event prevention)
+
+### 19.2 Files
+
+| File | Purpose |
+|------|---------|
+| `src/ocs/repair-engine.h` | API and data structures |
+| `src/ocs/repair-engine.c` | Implementation |
+| `misc/tools/test-repair-engine.sh` | Synthetic test suite |
+
+### 19.3 ocs_repair_operations Collection
+
+**Unique index:** `repair_operation_id` (ascending)
+
+**Fields:**
+- `repair_operation_id` — deterministic SHA-256 hex
+- `anomaly_id`, `imsi`, `anomaly_type`
+- `action_type`, `app_mode`
+- `target_collection`, `target_document_id`
+- `confidence`, `exec_safety`
+- `automatic_allowed`, `manual_allowed`
+- `state` — PLANNED(0) / APPLYING(1) / APPLIED(2) / VERIFIED(3) / FAILED(4) / PRECONDITION_FAILED(5)
+- `expected_before`, `desired_after`
+- `created_at`, `updated_at`, `applied_at`, `verified_at`
+- `attempt_count`, `last_error`
+- `before_evidence`, `after_evidence`
+
+### 19.4 CAS Apply Semantics
+
+```
+UPDATE target
+SET desired_after
+WHERE current_state == expected_before
+```
+
+- `matched=1` → APPLIED (one mutation)
+- `matched=0` → read current:
+  - `current == desired_after` → ALREADY_APPLIED (zero mutations)
+  - Otherwise → PRECONDITION_CHANGED (zero mutations)
+
+### 19.5 Crash Recovery
+
+| Crash Point | State at Crash | Recovery Action |
+|-------------|---------------|-----------------|
+| C1 | APPLYING, no target mutation | Safe continue or re-claim |
+| C2 | Target mutated, operation not APPLIED | Read target → ALREADY_APPLIED → update operation |
+| C3 | APPLIED, audit not written | No re-mutation, write missing audit |
+
+### 19.6 Eligibility Guard
+
+```
+automatic_allowed =
+    confidence == PROVEN
+    AND exec_safety == SAFE_AUTOMATIC
+    AND app_mode == CAS_SINGLE_DOCUMENT
+    AND expected_before not empty
+    AND desired_after not empty
+    AND target complete
+```
+
+### 19.7 Production Guard
+
+Production IMSIs (hardcoded):
+- `417010000000001`
+- `417010000000002`
+- `417010000000003`
+- `417010000000012`
+
+Apply blocked for all production IMSIs when `production_disabled=true`.
+Dry-run allowed (read-only).
+
+### 19.8 Test Results
+
+```
+24 PASS / 0 FAIL / 24 TOTAL
+```
+
+Tests cover:
+- Unique index enforcement
+- Dry-run safety (no target mutation)
+- Eligibility guard (AMBIGUOUS rejected)
+- Production guard (production IMSIs blocked)
+- CAS apply (single mutation)
+- Repeated apply (NO_OP)
+- Precondition changed (external mutation)
+- Different operations (independent)
+- Operation state machine
+- Audit event
+- Crash C2 recovery (target mutated, operation not APPLIED)
+- Crash C3 recovery (APPLIED, audit missing)
+- Reconciliation lifecycle (VERIFIED ≠ RESOLVED)
+- Operation ID determinism
+
+---
+
 *Document created: 2026-08-21*
 *Last updated: 2026-08-21*
 *Analysis based on: source code runtime semantics, production data snapshot*
-*No production writes performed*
-*No repair engine implemented*
+*Repair engine implemented: Phase 34.6*
+*Production writes: NONE*
