@@ -65,22 +65,26 @@ static struct {
 };
 
 /*
- * Production IMSIs that are always blocked from apply.
+ * Production guard: check if apply is allowed.
+ *
+ * Apply is BLOCKED when:
+ *   - production_disabled is true AND test_db is empty (default production DB)
+ *
+ * Apply is ALLOWED when:
+ *   - test_db is set (explicit test database)
+ *   - production_disabled is false (explicit override, not for production)
  */
-static const char *PRODUCTION_IMSIS[] = {
-    "417010000000001",
-    "417010000000002",
-    "417010000000003",
-    "417010000000012",
-    NULL
-};
-
-static bool is_production_imsi(const char *imsi)
+static bool is_apply_allowed(void)
 {
-    for (int i = 0; PRODUCTION_IMSIS[i]; i++) {
-        if (strcmp(imsi, PRODUCTION_IMSIS[i]) == 0)
-            return true;
-    }
+    /* If test_db is explicitly set, allow apply (test environment) */
+    if (repair_ctx.test_db[0] != '\0')
+        return true;
+
+    /* If production_disabled is false, allow apply (explicit override) */
+    if (!repair_ctx.production_disabled)
+        return true;
+
+    /* Default: production DB, apply blocked */
     return false;
 }
 
@@ -618,10 +622,10 @@ int ocs_repair_dry_run(const ocs_repair_plan_t *plan,
         return OGS_OK; /* Result already set */
     }
 
-    /* Check production guard */
-    if (repair_ctx.production_disabled && is_production_imsi(plan->imsi)) {
+    /* Check production guard — dry-run is read-only, but still guard */
+    if (!is_apply_allowed()) {
         *out_result = OCS_REPAIR_APPLY_PRODUCTION_BLOCKED;
-        ogs_warn("[repair] Dry-run blocked: production IMSI %s", plan->imsi);
+        ogs_warn("[repair] Dry-run blocked: production environment");
         return OGS_OK;
     }
 
@@ -659,9 +663,9 @@ int ocs_repair_apply(const ocs_repair_plan_t *plan,
     }
 
     /* 2. Production guard */
-    if (repair_ctx.production_disabled && is_production_imsi(plan->imsi)) {
+    if (!is_apply_allowed()) {
         *result = OCS_REPAIR_APPLY_PRODUCTION_BLOCKED;
-        ogs_warn("[repair] Apply blocked: production IMSI %s", plan->imsi);
+        ogs_warn("[repair] Apply blocked: production environment");
         return OGS_OK;
     }
 

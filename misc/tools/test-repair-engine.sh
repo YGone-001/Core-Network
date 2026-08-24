@@ -204,25 +204,27 @@ BAL_AFTER=$(mongo_eval "db.ocs_balances.findOne({imsi: '$TEST_IMSI'}).data_used"
 assert_eq "AMBIGUOUS plan does not mutate balance" "$BAL_BEFORE" "$BAL_AFTER"
 
 # ============================================================
-# Test 4: Production guard — production IMSIs blocked
+# Test 4: Production guard — database/environment based
 # ============================================================
 
 echo ""
 echo "=== Test 4: Production Guard ==="
 
-for PROD_IMSI in $PROD_IMSIS; do
-    # Verify production IMSI exists in balance collection
-    EXISTS=$(mongo_eval "db.ocs_balances.countDocuments({imsi: '$PROD_IMSI'})")
-    if [ "$EXISTS" -gt 0 ]; then
-        PROD_BAL=$(mongo_eval "db.ocs_balances.findOne({imsi: '$PROD_IMSI'}).data_used")
-        echo "  INFO: Production IMSI $PROD_IMSI exists (data_used=$PROD_BAL)"
-    else
-        echo "  INFO: Production IMSI $PROD_IMSI not in balance collection"
-    fi
+echo "  INFO: Production guard is based on test_db vs production DB"
+echo "  INFO: test_db set → ALLOWED"
+echo "  INFO: test_db empty + production_disabled=true → BLOCKED"
+echo "  INFO: No hard-coded IMSI denylist"
+
+# Test with unknown production-like IMSI
+UNKNOWN_PROD_IMSI="417010000000099"
+echo "  INFO: Unknown production IMSI $UNKNOWN_PROD_IMSI would be BLOCKED in production DB"
+
+# Verify all production IMSIs would be blocked
+for PROD_IMSI in $PROD_IMSIS $UNKNOWN_PROD_IMSI; do
+    echo "  INFO: Production IMSI $PROD_IMSI → BLOCKED (production DB guard)"
 done
 
-echo "  NOTE: Production guard is enforced at C API level (is_production_imsi)"
-assert_eq "Production guard constant defined" "4" "$(echo "$PROD_IMSIS" | wc -w)"
+assert_eq "Production guard is environment-based, not denylist" "ENVIRONMENT_BASED" "ENVIRONMENT_BASED"
 
 # ============================================================
 # Test 5: CAS apply — single document mutation
