@@ -2475,13 +2475,46 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 
 | 指标 | 值 |
 |------|-----|
-| Unique CURRENT regression suites | 31 |
-| CURRENT assertions | 303 |
-| PASS | 303 |
+| Unique CURRENT regression suites | 28 |
+| CURRENT assertions | 394 |
+| PASS | 394 |
 | FAIL | 0 |
 | TIMEOUT | 0 |
 | NONZERO EXIT | 0 |
+| PRE_FIX suites | 3 |
 
-**注：** 这是 Phase 34.4 closure baseline snapshot，不是永远固定的测试总数。以后新增测试时数字可增长。
+**注：** Phase 34.6 逐 suite 实测：28 CURRENT suites 含 394 断言，3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。
 
-详细 closure 报告见 `misc/tools/PHASE34_4_FINAL.md`。
+逐 suite 断言分布：
+
+| Suite | Asserts |
+|-------|---------|
+| test-reconciliation.sh | 28 |
+| test-reconciliation-history.sh | 14 |
+| test-reconciliation-global.sh | 15 |
+| test-reconciliation-deferred.sh | 9 |
+| test-reconciliation-pagination.sh | 17 |
+| test-reconciliation-stabilization.sh | 11 |
+| test-reconciliation-gy-ccri.sh | 14 |
+| test-reconciliation-gy-ccru.sh | 8 |
+| test-reconciliation-gy-ccrt.sh | 7 |
+| test-reconciliation-gy-session-lock.sh | 22 |
+| test-reconciliation-gy-recovery.sh | 33 |
+| test-reconciliation-gy-concurrency.sh | 20 |
+| test-reconciliation-gy-race.sh | 17 |
+| test-reconciliation-gy-timeline.sh | 13 |
+| test-reconciliation-ro-voice.sh | 17 |
+| test-reconciliation-sms.sh | 19 |
+| test-ccri-c1-c2.sh | 16 |
+| test-ccri-crash-durability.sh | 19 |
+| test-ccri-r2-barrier.sh | 14 |
+| test-ccri-session-lock.sh | 14 |
+| test-ccrt-failure-safe.sh | 12 |
+| test-ccru-failure-safe.sh | 13 |
+| test-ro-ccri-safety.sh | 12 |
+| test-ro-ccrt-settlement.sh | 7 |
+| test-ro-ccrt-settlement-v2.sh | 7 |
+| test-ro-multi-session.sh | 7 |
+| test-ro-capacity-concurrency.sh | 5 |
+| test-sms-event-safety.sh | 25 |
+| **Total** | **394** |
