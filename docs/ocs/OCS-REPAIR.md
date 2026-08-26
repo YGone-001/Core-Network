@@ -588,7 +588,118 @@ Tests cover:
 ---
 
 *Document created: 2026-08-21*
-*Last updated: 2026-08-21*
+*Last updated: 2026-08-26*
 *Analysis based on: source code runtime semantics, production data snapshot*
 *Repair engine implemented: Phase 34.6*
+*Review workflow implemented: Phase 34.7*
 *Production writes: NONE*
+
+---
+
+## 20. Operator Review Workflow (Phase 34.7)
+
+### 20.1 Overview
+
+The operator review workflow provides a stateless, read-only interface for operators to review proposed repair actions before execution. It generates review objects from anomaly history records and the repair engine, presenting evidence, eligibility assessment, and blocked reasons.
+
+**Implementation files:**
+- `src/ocs/repair-review.h` — Review struct, enums, API
+- `src/ocs/repair-review.c` — Review generation, formatting, HTTP endpoint
+- `misc/tools/ocs-repair-review.sh` — CLI tool
+- `misc/tools/test-repair-review.sh` — Test suite (R1-R14)
+
+### 20.2 Recommendation Taxology
+
+| Recommendation | Description |
+|----------------|-------------|
+| `AUTO_ELIGIBLE` | Confidence=PROVEN, exec_safety=SAFE_AUTO, app_mode=CAS_SINGLE |
+| `MANUAL_REVIEW_REQUIRED` | exec_safety=SAFE_MANUAL or automatic_allowed=false |
+| `NO_SAFE_REPAIR` | action_type=NO_SAFE_REPAIR, or confidence≠PROVEN, or exec_safety=NOT_SAFE |
+| `STALE_PLAN` | Evidence changed between review generation and approval |
+| `APPLICATION_MODE_UNSUPPORTED` | app_mode ≠ CAS_SINGLE |
+| `PRODUCTION_APPLY_DISABLED` | Production environment detected |
+
+### 20.3 Blocked Reasons
+
+Specific explainability strings when recommendation is not AUTO_ELIGIBLE:
+
+| Reason | Meaning |
+|--------|---------|
+| `NO_SAFE_REPAIR_AVAILABLE` | No safe repair action exists for this anomaly type |
+| `AUTHORITY_NONE_PROVEN` | Confidence is AMBIGUOUS or UNSAFE |
+| `HISTORICAL_LEDGER_INCOMPLETE` | Confidence is AMBIGUOUS (partial data) |
+| `EXECUTION_NOT_SAFE` | exec_safety is NOT_SAFE |
+| `APPLICATION_MODE_UNSUPPORTED` | Requires multi-document or usage reconstruction |
+| `PRODUCTION_APPLY_DISABLED` | Production environment, apply blocked |
+| `AUTOMATIC_NOT_ALLOWED` | automatic_allowed=false |
+| `MANUAL_NOT_ALLOWED` | manual_allowed=false |
+
+### 20.4 Review State Model
+
+```
+PENDING_REVIEW → APPROVED
+PENDING_REVIEW → REJECTED
+PENDING_REVIEW → STALE (evidence changed)
+PENDING_REVIEW → EXPIRED (TTL exceeded)
+```
+
+### 20.5 Approval Guards
+
+- Cannot APPROVE a review with recommendation=NO_SAFE_REPAIR
+- Cannot APPROVE when recommendation=MANUAL_REVIEW_REQUIRED and manual_allowed=false
+- Cannot APPROVE when evidence fingerprint has changed (stale detection)
+- Approval does NOT execute the repair mutation
+
+### 20.6 API
+
+**HTTP Endpoint:** `GET /repair-review`
+
+| Parameter | Description |
+|-----------|-------------|
+| `?anomaly-id=<id>` | Generate review for specific anomaly |
+| `?imsi=<imsi>` | Generate reviews for all anomalies of an IMSI |
+
+**CLI:** `misc/tools/ocs-repair-review.sh`
+
+```bash
+# Review specific anomaly
+ocs-repair-review.sh --anomaly-id <id>
+
+# Review all anomalies for an IMSI
+ocs-repair-review.sh --imsi <imsi>
+
+# List available anomalies
+ocs-repair-review.sh --list
+
+# JSON or text output
+ocs-repair-review.sh --anomaly-id <id> --json
+ocs-repair-review.sh --anomaly-id <id> --text
+```
+
+### 20.7 Test Matrix
+
+14 assertions (R1-R14) in `test-repair-review.sh`:
+
+| Test | Assertion |
+|------|-----------|
+| R1 | Review generates from a real anomaly |
+| R2 | NO_SAFE_REPAIR recommendation for anomalies without safe repairs |
+| R3 | Blocked reasons present for NO_SAFE_REPAIR |
+| R4 | Review ID stable across regeneration |
+| R5 | Evidence fingerprint present |
+| R6 | Approve guard: cannot approve NO_SAFE_REPAIR |
+| R7 | Stale review detection mechanism present |
+| R8 | Reject PENDING review state transition |
+| R9 | Reject guard: state machine enforced |
+| R10 | JSON output structure valid |
+| R11 | HTTP endpoint accessible |
+| R12 | IMSI-scoped batch query returns array |
+| R13 | Production guard blocks apply |
+| R14 | Review recommendation consistency |
+
+### 20.8 Production Safety
+
+- Review generation is READ-ONLY (no MongoDB writes)
+- Approval/rejection are stateless (no MongoDB collection)
+- Production apply remains DISABLED
+- Evidence freshness protected by SHA-256 fingerprint
