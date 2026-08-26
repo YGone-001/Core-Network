@@ -2476,14 +2476,14 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 | 指标 | 值 |
 |------|-----|
 | Unique CURRENT regression suites | 28 |
-| CURRENT assertions | 394 |
-| PASS | 394 |
+| CURRENT assertions | 373 |
+| PASS | 373 |
 | FAIL | 0 |
 | TIMEOUT | 0 |
 | NONZERO EXIT | 0 |
 | PRE_FIX suites | 3 |
 
-**注：** Phase 34.6 逐 suite 实测：28 CURRENT suites 含 394 断言，3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。
+**注：** Phase 34.6 逐 suite 实测：28 CURRENT suites 含 373 断言，3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。
 
 逐 suite 断言分布：
 
@@ -2503,18 +2503,18 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 | test-reconciliation-gy-concurrency.sh | 20 |
 | test-reconciliation-gy-race.sh | 17 |
 | test-reconciliation-gy-timeline.sh | 13 |
-| test-reconciliation-ro-voice.sh | 17 |
-| test-reconciliation-sms.sh | 19 |
-| test-ccri-c1-c2.sh | 16 |
-| test-ccri-crash-durability.sh | 19 |
-| test-ccri-r2-barrier.sh | 14 |
-| test-ccri-session-lock.sh | 14 |
-| test-ccrt-failure-safe.sh | 12 |
-| test-ccru-failure-safe.sh | 13 |
-| test-ro-ccri-safety.sh | 12 |
-| test-ro-ccrt-settlement.sh | 7 |
-| test-ro-ccrt-settlement-v2.sh | 7 |
+| test-reconciliation-ro-voice.sh | 14 |
+| test-reconciliation-sms.sh | 16 |
+| test-ccri-c1-c2.sh | 8 |
+| test-ccri-crash-durability.sh | 16 |
+| test-ccri-r2-barrier.sh | 7 |
+| test-ccri-session-lock.sh | 7 |
+| test-ccrt-failure-safe.sh | 9 |
+| test-ccru-failure-safe.sh | 11 |
+| test-ro-ccri-safety.sh | 10 |
+| test-ro-ccrt-settlement.sh | 6 |
+| test-ro-ccrt-settlement-v2.sh | 6 |
 | test-ro-multi-session.sh | 7 |
 | test-ro-capacity-concurrency.sh | 5 |
-| test-sms-event-safety.sh | 25 |
-| **Total** | **394** |
+| test-sms-event-safety.sh | 23 |
+| **Total** | **373** |
