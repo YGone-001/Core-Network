@@ -42,6 +42,8 @@
 #include "tariff-info.h"
 #include "tariff-check.h"
 #include "session-lifecycle.h"
+#include "repair-engine.h"
+#include "repair-review.h"
 
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
@@ -120,6 +122,7 @@ int ocs_initialize(void)
     ogs_metrics_register_custom_ep_conn(ocs_dump_reconciliation_history, "/reconciliation/history");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_info, "/tariff-info");
     ogs_metrics_register_custom_ep_conn(ocs_dump_tariff_check, "/tariff-check");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_repair_review, "/repair-review");
 
     /* Session lifecycle: init config and register endpoint */
     ocs_session_lifecycle_init();

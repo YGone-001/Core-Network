@@ -95,6 +95,11 @@ static bool is_apply_allowed(void)
     return strcmp(actual_db, repair_ctx.test_db) == 0;
 }
 
+bool ocs_repair_is_apply_allowed(void)
+{
+    return is_apply_allowed();
+}
+
 /*
  * Get the repair operations collection.
  */

@@ -814,3 +814,132 @@ size_t ocs_dump_reconciliation_history(struct MHD_Connection *connection,
 
     return ret;
 }
+
+/* ────────────────────────────────────────────────────────────────────
+ * Query: get a single anomaly history by anomaly_id
+ * ──────────────────────────────────────────────────────────────────── */
+
+static void record_to_history(const history_record_t *rec,
+        ocs_recon_anomaly_history_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    ogs_cpystrn(out->anomaly_id, rec->anomaly_id, sizeof(out->anomaly_id));
+    out->type = (ocs_recon_anomaly_type_t)rec->type;
+    out->severity_base = (ocs_recon_severity_t)rec->severity_base;
+    out->severity_effective = (ocs_recon_severity_t)rec->severity_effective;
+    out->stabilization_state = (ocs_recon_stabilization_state_t)rec->stabilization_state;
+    ogs_cpystrn(out->imsi, rec->imsi, sizeof(out->imsi));
+    ogs_cpystrn(out->session_id, rec->session_id, sizeof(out->session_id));
+    ogs_cpystrn(out->reservation_id, rec->reservation_id, sizeof(out->reservation_id));
+    ogs_cpystrn(out->extra_key, rec->extra_key, sizeof(out->extra_key));
+    out->status = (ocs_recon_anomaly_status_t)rec->status;
+    out->age_seconds = rec->age_seconds;
+    ogs_cpystrn(out->first_seen_at, rec->first_seen_at, sizeof(out->first_seen_at));
+    ogs_cpystrn(out->last_seen_at, rec->last_seen_at, sizeof(out->last_seen_at));
+    out->observation_count = rec->observation_count;
+    out->consecutive_scans = rec->consecutive_scans;
+    out->resolution_missing_scans = rec->resolution_missing_scans;
+    ogs_cpystrn(out->resolved_at, rec->resolved_at, sizeof(out->resolved_at));
+    out->reopened_count = rec->reopened_count;
+    ogs_cpystrn(out->first_scan_id, rec->first_scan_id, sizeof(out->first_scan_id));
+    ogs_cpystrn(out->last_scan_id, rec->last_scan_id, sizeof(out->last_scan_id));
+}
+
+int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
+        ocs_recon_anomaly_history_t *out)
+{
+    if (!anomaly_id || !anomaly_id[0] || !out)
+        return OGS_ERROR;
+
+    mongoc_collection_t *coll =
+            (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    if (!coll) return OGS_ERROR;
+
+    ocs_context_t *ctx = ocs_self();
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    history_record_t rec;
+    bool found = read_history_record(coll, anomaly_id, &rec);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    if (!found) return OGS_ERROR;
+
+    record_to_history(&rec, out);
+    return OGS_OK;
+}
+
+int ocs_recon_history_list(const char *imsi,
+        ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count)
+{
+    if (!imsi || !imsi[0] || !out || !actual_count)
+        return OGS_ERROR;
+
+    *actual_count = 0;
+
+    mongoc_collection_t *coll =
+            (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    if (!coll) return OGS_ERROR;
+
+    ocs_context_t *ctx = ocs_self();
+    ogs_thread_mutex_lock(&ctx->db_lock);
+
+    bson_t *query = BCON_NEW("imsi", BCON_UTF8(imsi));
+    bson_t *opts = BCON_NEW(
+            "sort", "{", "last_seen_at", BCON_INT32(-1), "}",
+            "limit", BCON_INT64((int64_t)max_count));
+    mongoc_cursor_t *cursor = mongoc_collection_find_with_opts(
+            coll, query, opts, NULL);
+    const bson_t *doc = NULL;
+
+    size_t count = 0;
+    while (mongoc_cursor_next(cursor, &doc) && count < max_count) {
+        history_record_t rec;
+        memset(&rec, 0, sizeof(rec));
+        rec.found = true;
+
+        const char *s;
+        s = bson_get_utf8(doc, "anomaly_id");
+        if (s) ogs_cpystrn(rec.anomaly_id, s, sizeof(rec.anomaly_id));
+        rec.type = bson_get_int32(doc, "type");
+        rec.severity_base = bson_get_int32(doc, "severity_base");
+        rec.severity_effective = bson_get_int32(doc, "severity_effective");
+        rec.stabilization_state = bson_get_int32(doc, "stabilization_state");
+        s = bson_get_utf8(doc, "imsi");
+        if (s) ogs_cpystrn(rec.imsi, s, sizeof(rec.imsi));
+        s = bson_get_utf8(doc, "session_id");
+        if (s) ogs_cpystrn(rec.session_id, s, sizeof(rec.session_id));
+        s = bson_get_utf8(doc, "reservation_id");
+        if (s) ogs_cpystrn(rec.reservation_id, s, sizeof(rec.reservation_id));
+        s = bson_get_utf8(doc, "extra_key");
+        if (s) ogs_cpystrn(rec.extra_key, s, sizeof(rec.extra_key));
+        rec.status = bson_get_int32(doc, "status");
+        rec.age_seconds = bson_get_int64(doc, "age_seconds");
+        s = bson_get_utf8(doc, "first_seen_at");
+        if (s) ogs_cpystrn(rec.first_seen_at, s, sizeof(rec.first_seen_at));
+        s = bson_get_utf8(doc, "last_seen_at");
+        if (s) ogs_cpystrn(rec.last_seen_at, s, sizeof(rec.last_seen_at));
+        rec.observation_count = bson_get_int32(doc, "observation_count");
+        rec.consecutive_scans = bson_get_int32(doc, "consecutive_scans");
+        rec.resolution_missing_scans = bson_get_int32(doc, "resolution_missing_scans");
+        s = bson_get_utf8(doc, "resolved_at");
+        if (s) ogs_cpystrn(rec.resolved_at, s, sizeof(rec.resolved_at));
+        rec.reopened_count = bson_get_int32(doc, "reopened_count");
+        s = bson_get_utf8(doc, "first_scan_id");
+        if (s) ogs_cpystrn(rec.first_scan_id, s, sizeof(rec.first_scan_id));
+        s = bson_get_utf8(doc, "last_scan_id");
+        if (s) ogs_cpystrn(rec.last_scan_id, s, sizeof(rec.last_scan_id));
+
+        record_to_history(&rec, &out[count]);
+        count++;
+    }
+
+    mongoc_cursor_destroy(cursor);
+    bson_destroy(query);
+    bson_destroy(opts);
+
+    ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    *actual_count = count;
+    return OGS_OK;
+}

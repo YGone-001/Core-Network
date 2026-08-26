@@ -209,6 +209,12 @@ typedef struct ocs_repair_operation_s {
  * test_db: if non-NULL, use this DB for all operations.
  */
 int ocs_repair_engine_init(bool production_disabled, const char *test_db);
+
+/*
+ * Check if apply is allowed (production guard).
+ * Returns true if apply is allowed (test DB), false if blocked (production).
+ */
+bool ocs_repair_is_apply_allowed(void);
 void ocs_repair_engine_term(void);
 
 /*

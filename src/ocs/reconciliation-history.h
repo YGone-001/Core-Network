@@ -168,6 +168,26 @@ const char *ocs_recon_stabilization_state_name(ocs_recon_stabilization_state_t s
  */
 const char *ocs_recon_anomaly_status_name(ocs_recon_anomaly_status_t s);
 
+/*
+ * Get a single anomaly history record by anomaly_id.
+ *
+ * Returns OGS_OK if found, OGS_ERROR if not found or on error.
+ */
+int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
+        ocs_recon_anomaly_history_t *out);
+
+/*
+ * List anomaly history records for an IMSI.
+ *
+ * out:         output array (caller-allocated).
+ * max_count:   maximum number of records to return.
+ * actual_count: actual number of records returned.
+ *
+ * Returns OGS_OK on success, OGS_ERROR on failure.
+ */
+int ocs_recon_history_list(const char *imsi,
+        ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count);
+
 #ifdef __cplusplus
 }
 #endif

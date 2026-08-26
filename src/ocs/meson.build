@@ -36,6 +36,7 @@ libocs_sources = files('''
     reconciliation-scanner.h
     reconciliation-history.h
     repair-engine.h
+    repair-review.h
     tariff-info.h
     tariff-check.h
     session-lifecycle.h
@@ -60,6 +61,7 @@ libocs_sources = files('''
     reconciliation-scanner.c
     reconciliation-history.c
     repair-engine.c
+    repair-review.c
     tariff-info.c
     tariff-check.c
     session-lifecycle.c
