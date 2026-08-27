@@ -151,6 +151,22 @@ static void determine_authority(ocs_recon_anomaly_type_t type,
 /*
  * Derive recommendation from plan properties.
  * This is the unified eligibility model — NOT per-anomaly hardcoding.
+ *
+ * Phase 34.5 frozen rules:
+ *   AMBIGUOUS / UNSAFE → NO_SAFE_REPAIR
+ *   action=NO_SAFE_REPAIR → NO_SAFE_REPAIR
+ *   exec_safety=NOT_SAFE → NO_SAFE_REPAIR
+ *
+ *   PROVEN or HIGH_CONFIDENCE
+ *     + SAFE_AUTOMATIC + CAS_SINGLE + automatic_allowed=true
+ *     → AUTO_ELIGIBLE
+ *
+ *   PROVEN or HIGH_CONFIDENCE
+ *     + SAFE_MANUAL + manual_allowed=true
+ *     → MANUAL_REVIEW_REQUIRED
+ *
+ *   automatic_allowed=false && manual_allowed=false
+ *     → NO_SAFE_REPAIR (no executable path)
  */
 static ocs_review_recommendation_t derive_recommendation(
         const ocs_repair_plan_t *plan,
@@ -176,52 +192,60 @@ static ocs_review_recommendation_t derive_recommendation(
         return OCS_REVIEW_MODE_UNSUPPORTED;
     }
 
-    /* Layer 3: Confidence check */
+    /* Layer 3: Confidence rejection — AMBIGUOUS/UNSAFE only */
     if (plan->confidence == OCS_REPAIR_CONFIDENCE_AMBIGUOUS ||
         plan->confidence == OCS_REPAIR_CONFIDENCE_UNSAFE) {
         add_blocked_reason(review, "AUTHORITY_NONE_PROVEN");
-        if (plan->confidence == OCS_REPAIR_CONFIDENCE_AMBIGUOUS) {
+        if (plan->confidence == OCS_REPAIR_CONFIDENCE_AMBIGUOUS)
             add_blocked_reason(review, "HISTORICAL_LEDGER_INCOMPLETE");
-        }
         return OCS_REVIEW_NO_SAFE_REPAIR;
     }
 
-    /* Layer 4: Execution safety check */
+    /* Layer 4: Execution safety rejection */
     if (plan->exec_safety == OCS_REPAIR_EXEC_NOT_SAFE) {
         add_blocked_reason(review, "EXECUTION_NOT_SAFE");
         return OCS_REVIEW_NO_SAFE_REPAIR;
     }
 
-    /* Layer 5: Production guard */
-    if (production_env && plan->automatic_allowed) {
+    /* Layer 5: No executable path at all */
+    if (!plan->automatic_allowed && !plan->manual_allowed) {
+        add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
+        add_blocked_reason(review, "MANUAL_NOT_ALLOWED");
+        return OCS_REVIEW_NO_SAFE_REPAIR;
+    }
+
+    /* Layer 6: Production guard — block auto-eligible in production */
+    if (production_env && plan->automatic_allowed &&
+        plan->exec_safety == OCS_REPAIR_EXEC_SAFE_AUTO) {
         add_blocked_reason(review, "PRODUCTION_APPLY_DISABLED");
         return OCS_REVIEW_PRODUCTION_BLOCKED;
     }
 
-    /* Layer 6: Manual-only path */
-    if (plan->exec_safety == OCS_REPAIR_EXEC_SAFE_MANUAL) {
-        if (!plan->manual_allowed) {
-            add_blocked_reason(review, "MANUAL_NOT_ALLOWED");
-            return OCS_REVIEW_NO_SAFE_REPAIR;
-        }
-        if (!plan->automatic_allowed) {
-            add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
-        }
-        return OCS_REVIEW_MANUAL_REVIEW_REQUIRED;
-    }
-
-    /* Layer 7: Auto-eligible path */
-    if (plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN &&
+    /* Layer 7: Auto-eligible path (PROVEN or HIGH + SAFE_AUTO + CAS + auto) */
+    if ((plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN ||
+         plan->confidence == OCS_REPAIR_CONFIDENCE_HIGH) &&
         plan->exec_safety == OCS_REPAIR_EXEC_SAFE_AUTO &&
         plan->automatic_allowed &&
         plan->app_mode == OCS_REPAIR_APP_CAS_SINGLE) {
         return OCS_REVIEW_AUTO_ELIGIBLE;
     }
 
-    /* Fallback: manual review required */
-    if (!plan->automatic_allowed) {
-        add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
+    /* Layer 8: Manual path (PROVEN or HIGH + SAFE_MANUAL + manual_allowed) */
+    if ((plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN ||
+         plan->confidence == OCS_REPAIR_CONFIDENCE_HIGH) &&
+        plan->exec_safety == OCS_REPAIR_EXEC_SAFE_MANUAL) {
+        if (!plan->manual_allowed) {
+            add_blocked_reason(review, "MANUAL_NOT_ALLOWED");
+            return OCS_REVIEW_NO_SAFE_REPAIR;
+        }
+        if (!plan->automatic_allowed)
+            add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
+        return OCS_REVIEW_MANUAL_REVIEW_REQUIRED;
     }
+
+    /* Fallback */
+    if (!plan->automatic_allowed)
+        add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
     return OCS_REVIEW_MANUAL_REVIEW_REQUIRED;
 }
 
@@ -648,26 +672,33 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
 
     const char *anomaly_id = NULL;
     const char *imsi = NULL;
+    const char *test_db = NULL;
 
     if (connection) {
         anomaly_id = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "anomaly-id");
         imsi = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "imsi");
+        test_db = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "test_db");
     }
     if (anomaly_id && !*anomaly_id) anomaly_id = NULL;
     if (imsi && !*imsi) imsi = NULL;
+    if (test_db && !*test_db) test_db = NULL;
 
     /* Single anomaly review */
     if (anomaly_id) {
-        ocs_repair_review_t review;
-        int rc = ocs_repair_review_generate(anomaly_id, &review);
+        ocs_recon_anomaly_history_t anomaly;
+        int rc = ocs_recon_history_get_by_anomaly_id_db(
+                anomaly_id, &anomaly, test_db);
         if (rc != OGS_OK) {
             snprintf(buf, buflen,
                     "{\"error\":\"anomaly_not_found\",\"anomaly_id\":\"%s\"}",
                     anomaly_id);
             return strlen(buf);
         }
+        ocs_repair_review_t review;
+        ocs_repair_review_generate_from_anomaly(&anomaly, &review);
         return ocs_repair_review_json(&review, buf, buflen);
     }
 
@@ -675,7 +706,7 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
     if (imsi) {
         ocs_recon_anomaly_history_t anomalies[64];
         size_t count = 0;
-        int rc = ocs_recon_history_list(imsi, anomalies, 64, &count);
+        int rc = ocs_recon_history_list_db(imsi, anomalies, 64, &count, test_db);
         if (rc != OGS_OK || count == 0) {
             snprintf(buf, buflen,
                     "{\"imsi\":\"%s\",\"reviews\":[]}", imsi);

@@ -612,12 +612,17 @@ The operator review workflow provides a stateless, read-only interface for opera
 
 | Recommendation | Description |
 |----------------|-------------|
-| `AUTO_ELIGIBLE` | Confidence=PROVEN, exec_safety=SAFE_AUTO, app_mode=CAS_SINGLE |
-| `MANUAL_REVIEW_REQUIRED` | exec_safety=SAFE_MANUAL or automatic_allowed=false |
-| `NO_SAFE_REPAIR` | action_type=NO_SAFE_REPAIR, or confidence≠PROVEN, or exec_safety=NOT_SAFE |
+| `AUTO_ELIGIBLE` | Confidence=PROVEN or HIGH + exec_safety=SAFE_AUTO + app_mode=CAS_SINGLE + automatic_allowed=true |
+| `MANUAL_REVIEW_REQUIRED` | Confidence=PROVEN or HIGH + exec_safety=SAFE_MANUAL + manual_allowed=true |
+| `NO_SAFE_REPAIR` | action=NO_SAFE_REPAIR, or confidence=AMBIGUOUS/UNSAFE, or exec_safety=NOT_SAFE, or both automatic/manual=false |
 | `STALE_PLAN` | Evidence changed between review generation and approval |
 | `APPLICATION_MODE_UNSUPPORTED` | app_mode ≠ CAS_SINGLE |
-| `PRODUCTION_APPLY_DISABLED` | Production environment detected |
+| `PRODUCTION_APPLY_DISABLED` | Production environment + auto-eligible path |
+
+**HIGH_CONFIDENCE semantics (Phase 34.5 frozen):**
+- HIGH_CONFIDENCE can enter SAFE_MANUAL path → MANUAL_REVIEW_REQUIRED
+- HIGH_CONFIDENCE can enter SAFE_AUTO path → AUTO_ELIGIBLE
+- Only AMBIGUOUS/UNSAFE are rejected at confidence layer
 
 ### 20.3 Blocked Reasons
 
@@ -647,6 +652,36 @@ PENDING_REVIEW → EXPIRED (TTL exceeded)
 
 - Cannot APPROVE a review with recommendation=NO_SAFE_REPAIR
 - Cannot APPROVE when recommendation=MANUAL_REVIEW_REQUIRED and manual_allowed=false
+- Cannot APPROVE when evidence_fingerprint changed (stale detection)
+
+### 20.5.1 Stateless / Non-Durable Approval Boundary
+
+**SUPPORTED:**
+- Review generation (read-only, stateless)
+- Approval/rejection policy evaluation (in-memory, per-invocation)
+
+**NOT SUPPORTED (Phase 34.7):**
+- Approval state persistence (no MongoDB collection)
+- Durable reviewer audit trail
+- Approval authorization for later apply
+- RBAC / authentication integration
+
+**Behavior:** APPROVE/REJECT state exists only in the current HTTP response memory. CLI `--approve`/`--reject` are policy evaluation only — they do NOT persist state. Server restart loses all approval decisions.
+
+### 20.5.2 Exact Six Production Candidates
+
+These six anomaly types are verified against production history:
+
+| ID | IMSI | Type | Rule |
+|----|------|------|------|
+| A | 417010000000002 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
+| B | 417010000000003 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
+| C | 417010000000012 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
+| D | 417010000000003 | RO_VOICE_BALANCE_USAGE_MISMATCH | RV2 |
+| E | 417010000000003 | RO_VOICE_SESSION_USAGE_MISMATCH | RV3 |
+| F | 417010000000003 | RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE | RV8 |
+
+**Status (2026-08-26):** These specific Ro Voice/SMS anomaly types do not exist in current production history. They may have been RESOLVED or never triggered. Existing production anomalies (GY_ACTIVE_SESSION_WITHOUT_RESERVATION, ORPHAN_USAGE_RECORD, etc.) all return NO_SAFE_REPAIR.
 - Cannot APPROVE when evidence fingerprint has changed (stale detection)
 - Approval does NOT execute the repair mutation
 

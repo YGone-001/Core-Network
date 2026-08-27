@@ -179,8 +179,9 @@ case "$MODE" in
         echo "Review generated. State: $(echo "$REVIEW" | jq -r '.state // "unknown"')"
         echo "Recommendation: $(echo "$REVIEW" | jq -r '.recommendation // "unknown"')"
         echo ""
-        echo "NOTE: Approval is recorded locally. Production apply remains DISABLED."
-        echo "To execute the repair, use the repair-engine apply endpoint after approval."
+        echo "NOTE: NON-DURABLE approval (in-memory only, not persisted)."
+        echo "Production apply remains DISABLED."
+        echo "Approval state is lost on server restart."
         ;;
     reject)
         if [[ -z "$ANOMALY_ID" ]]; then
@@ -195,7 +196,8 @@ case "$MODE" in
             echo "Error: --reject requires --reason" >&2
             exit 1
         fi
-        echo "Review rejected by $REVIEWER: $REASON"
+        echo "NON-DURABLE reject by $REVIEWER: $REASON"
+        echo "State is not persisted. Review remains PENDING on server."
         ;;
     "")
         echo "Usage: $0 {--anomaly-id|--imsi|--list|--approve|--reject} [options]" >&2

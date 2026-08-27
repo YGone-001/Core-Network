@@ -845,14 +845,33 @@ static void record_to_history(const history_record_t *rec,
     ogs_cpystrn(out->last_scan_id, rec->last_scan_id, sizeof(out->last_scan_id));
 }
 
+/*
+ * Get collection: production or test DB.
+ */
+static mongoc_collection_t *get_anomaly_coll(const char *test_db)
+{
+    if (test_db && test_db[0]) {
+        mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
+        return mongoc_client_get_collection(client, test_db,
+                "ocs_reconciliation_anomalies");
+    }
+    return (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+}
+
 int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
         ocs_recon_anomaly_history_t *out)
+{
+    return ocs_recon_history_get_by_anomaly_id_db(anomaly_id, out, NULL);
+}
+
+int ocs_recon_history_get_by_anomaly_id_db(const char *anomaly_id,
+        ocs_recon_anomaly_history_t *out, const char *test_db)
 {
     if (!anomaly_id || !anomaly_id[0] || !out)
         return OGS_ERROR;
 
-    mongoc_collection_t *coll =
-            (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    bool use_test_db = (test_db && test_db[0]);
+    mongoc_collection_t *coll = get_anomaly_coll(test_db);
     if (!coll) return OGS_ERROR;
 
     ocs_context_t *ctx = ocs_self();
@@ -863,6 +882,9 @@ int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
 
     ogs_thread_mutex_unlock(&ctx->db_lock);
 
+    if (use_test_db && coll)
+        mongoc_collection_destroy(coll);
+
     if (!found) return OGS_ERROR;
 
     record_to_history(&rec, out);
@@ -872,13 +894,20 @@ int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
 int ocs_recon_history_list(const char *imsi,
         ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count)
 {
+    return ocs_recon_history_list_db(imsi, out, max_count, actual_count, NULL);
+}
+
+int ocs_recon_history_list_db(const char *imsi,
+        ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count,
+        const char *test_db)
+{
     if (!imsi || !imsi[0] || !out || !actual_count)
         return OGS_ERROR;
 
     *actual_count = 0;
 
-    mongoc_collection_t *coll =
-            (mongoc_collection_t *)ocs_db_get_recon_anomaly_coll();
+    bool use_test_db = (test_db && test_db[0]);
+    mongoc_collection_t *coll = get_anomaly_coll(test_db);
     if (!coll) return OGS_ERROR;
 
     ocs_context_t *ctx = ocs_self();
@@ -939,6 +968,9 @@ int ocs_recon_history_list(const char *imsi,
     bson_destroy(opts);
 
     ogs_thread_mutex_unlock(&ctx->db_lock);
+
+    if (use_test_db && coll)
+        mongoc_collection_destroy(coll);
 
     *actual_count = count;
     return OGS_OK;

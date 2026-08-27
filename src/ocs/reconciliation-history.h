@@ -177,6 +177,13 @@ int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
         ocs_recon_anomaly_history_t *out);
 
 /*
+ * Same as above but with explicit test_db.
+ * If test_db is NULL, uses production DB.
+ */
+int ocs_recon_history_get_by_anomaly_id_db(const char *anomaly_id,
+        ocs_recon_anomaly_history_t *out, const char *test_db);
+
+/*
  * List anomaly history records for an IMSI.
  *
  * out:         output array (caller-allocated).
@@ -187,6 +194,14 @@ int ocs_recon_history_get_by_anomaly_id(const char *anomaly_id,
  */
 int ocs_recon_history_list(const char *imsi,
         ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count);
+
+/*
+ * Same as above but with explicit test_db.
+ * If test_db is NULL, uses production DB.
+ */
+int ocs_recon_history_list_db(const char *imsi,
+        ocs_recon_anomaly_history_t *out, size_t max_count, size_t *actual_count,
+        const char *test_db);
 
 #ifdef __cplusplus
 }
