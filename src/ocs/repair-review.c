@@ -152,21 +152,26 @@ static void determine_authority(ocs_recon_anomaly_type_t type,
  * Derive recommendation from plan properties.
  * This is the unified eligibility model — NOT per-anomaly hardcoding.
  *
- * Phase 34.5 frozen rules:
- *   AMBIGUOUS / UNSAFE → NO_SAFE_REPAIR
- *   action=NO_SAFE_REPAIR → NO_SAFE_REPAIR
- *   exec_safety=NOT_SAFE → NO_SAFE_REPAIR
+ * Phase 34.5 frozen rules (authoritative):
  *
- *   PROVEN or HIGH_CONFIDENCE
- *     + SAFE_AUTOMATIC + CAS_SINGLE + automatic_allowed=true
- *     → AUTO_ELIGIBLE
+ *   AUTO_ELIGIBLE ONLY IF:
+ *     confidence == PROVEN
+ *     AND execution_safety == SAFE_AUTOMATIC
+ *     AND application_mode == CAS_SINGLE_DOCUMENT
+ *     AND automatic_allowed == true
  *
- *   PROVEN or HIGH_CONFIDENCE
- *     + SAFE_MANUAL + manual_allowed=true
- *     → MANUAL_REVIEW_REQUIRED
+ *   MANUAL_REVIEW_REQUIRED IF:
+ *     confidence in {PROVEN, HIGH_CONFIDENCE}
+ *     AND execution_safety == SAFE_MANUAL
+ *     AND manual_allowed == true
  *
- *   automatic_allowed=false && manual_allowed=false
- *     → NO_SAFE_REPAIR (no executable path)
+ *   NO_SAFE_REPAIR IF:
+ *     confidence == AMBIGUOUS or UNSAFE
+ *     or execution_safety == NOT_SAFE
+ *     or proposed_action == NO_SAFE_REPAIR
+ *
+ *   HIGH_CONFIDENCE MUST NEVER be AUTO_ELIGIBLE.
+ *   automatic_allowed=false alone must NOT imply manual repair.
  */
 static ocs_review_recommendation_t derive_recommendation(
         const ocs_repair_plan_t *plan,
@@ -214,23 +219,20 @@ static ocs_review_recommendation_t derive_recommendation(
         return OCS_REVIEW_NO_SAFE_REPAIR;
     }
 
-    /* Layer 6: Production guard — block auto-eligible in production */
-    if (production_env && plan->automatic_allowed &&
-        plan->exec_safety == OCS_REPAIR_EXEC_SAFE_AUTO) {
-        add_blocked_reason(review, "PRODUCTION_APPLY_DISABLED");
-        return OCS_REVIEW_PRODUCTION_BLOCKED;
-    }
-
-    /* Layer 7: Auto-eligible path (PROVEN or HIGH + SAFE_AUTO + CAS + auto) */
-    if ((plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN ||
-         plan->confidence == OCS_REPAIR_CONFIDENCE_HIGH) &&
+    /* Layer 6: Auto-eligible path — PROVEN ONLY */
+    if (plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN &&
         plan->exec_safety == OCS_REPAIR_EXEC_SAFE_AUTO &&
         plan->automatic_allowed &&
         plan->app_mode == OCS_REPAIR_APP_CAS_SINGLE) {
+        /* Production guard */
+        if (production_env) {
+            add_blocked_reason(review, "PRODUCTION_APPLY_DISABLED");
+            return OCS_REVIEW_PRODUCTION_BLOCKED;
+        }
         return OCS_REVIEW_AUTO_ELIGIBLE;
     }
 
-    /* Layer 8: Manual path (PROVEN or HIGH + SAFE_MANUAL + manual_allowed) */
+    /* Layer 7: Manual path (PROVEN or HIGH + SAFE_MANUAL + manual_allowed) */
     if ((plan->confidence == OCS_REPAIR_CONFIDENCE_PROVEN ||
          plan->confidence == OCS_REPAIR_CONFIDENCE_HIGH) &&
         plan->exec_safety == OCS_REPAIR_EXEC_SAFE_MANUAL) {
@@ -241,6 +243,16 @@ static ocs_review_recommendation_t derive_recommendation(
         if (!plan->automatic_allowed)
             add_blocked_reason(review, "AUTOMATIC_NOT_ALLOWED");
         return OCS_REVIEW_MANUAL_REVIEW_REQUIRED;
+    }
+
+    /* Layer 8: HIGH_CONFIDENCE + SAFE_AUTO → NOT auto-eligible */
+    if (plan->confidence == OCS_REPAIR_CONFIDENCE_HIGH &&
+        plan->exec_safety == OCS_REPAIR_EXEC_SAFE_AUTO) {
+        add_blocked_reason(review, "HIGH_CONFIDENCE_INSUFFICIENT_FOR_AUTO");
+        if (plan->manual_allowed)
+            return OCS_REVIEW_MANUAL_REVIEW_REQUIRED;
+        add_blocked_reason(review, "MANUAL_NOT_ALLOWED");
+        return OCS_REVIEW_NO_SAFE_REPAIR;
     }
 
     /* Fallback */
@@ -292,8 +304,10 @@ int ocs_repair_review_generate_from_anomaly(
     /* Proposed action */
     review->proposed_action = plan.action_type;
     review->application_mode = plan.app_mode;
-    strncpy(review->target_collection, plan.target.collection, 63);
-    strncpy(review->target_document_id, plan.target.document_id, 255);
+    strncpy(review->target_collection, plan.target.collection, 62);
+    review->target_collection[63] = '\0';
+    strncpy(review->target_document_id, plan.target.document_id, 254);
+    review->target_document_id[255] = '\0';
     strncpy(review->expected_before, plan.expected_before, 4095);
     strncpy(review->desired_after, plan.desired_after, 4095);
 
@@ -346,6 +360,80 @@ int ocs_repair_review_generate(const char *anomaly_id,
     }
 
     return ocs_repair_review_generate_from_anomaly(&anomaly, review);
+}
+
+int ocs_repair_review_generate_from_plan(
+        ocs_repair_action_type_t action_type,
+        ocs_repair_confidence_t confidence,
+        ocs_repair_exec_safety_t exec_safety,
+        ocs_repair_app_mode_t app_mode,
+        bool automatic_allowed,
+        bool manual_allowed,
+        const char *target_collection,
+        const char *target_document_id,
+        ocs_repair_review_t *review)
+{
+    if (!review) return OGS_ERROR;
+    memset(review, 0, sizeof(*review));
+
+    /* Build a synthetic plan */
+    ocs_repair_plan_t plan;
+    memset(&plan, 0, sizeof(plan));
+    plan.action_type = action_type;
+    plan.confidence = confidence;
+    plan.exec_safety = exec_safety;
+    plan.app_mode = app_mode;
+    plan.automatic_allowed = automatic_allowed;
+    plan.manual_allowed = manual_allowed;
+    if (target_collection)
+        strncpy(plan.target.collection, target_collection, 63);
+    if (target_document_id)
+        strncpy(plan.target.document_id, target_document_id, 255);
+
+    /* Set synthetic identity */
+    strncpy(review->anomaly_id, "synthetic-test-anomaly", 63);
+    review->anomaly_id[63] = '\0';
+    memcpy(review->imsi, "999000000000001", 15);
+    review->imsi[15] = '\0';
+    review->anomaly_type = 0;
+    strncpy(review->anomaly_type_name, "SYNTHETIC_TEST", 62);
+    review->anomaly_type_name[63] = '\0';
+    review->anomaly_severity = OCS_RECON_WARNING;
+    review->anomaly_status = OCS_RECON_ANOMALY_OPEN;
+
+    /* Copy plan properties */
+    review->evidence_confidence = plan.confidence;
+    review->execution_safety = plan.exec_safety;
+    review->proposed_action = plan.action_type;
+    review->application_mode = plan.app_mode;
+    review->automatic_allowed = plan.automatic_allowed;
+    review->manual_allowed = plan.manual_allowed;
+    strncpy(review->target_collection, plan.target.collection, 62);
+    review->target_collection[63] = '\0';
+    strncpy(review->target_document_id, plan.target.document_id, 254);
+    review->target_document_id[255] = '\0';
+
+    /* Derive recommendation */
+    bool production_env = !ocs_repair_is_apply_allowed();
+    review->recommendation = derive_recommendation(
+            &plan, production_env, review);
+
+    /* Compute review_id */
+    char id_input[130];
+    snprintf(id_input, sizeof(id_input), "synthetic|%d|%d|%d",
+            (int)action_type, (int)confidence, (int)exec_safety);
+    sha256_hex(id_input, review->review_id, sizeof(review->review_id));
+
+    /* Evidence fingerprint */
+    sha256_hex("synthetic-fingerprint",
+            review->evidence_fingerprint,
+            sizeof(review->evidence_fingerprint));
+
+    /* State */
+    review->state = OCS_REVIEW_PENDING;
+    iso8601_now(review->created_at, sizeof(review->created_at));
+
+    return OGS_OK;
 }
 
 int ocs_repair_review_approve(ocs_repair_review_t *review,
@@ -673,6 +761,7 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
     const char *anomaly_id = NULL;
     const char *imsi = NULL;
     const char *test_db = NULL;
+    const char *synthetic = NULL;
 
     if (connection) {
         anomaly_id = MHD_lookup_connection_value(connection,
@@ -681,10 +770,84 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
                 MHD_GET_ARGUMENT_KIND, "imsi");
         test_db = MHD_lookup_connection_value(connection,
                 MHD_GET_ARGUMENT_KIND, "test_db");
+        synthetic = MHD_lookup_connection_value(connection,
+                MHD_GET_ARGUMENT_KIND, "synthetic");
     }
     if (anomaly_id && !*anomaly_id) anomaly_id = NULL;
     if (imsi && !*imsi) imsi = NULL;
     if (test_db && !*test_db) test_db = NULL;
+    if (synthetic && !*synthetic) synthetic = NULL;
+
+    /* Synthetic plan testing */
+    if (synthetic) {
+        /* Parse plan properties from query params */
+        const char *p_action = NULL, *p_conf = NULL, *p_exec = NULL;
+        const char *p_mode = NULL, *p_auto = NULL, *p_manual = NULL;
+        if (connection) {
+            p_action = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "action");
+            p_conf = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "confidence");
+            p_exec = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "exec_safety");
+            p_mode = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "app_mode");
+            p_auto = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "automatic_allowed");
+            p_manual = MHD_lookup_connection_value(connection,
+                    MHD_GET_ARGUMENT_KIND, "manual_allowed");
+        }
+
+        ocs_repair_action_type_t action = OCS_REPAIR_ACTION_NO_SAFE_REPAIR;
+        ocs_repair_confidence_t conf = OCS_REPAIR_CONFIDENCE_AMBIGUOUS;
+        ocs_repair_exec_safety_t exec = OCS_REPAIR_EXEC_NOT_SAFE;
+        ocs_repair_app_mode_t mode = OCS_REPAIR_APP_CAS_SINGLE;
+        bool auto_allowed = false;
+        bool manual_allowed = false;
+
+        if (p_action) {
+            if (strcmp(p_action, "NO_SAFE_REPAIR") == 0)
+                action = OCS_REPAIR_ACTION_NO_SAFE_REPAIR;
+            else if (strcmp(p_action, "RESERVATION_STATE") == 0)
+                action = OCS_REPAIR_ACTION_RESERVATION_STATE;
+            else if (strcmp(p_action, "BALANCE_DELTA") == 0)
+                action = OCS_REPAIR_ACTION_BALANCE_DELTA;
+            else if (strcmp(p_action, "SESSION_STATE") == 0)
+                action = OCS_REPAIR_ACTION_SESSION_STATE;
+        }
+        if (p_conf) {
+            if (strcmp(p_conf, "PROVEN") == 0)
+                conf = OCS_REPAIR_CONFIDENCE_PROVEN;
+            else if (strcmp(p_conf, "HIGH") == 0)
+                conf = OCS_REPAIR_CONFIDENCE_HIGH;
+            else if (strcmp(p_conf, "AMBIGUOUS") == 0)
+                conf = OCS_REPAIR_CONFIDENCE_AMBIGUOUS;
+            else if (strcmp(p_conf, "UNSAFE") == 0)
+                conf = OCS_REPAIR_CONFIDENCE_UNSAFE;
+        }
+        if (p_exec) {
+            if (strcmp(p_exec, "SAFE_AUTO") == 0)
+                exec = OCS_REPAIR_EXEC_SAFE_AUTO;
+            else if (strcmp(p_exec, "SAFE_MANUAL") == 0)
+                exec = OCS_REPAIR_EXEC_SAFE_MANUAL;
+            else if (strcmp(p_exec, "NOT_SAFE") == 0)
+                exec = OCS_REPAIR_EXEC_NOT_SAFE;
+        }
+        if (p_mode) {
+            if (strcmp(p_mode, "CAS_SINGLE") == 0)
+                mode = OCS_REPAIR_APP_CAS_SINGLE;
+        }
+        if (p_auto && strcmp(p_auto, "true") == 0) auto_allowed = true;
+        if (p_manual && strcmp(p_manual, "true") == 0) manual_allowed = true;
+
+        ocs_repair_review_t review;
+        ocs_repair_review_generate_from_plan(
+                action, conf, exec, mode,
+                auto_allowed, manual_allowed,
+                "test_collection", "test_doc_id",
+                &review);
+        return ocs_repair_review_json(&review, buf, buflen);
+    }
 
     /* Single anomaly review */
     if (anomaly_id) {

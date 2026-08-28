@@ -141,6 +141,21 @@ int ocs_repair_review_generate_from_anomaly(
         ocs_repair_review_t *review);
 
 /*
+ * Generate a review from explicit plan properties (for testing).
+ * Bypasses anomaly lookup — directly constructs review from plan fields.
+ */
+int ocs_repair_review_generate_from_plan(
+        ocs_repair_action_type_t action_type,
+        ocs_repair_confidence_t confidence,
+        ocs_repair_exec_safety_t exec_safety,
+        ocs_repair_app_mode_t app_mode,
+        bool automatic_allowed,
+        bool manual_allowed,
+        const char *target_collection,
+        const char *target_document_id,
+        ocs_repair_review_t *review);
+
+/*
  * Approve a pending review.
  * Checks: state == PENDING, recommendation allows approval,
  * evidence freshness, target freshness.
