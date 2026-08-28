@@ -184,6 +184,8 @@ static ocs_review_recommendation_t derive_recommendation(
         if (plan->confidence == OCS_REPAIR_CONFIDENCE_AMBIGUOUS ||
             plan->confidence == OCS_REPAIR_CONFIDENCE_UNSAFE) {
             add_blocked_reason(review, "AUTHORITY_NONE_PROVEN");
+            if (plan->confidence == OCS_REPAIR_CONFIDENCE_AMBIGUOUS)
+                add_blocked_reason(review, "HISTORICAL_LEDGER_INCOMPLETE");
         }
         if (plan->exec_safety == OCS_REPAIR_EXEC_NOT_SAFE) {
             add_blocked_reason(review, "EXECUTION_NOT_SAFE");
@@ -274,20 +276,82 @@ int ocs_repair_review_generate_from_anomaly(
 
     /* Generate plan from anomaly */
     ocs_repair_plan_t plan;
-    ocs_repair_generate_plan(anomaly, &plan);
+    int plan_rc = ocs_repair_generate_plan(anomaly, &plan);
 
     /* Copy identity */
-    strncpy(review->anomaly_id, anomaly->anomaly_id, 64);
-    strncpy(review->imsi, anomaly->imsi, 15);
+    strncpy(review->anomaly_id, anomaly->anomaly_id, 63);
+    review->anomaly_id[63] = '\0';
+    memcpy(review->imsi, anomaly->imsi, 15);
+    review->imsi[15] = '\0';
     review->anomaly_type = anomaly->type;
     strncpy(review->anomaly_type_name,
-            ocs_recon_anomaly_type_name(anomaly->type), 63);
+            ocs_recon_anomaly_type_name(anomaly->type), 62);
+    review->anomaly_type_name[63] = '\0';
     review->anomaly_severity = anomaly->severity_effective;
     review->anomaly_status = anomaly->status;
 
+    /* If plan generation failed (NO_SAFE_REPAIR action type),
+     * fill review with safe defaults — no executable plan. */
+    if (plan_rc != OGS_OK) {
+        review->repair_operation_id[0] = '\0';
+        build_evidence_summary(anomaly,
+                review->evidence_summary, sizeof(review->evidence_summary));
+        build_evidence_details(anomaly,
+                review->evidence_details, sizeof(review->evidence_details));
+        determine_authority(anomaly->type,
+                review->authority_source, sizeof(review->authority_source));
+
+        /* Phase 34.5 frozen: no safe repair = AMBIGUOUS + NOT_SAFE */
+        plan.action_type = OCS_REPAIR_ACTION_NO_SAFE_REPAIR;
+        plan.confidence = OCS_REPAIR_CONFIDENCE_AMBIGUOUS;
+        plan.exec_safety = OCS_REPAIR_EXEC_NOT_SAFE;
+        plan.automatic_allowed = false;
+        plan.manual_allowed = false;
+        plan.app_mode = OCS_REPAIR_APP_CAS_SINGLE;
+
+        review->evidence_confidence = plan.confidence;
+        review->execution_safety = plan.exec_safety;
+        review->proposed_action = plan.action_type;
+        review->application_mode = plan.app_mode;
+        review->target_collection[0] = '\0';
+        review->target_document_id[0] = '\0';
+        review->expected_before[0] = '\0';
+        review->desired_after[0] = '\0';
+        review->automatic_allowed = plan.automatic_allowed;
+        review->manual_allowed = plan.manual_allowed;
+
+        /* Derive recommendation */
+        bool production_env = !ocs_repair_is_apply_allowed();
+        review->recommendation = derive_recommendation(
+                &plan, production_env, review);
+
+        /* Compute review_id */
+        char id_input[130];
+        snprintf(id_input, sizeof(id_input), "%s|no-safe-plan",
+                review->anomaly_id);
+        sha256_hex(id_input, review->review_id, sizeof(review->review_id));
+
+        /* Evidence fingerprint */
+        char fp_input[8192];
+        snprintf(fp_input, sizeof(fp_input), "%s|%s|%s|%d|%d|%lld",
+                anomaly->anomaly_id,
+                anomaly->imsi,
+                anomaly->session_id,
+                (int)anomaly->status,
+                anomaly->observation_count,
+                (long long)anomaly->age_seconds);
+        sha256_hex(fp_input, review->evidence_fingerprint,
+                sizeof(review->evidence_fingerprint));
+
+        review->state = OCS_REVIEW_PENDING;
+        iso8601_now(review->created_at, sizeof(review->created_at));
+        return OGS_OK;
+    }
+
     /* Copy plan identity */
     strncpy(review->repair_operation_id,
-            plan.repair_operation_id, 64);
+            plan.repair_operation_id, 63);
+    review->repair_operation_id[64] = '\0';
 
     /* Evidence */
     build_evidence_summary(anomaly,
@@ -309,7 +373,9 @@ int ocs_repair_review_generate_from_anomaly(
     strncpy(review->target_document_id, plan.target.document_id, 254);
     review->target_document_id[255] = '\0';
     strncpy(review->expected_before, plan.expected_before, 4095);
+    review->expected_before[4095] = '\0';
     strncpy(review->desired_after, plan.desired_after, 4095);
+    review->desired_after[4095] = '\0';
 
     /* Eligibility */
     review->automatic_allowed = plan.automatic_allowed;
