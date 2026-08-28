@@ -668,22 +668,44 @@ PENDING_REVIEW → EXPIRED (TTL exceeded)
 
 **Behavior:** APPROVE/REJECT state exists only in the current HTTP response memory. CLI `--approve`/`--reject` are policy evaluation only — they do NOT persist state. Server restart loses all approval decisions.
 
-### 20.5.2 Exact Six Production Candidates
+### 20.5.2 HIGH_CONFIDENCE Semantics
 
-These six anomaly types are verified against production history:
+**CRITICAL RULE:** `HIGH_CONFIDENCE` MUST NEVER produce `AUTO_ELIGIBLE`.
 
-| ID | IMSI | Type | Rule |
-|----|------|------|------|
-| A | 417010000000002 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
-| B | 417010000000003 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
-| C | 417010000000012 | RO_SMS_BALANCE_USAGE_MISMATCH | SR1 |
-| D | 417010000000003 | RO_VOICE_BALANCE_USAGE_MISMATCH | RV2 |
-| E | 417010000000003 | RO_VOICE_SESSION_USAGE_MISMATCH | RV3 |
-| F | 417010000000003 | RO_VOICE_CLOSED_SESSION_MISSING_TERMINATION_USAGE | RV8 |
+Only `PROVEN` confidence can enter the auto-eligible path. `HIGH_CONFIDENCE` is insufficient for automatic repair execution because:
+- PROVEN = all 4 evidence axes verified (state, transaction, timeline, semantics)
+- HIGH = 3 of 4 axes verified — the missing axis could mask a false positive
 
-**Status (2026-08-26):** These specific Ro Voice/SMS anomaly types do not exist in current production history. They may have been RESOLVED or never triggered. Existing production anomalies (GY_ACTIVE_SESSION_WITHOUT_RESERVATION, ORPHAN_USAGE_RECORD, etc.) all return NO_SAFE_REPAIR.
-- Cannot APPROVE when evidence fingerprint has changed (stale detection)
-- Approval does NOT execute the repair mutation
+**Recommendation derivation (Layer 6-8):**
+
+| Confidence | Exec Safety | Auto/Manual Allowed | Recommendation |
+|---|---|---|---|
+| PROVEN | SAFE_AUTO | auto + CAS_SINGLE | AUTO_ELIGIBLE |
+| PROVEN | SAFE_AUTO | non-CAS or prod DB | PRODUCTION_BLOCKED / MODE_UNSUPPORTED |
+| PROVEN | SAFE_MANUAL | manual | MANUAL_REVIEW_REQUIRED |
+| HIGH | SAFE_AUTO | any | MANUAL_REVIEW_REQUIRED (blocked: HIGH_CONFIDENCE_INSUFFICIENT_FOR_AUTO) |
+| HIGH | SAFE_AUTO | no manual | NO_SAFE_REPAIR (blocked: MANUAL_NOT_ALLOWED) |
+| HIGH | SAFE_MANUAL | manual | MANUAL_REVIEW_REQUIRED |
+| AMBIGUOUS/UNSAFE | any | any | NO_SAFE_REPAIR |
+
+### 20.5.3 Six Production Candidates — Real Current State
+
+Queried 2026-08-27 against `ocs_reconciliation_anomalies`:
+
+| Anomaly Type | Count | Statuses | Persisting (>50 consecutive) |
+|---|---|---|---|
+| `RO_VOICE_RESERVED_AGGREGATE_MISMATCH` | 3 | 2 OPEN, 1 NEW | 1 (consecutive=96) |
+| `RO_VOICE_BALANCE_USAGE_MISMATCH` | 3 | 1 OPEN, 2 NEW | 2 (consecutive=96, 40) |
+| `RO_VOICE_RESERVATION_WITHOUT_SESSION` | 1 | 1 NEW | 1 (consecutive=86) |
+| `RO_SMS_BALANCE_USAGE_MISMATCH` | 5 | 1 OPEN, 4 NEW | 4 (all consecutive=96) |
+| `RO_VOICE_BALANCE_INVARIANT_VIOLATION` | 1 | 1 OPEN (CRITICAL) | 0 |
+| `RO_SMS_BALANCE_INVARIANT_VIOLATION` | 0 | — | — |
+
+**Status codes:** 0=NEW, 1=OPEN, 2=RESOLVED
+
+**Persisting anomalies** (consecutive >50): These are long-running data integrity issues in production, not transient. They indicate real balance/usage mismatches observed across 40-96 consecutive reconciliation scans.
+
+All production anomalies return `NO_SAFE_REPAIR` recommendation (no PROVEN evidence, no SAFE_AUTO execution path).
 
 ### 20.6 API
 
@@ -693,6 +715,14 @@ These six anomaly types are verified against production history:
 |-----------|-------------|
 | `?anomaly-id=<id>` | Generate review for specific anomaly |
 | `?imsi=<imsi>` | Generate reviews for all anomalies of an IMSI |
+| `?test_db=<name>` | Override DB for anomaly lookup (test isolation) |
+| `?synthetic=1` | Bypass anomaly lookup, test recommendation logic directly |
+| `?action=<type>` | Synthetic: BALANCE_DELTA, SESSION_STATE, RESERVATION_STATE, NO_SAFE_REPAIR, METADATA_ONLY |
+| `?confidence=<level>` | Synthetic: PROVEN, HIGH, AMBIGUOUS, UNSAFE |
+| `?exec_safety=<level>` | Synthetic: SAFE_AUTO, SAFE_MANUAL, NOT_SAFE |
+| `?app_mode=<mode>` | Synthetic: CAS_SINGLE |
+| `?automatic_allowed=true` | Synthetic: enable automatic path |
+| `?manual_allowed=true` | Synthetic: enable manual path |
 
 **CLI:** `misc/tools/ocs-repair-review.sh`
 

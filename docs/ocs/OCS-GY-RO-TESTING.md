@@ -2469,52 +2469,55 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 
 ---
 
-## 27. Frozen Phase 34.4 Baseline
+## 27. Frozen Phase 34.6 Baseline
 
-**Phase 34.4 Closure Snapshot:**
+**Phase 34.7 Closure Snapshot (corrected):**
 
 | 指标 | 值 |
 |------|-----|
 | Unique CURRENT regression suites | 28 |
-| CURRENT assertions | 373 |
-| PASS | 373 |
+| CURRENT assertions | 365 |
+| PASS | 365 |
 | FAIL | 0 |
 | TIMEOUT | 0 |
 | NONZERO EXIT | 0 |
-| PRE_FIX suites | 3 |
+| PRE_FIX suites | 3 (no assertions) |
+| MIXED suites (PRE_FIX + CURRENT) | 3 |
 
-**注：** Phase 34.6 逐 suite 实测：28 CURRENT suites 含 373 断言，3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。
+**注：** Phase 34.7 逐 suite 实测：28 CURRENT suites 含 365 CURRENT 断言。3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。3 MIXED suites 的 PRE_FIX cases 已排除。
 
-逐 suite 断言分布：
+Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。Phase 34.7 修正：仅计 CURRENT/POST_FIX_REGRESSION assertions。
 
-| Suite | Asserts |
-|-------|---------|
-| test-reconciliation.sh | 28 |
-| test-reconciliation-history.sh | 14 |
-| test-reconciliation-global.sh | 15 |
-| test-reconciliation-deferred.sh | 9 |
-| test-reconciliation-pagination.sh | 17 |
-| test-reconciliation-stabilization.sh | 11 |
-| test-reconciliation-gy-ccri.sh | 14 |
-| test-reconciliation-gy-ccru.sh | 8 |
-| test-reconciliation-gy-ccrt.sh | 7 |
-| test-reconciliation-gy-session-lock.sh | 22 |
-| test-reconciliation-gy-recovery.sh | 33 |
-| test-reconciliation-gy-concurrency.sh | 20 |
-| test-reconciliation-gy-race.sh | 17 |
-| test-reconciliation-gy-timeline.sh | 13 |
-| test-reconciliation-ro-voice.sh | 14 |
-| test-reconciliation-sms.sh | 16 |
-| test-ccri-c1-c2.sh | 8 |
-| test-ccri-crash-durability.sh | 16 |
-| test-ccri-r2-barrier.sh | 7 |
-| test-ccri-session-lock.sh | 7 |
-| test-ccrt-failure-safe.sh | 9 |
-| test-ccru-failure-safe.sh | 11 |
-| test-ro-ccri-safety.sh | 10 |
-| test-ro-ccrt-settlement.sh | 6 |
-| test-ro-ccrt-settlement-v2.sh | 6 |
-| test-ro-multi-session.sh | 7 |
-| test-ro-capacity-concurrency.sh | 5 |
-| test-sms-event-safety.sh | 23 |
-| **Total** | **373** |
+逐 suite 断言分布（CURRENT only）：
+
+| Suite | CURRENT | PRE_FIX | Notes |
+|-------|---------|---------|-------|
+| test-reconciliation.sh | 28 | 0 | |
+| test-reconciliation-history.sh | 14 | 0 | |
+| test-reconciliation-global.sh | 15 | 0 | |
+| test-reconciliation-deferred.sh | 9 | 0 | |
+| test-reconciliation-pagination.sh | 17 | 0 | P2 overlap: code-verified (MHD single-threaded) |
+| test-reconciliation-stabilization.sh | 11 | 0 | |
+| test-reconciliation-gy-ccri.sh | 14 | 0 | |
+| test-reconciliation-gy-ccru.sh | 8 | 0 | |
+| test-reconciliation-gy-ccrt.sh | 7 | 0 | |
+| test-reconciliation-gy-session-lock.sh | 22 | 0 | |
+| test-reconciliation-gy-recovery.sh | 33 | 0 | |
+| test-reconciliation-gy-concurrency.sh | 20 | 0 | |
+| test-reconciliation-gy-race.sh | 17 | 0 | |
+| test-reconciliation-gy-timeline.sh | 13 | 0 | |
+| test-reconciliation-ro-voice.sh | 14 | 0 | |
+| test-reconciliation-sms.sh | 16 | 0 | |
+| test-ccri-c1-c2.sh | 8 | 0 | |
+| test-ccri-crash-durability.sh | 16 | 0 | |
+| test-ccri-r2-barrier.sh | 7 | 0 | |
+| test-ccri-session-lock.sh | 7 | 0 | |
+| test-ccrt-failure-safe.sh | 9 | 0 | |
+| test-ccru-failure-safe.sh | 11 | 0 | |
+| test-ro-ccri-safety.sh | 10 | 0 | |
+| test-ro-ccrt-settlement.sh | 6 | 0 | |
+| test-ro-ccrt-settlement-v2.sh | 6 | 0 | |
+| test-ro-multi-session.sh | 6 | 1 | M1 = PRE_FIX |
+| test-ro-capacity-concurrency.sh | 4 | 1 | C1 = PRE_FIX |
+| test-sms-event-safety.sh | 21 | 2 | T3 = PRE_FIX |
+| **Total** | **365** | **5** | |
