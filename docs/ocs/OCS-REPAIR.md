@@ -275,6 +275,20 @@ MULTI_DOCUMENT_AUTO_REPAIR = NOT_SUPPORTED_UNTIL_PROVEN
 
 ---
 
+## 10.5. Scan In Progress Protection
+
+**机制：** `ocs_reconcile_global_scan()` 入口使用互斥锁 + `scan_in_progress` 标志防止并发扫描。
+
+**验证方式：** `test-scan-overlap.sh`（确定性扫描重叠测试，5 项断言）
+
+**防护原理：**
+- `ocs_reconcile_global_scan()` 入口检查 `scan_in_progress` 标志
+- 如果前一次扫描仍在运行，第二次调用立即返回并增加 `global_scan_skipped` 计数器
+- 使用 `ogs_thread_mutex` 保护标志的读写，确保线程安全
+- 确定性测试验证：扫描完成、指标暴露、锁释放、扫描独立性、无误报重叠
+
+---
+
 ## 11. Repair Operation Durability Design
 
 If a repair operation ledger is implemented in the future, it MUST support stages:

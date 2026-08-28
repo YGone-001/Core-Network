@@ -2475,9 +2475,9 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 
 | 指标 | 值 |
 |------|-----|
-| Unique CURRENT regression suites | 28 |
-| CURRENT assertions | 365 |
-| PASS | 365 |
+| Unique CURRENT regression suites | 29 |
+| CURRENT assertions | 374 |
+| PASS | 374 |
 | FAIL | 0 |
 | TIMEOUT | 0 |
 | NONZERO EXIT | 0 |
@@ -2520,4 +2520,5 @@ Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。P
 | test-ro-multi-session.sh | 6 | 1 | M1 = PRE_FIX |
 | test-ro-capacity-concurrency.sh | 4 | 1 | C1 = PRE_FIX |
 | test-sms-event-safety.sh | 21 | 2 | T3 = PRE_FIX |
-| **Total** | **365** | **5** | |
+| test-scan-overlap.sh | 5 | 0 | Phase 34.7: deterministic scan overlap |
+| **Total** | **374** | **5** | |
