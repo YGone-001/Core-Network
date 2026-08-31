@@ -846,6 +846,21 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
 
     /* Synthetic plan testing */
     if (synthetic) {
+        /* Production safety: synthetic endpoint requires test_db to avoid
+         * writing test data into the production database (open5gs). */
+        if (!test_db) {
+            ogs_warn("[repair-review] Synthetic endpoint BLOCKED: "
+                     "requires test_db parameter (production safety)");
+            const char *err = "{\"error\":\"synthetic_requires_test_db\","
+                "\"message\":\"Synthetic endpoint blocked in production mode. "
+                "Pass test_db=<name> to use.\"}";
+            size_t len = strlen(err);
+            if (len >= buflen) len = buflen - 1;
+            memcpy(buf, err, len);
+            buf[len] = '\0';
+            return len;
+        }
+
         /* Parse plan properties from query params */
         const char *p_action = NULL, *p_conf = NULL, *p_exec = NULL;
         const char *p_mode = NULL, *p_auto = NULL, *p_manual = NULL;

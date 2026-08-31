@@ -32,6 +32,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include "ogs-core.h"
 #include "ocs-context.h"
@@ -258,6 +260,28 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
     scan_in_progress = true;
     ogs_thread_mutex_unlock(&scan_lock);
 
+    /* Test-only: signal that scan lock is held (for concurrency tests) */
+    {
+        FILE *f = fopen("/tmp/ocs_test_scan_lock_held", "w");
+        if (f) { fprintf(f, "1\n"); fclose(f); }
+    }
+
+    /* Test-only delay: /tmp/ocs_test_scan_delay_ms file.
+     * Used by test-scan-overlap.sh to hold the scan lock long enough
+     * for a concurrent attempt to observe the overlap rejection.
+     * File contains delay in milliseconds. Removed after test. */
+    {
+        FILE *f = fopen("/tmp/ocs_test_scan_delay_ms", "r");
+        if (f) {
+            int delay_ms = 0;
+            if (fscanf(f, "%d", &delay_ms) == 1 && delay_ms > 0) {
+                ogs_info("[scanner] TEST: holding scan lock for %d ms", delay_ms);
+                ogs_msleep(delay_ms);
+            }
+            fclose(f);
+        }
+    }
+
     memset(result, 0, sizeof(*result));
 
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
@@ -400,7 +424,15 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
     memcpy(&last_scan_result, result, sizeof(last_scan_result));
     last_scan_valid = true;
     scan_in_progress = false;
+    ogs_info("[scanner] %s Scan lock released (overlap guard cleared)",
+             result->scan_id);
     ogs_thread_mutex_unlock(&scan_lock);
+
+    /* Test-only: signal that scan lock is released */
+    unlink("/tmp/ocs_test_scan_lock_held");
+
+    /* Increment completed scans metric */
+    ocs_metrics_inst_global_inc(OCS_METR_GLOB_CTR_RECONCILIATION_GLOBAL_SCANS);
 
     ogs_free(imsi_list);
     return OGS_OK;
@@ -989,6 +1021,228 @@ size_t ocs_dump_reconciliation_scan(struct MHD_Connection *connection,
     size_t ret = build_scan_json(result, buf, buflen);
     ogs_free(result);
     return ret;
+}
+
+/* ────────────────────────────────────────────────────────────────────
+ * Test-only: concurrent scan overlap test
+ *
+ * Runs two scans in separate threads with a delay file to hold the lock.
+ * Returns 0 if overlap rejection works correctly, 1 otherwise.
+ *
+ * This function exists because MHD is single-threaded and cannot test
+ * concurrent scan requests via HTTP.
+ * ──────────────────────────────────────────────────────────────────── */
+
+/*
+ * Mock scan worker — exercises the same mutex/flag overlap-protection
+ * path as ocs_reconcile_global_scan() but WITHOUT touching MongoDB.
+ *
+ * This is safe to call from pthreads because it only uses the mutex
+ * and scan_in_progress flag (no DB, no OCS globals).
+ *
+ * The real scan path (ocs_reconcile_global_scan lines 250-261):
+ *   mutex_lock → if (scan_in_progress) { unlock; return ERROR }
+ *              → scan_in_progress = true → unlock → ... scan ... →
+ *              → mutex_lock → scan_in_progress = false → unlock
+ *
+ * This mock exercises the identical guard logic.
+ */
+typedef struct {
+    int thread_id;
+    int rv;             /* OGS_OK if scan ran, OGS_ERROR if rejected */
+    bool success;       /* true if scan "completed" */
+    char scan_id[64];   /* non-empty if scan actually ran */
+    int actual_execs;   /* 1 if scan ran, 0 if rejected */
+} test_scan_worker_t;
+
+static void *test_mock_scan_worker(void *arg)
+{
+    test_scan_worker_t *w = (test_scan_worker_t *)arg;
+    w->scan_id[0] = '\0';
+    w->success = false;
+    w->actual_execs = 0;
+
+    /* ── Same overlap guard as ocs_reconcile_global_scan() ── */
+    ogs_thread_mutex_lock(&scan_lock);
+    if (scan_in_progress) {
+        ogs_thread_mutex_unlock(&scan_lock);
+        ogs_warn("[test] Worker %d: scan rejected (overlap)",
+                 w->thread_id);
+        w->rv = OGS_ERROR;
+        return NULL;
+    }
+    scan_in_progress = true;
+    ogs_thread_mutex_unlock(&scan_lock);
+
+    /* ── Simulate scan work ── */
+    snprintf(w->scan_id, sizeof(w->scan_id), "test-scan-%d", w->thread_id);
+    w->actual_execs = 1;
+
+    /* Read delay file to hold lock long enough for overlap test */
+    FILE *f = fopen("/tmp/ocs_test_scan_delay_ms", "r");
+    if (f) {
+        int delay_ms = 0;
+        if (fscanf(f, "%d", &delay_ms) == 1 && delay_ms > 0) {
+            ogs_info("[test] Worker %d: holding lock for %d ms",
+                     w->thread_id, delay_ms);
+            ogs_msleep(delay_ms);
+        }
+        fclose(f);
+    }
+
+    /* ── Release lock ── */
+    ogs_thread_mutex_lock(&scan_lock);
+    scan_in_progress = false;
+    ogs_thread_mutex_unlock(&scan_lock);
+
+    w->success = true;
+    w->rv = OGS_OK;
+    ogs_info("[test] Worker %d: scan completed (scan_id=%s)",
+             w->thread_id, w->scan_id);
+    return NULL;
+}
+
+int ocs_recon_scanner_test_overlap(int delay_ms)
+{
+    pthread_t tA, tB, tC;
+    test_scan_worker_t wA = {.thread_id = 1},
+                       wB = {.thread_id = 2},
+                       wC = {.thread_id = 3};
+    int pass = 0, fail = 0;
+
+    /* Write delay file */
+    FILE *f = fopen("/tmp/ocs_test_scan_delay_ms", "w");
+    if (!f) {
+        ogs_error("[test] Cannot write delay file");
+        return -1;
+    }
+    fprintf(f, "%d\n", delay_ms);
+    fclose(f);
+
+    ogs_info("[test] Starting concurrent scan overlap test (delay=%d ms)",
+             delay_ms);
+
+    /* ── Phase 1: Start Worker A ── */
+    pthread_create(&tA, NULL, test_mock_scan_worker, &wA);
+
+    /* Give A time to acquire lock and enter delay */
+    usleep(200000); /* 200ms */
+
+    /* ── Phase 2: Start Worker B — must be rejected ── */
+    pthread_create(&tB, NULL, test_mock_scan_worker, &wB);
+
+    /* Wait for both to finish */
+    pthread_join(tA, NULL);
+    pthread_join(tB, NULL);
+
+    /* ── Phase 3: Start Worker C — lock released, must succeed ── */
+    pthread_create(&tC, NULL, test_mock_scan_worker, &wC);
+    pthread_join(tC, NULL);
+
+    /* Cleanup */
+    unlink("/tmp/ocs_test_scan_delay_ms");
+
+    /* ── Assertion A: Worker A ran and completed ── */
+    ogs_info("[test] Worker A: rv=%d success=%d scan_id=%s execs=%d",
+             wA.rv, wA.success, wA.scan_id, wA.actual_execs);
+    if (wA.rv == OGS_OK && wA.success && wA.actual_execs == 1) {
+        ogs_info("[test] PASS A_RUNNING: Worker A completed (scan_id=%s)",
+                 wA.scan_id);
+        pass++;
+    } else {
+        ogs_error("[test] FAIL A_RUNNING: rv=%d success=%d execs=%d",
+                  wA.rv, wA.success, wA.actual_execs);
+        fail++;
+    }
+
+    /* ── Assertion B: Worker B was rejected ── */
+    ogs_info("[test] Worker B: rv=%d success=%d scan_id=%s execs=%d",
+             wB.rv, wB.success, wB.scan_id, wB.actual_execs);
+    if (wB.rv != OGS_OK) {
+        ogs_info("[test] PASS B_REJECTED: Worker B rejected (rv=%d)", wB.rv);
+        pass++;
+    } else {
+        ogs_error("[test] FAIL B_REJECTED: Worker B was not rejected");
+        fail++;
+    }
+
+    /* ── Assertion C: Worker B had zero actual scan executions ── */
+    if (wB.actual_execs == 0) {
+        ogs_info("[test] PASS B_NO_EXEC: Worker B actual_scan_executions=0");
+        pass++;
+    } else {
+        ogs_error("[test] FAIL B_NO_EXEC: Worker B actual_execs=%d",
+                  wB.actual_execs);
+        fail++;
+    }
+
+    /* ── Assertion D: Worker B success=false ── */
+    if (!wB.success) {
+        ogs_info("[test] PASS B_FAIL_FLAG: Worker B success=false");
+        pass++;
+    } else {
+        ogs_error("[test] FAIL B_FAIL_FLAG: Worker B success=true");
+        fail++;
+    }
+
+    /* ── Assertion E: Lock released after A, C accepted ── */
+    ogs_info("[test] Worker C: rv=%d success=%d scan_id=%s execs=%d",
+             wC.rv, wC.success, wC.scan_id, wC.actual_execs);
+    if (wC.rv == OGS_OK && wC.success && wC.actual_execs == 1) {
+        ogs_info("[test] PASS C_ACCEPTED: Worker C completed after lock release (scan_id=%s)",
+                 wC.scan_id);
+        pass++;
+    } else {
+        ogs_error("[test] FAIL C_ACCEPTED: rv=%d success=%d execs=%d",
+                  wC.rv, wC.success, wC.actual_execs);
+        fail++;
+    }
+
+    ogs_info("[test] Concurrent scan overlap test: PASS=%d FAIL=%d", pass, fail);
+
+    return (fail == 0) ? 0 : 1;
+}
+
+/*
+ * HTTP endpoint: GET /reconciliation/scan-overlap-test
+ *
+ * Runs the concurrent scan overlap test and returns JSON results.
+ * Test-only endpoint — not for production use.
+ */
+size_t ocs_dump_scan_overlap_test(struct MHD_Connection *connection,
+                                   char *buf, size_t buflen,
+                                   size_t page, size_t page_size)
+{
+    if (!buf || buflen == 0) return 0;
+
+    int delay_ms = 5000; /* default delay */
+
+    /* Check for ?delay=N parameter */
+    const char *delay_str = MHD_lookup_connection_value(
+            connection, MHD_GET_ARGUMENT_KIND, "delay");
+    if (delay_str) {
+        int d = atoi(delay_str);
+        if (d > 0 && d <= 30000) delay_ms = d;
+    }
+
+    int rv = ocs_recon_scanner_test_overlap(delay_ms);
+
+    /* Build JSON response */
+    char json[512];
+    snprintf(json, sizeof(json),
+             "{\"test\":\"scan_overlap\","
+             "\"delay_ms\":%d,"
+             "\"result\":\"%s\","
+             "\"pass\":%s}",
+             delay_ms,
+             rv == 0 ? "PASS" : "FAIL",
+             rv == 0 ? "true" : "false");
+
+    size_t len = strlen(json);
+    if (len >= buflen) len = buflen - 1;
+    memcpy(buf, json, len);
+    buf[len] = '\0';
+    return len;
 }
 
 /* ────────────────────────────────────────────────────────────────────

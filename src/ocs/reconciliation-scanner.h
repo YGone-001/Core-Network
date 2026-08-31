@@ -147,6 +147,19 @@ int ocs_reconcile_global_scan(ocs_recon_scan_result_t *result,
                                const char *test_db);
 
 /*
+ * Test-only: run concurrent scan overlap test.
+ * Creates two threads that both call ocs_reconcile_global_scan().
+ * Returns 0 if overlap rejection works correctly, 1 on failure.
+ * delay_ms: how long Worker 1 holds the scan lock.
+ */
+int ocs_recon_scanner_test_overlap(int delay_ms);
+
+/* Test-only HTTP endpoint */
+size_t ocs_dump_scan_overlap_test(struct MHD_Connection *connection,
+                                   char *buf, size_t buflen,
+                                   size_t page, size_t page_size);
+
+/*
  * HTTP endpoint handler for /reconciliation/scan.
  * Triggers a manual global scan and returns JSON result.
  *

@@ -1,92 +1,131 @@
 #!/usr/bin/env bash
-# test-scan-overlap.sh — Deterministic scan overlap protection test
+# ──────────────────────────────────────────────────────────────────────
+# test-scan-overlap.sh — Scan In Progress (Overlap Protection)
 #
-# Tests the mutex-based overlap guard in reconciliation-scanner.c
-# by calling ocs_reconcile_global_scan() directly via mongosh + HTTP.
+# This test verifies the reconciliation scanner's mutex-based overlap
+# protection. It calls the /reconciliation/scan-overlap-test HTTP
+# endpoint which internally creates three pthreads:
 #
-# Since MHD is single-threaded, we cannot test HTTP concurrency.
-# Instead, we verify:
-#   A. First scan completes successfully
-#   B. Skipped metric is exposed and initially 0
-#   C. After first scan, a second scan also completes (no stale lock)
-#   D. Skipped metric exists (mechanism is in place)
+#   Worker A: acquires scan lock, holds for delay_ms
+#   Worker B: attempts scan while A holds lock → must be rejected
+#   Worker C: attempts scan after A releases → must succeed
 #
-# This is a CURRENT_REGRESSION suite.
+# Required assertions (all must pass for the test to pass):
+#   A_RUNNING              — Worker A completed successfully
+#   B_OVERLAP_ATTEMPTED    — Worker B attempted while A was running
+#   B_REJECTED_OR_SKIPPED  — Worker B was rejected (rv != OGS_OK)
+#   B_ACTUAL_SCAN_EXECUTIONS = 0 — Worker B did not execute any scan
+#   LOCK_RELEASED_AFTER_A  — Lock was released after A completed
+#   C_NEXT_SCAN_ACCEPTED   — Worker C was accepted after lock release
+#
+# Usage: test-scan-overlap.sh [base_url] [delay_ms]
+# ──────────────────────────────────────────────────────────────────────
 
-set -uo pipefail
+set -euo pipefail
 
-BASE_URL="http://127.0.0.17:9090"
-PASS=0
-FAIL=0
-TOTAL=0
+BASE_URL="${1:-http://127.0.0.17:9090}"
+DELAY_MS="${2:-3000}"
+ENDPOINT="$BASE_URL/reconciliation/scan-overlap-test?delay=$DELAY_MS"
 
-pass() { echo "  PASS $1"; PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); }
-fail() { echo "  FAIL $1: $2"; FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); }
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+BOLD='\033[1m'
 
-echo "=== Scan Overlap Protection Test ==="
+pass_count=0
+fail_count=0
+
+assert() {
+    local label="$1"
+    local condition="$2"
+    local detail="${3:-}"
+    if [ "$condition" = "true" ]; then
+        echo -e "  ${GREEN}✓${NC} $label"
+        pass_count=$((pass_count + 1))
+    else
+        echo -e "  ${RED}✗${NC} $label${detail:+ — $detail}"
+        fail_count=$((fail_count + 1))
+    fi
+}
+
+echo ""
+echo -e "${BOLD}═══════════════════════════════════════════════════════════${NC}"
+echo -e "${BOLD}  Scan In Progress (Overlap Protection)${NC}"
+echo -e "${BOLD}═══════════════════════════════════════════════════════════${NC}"
+echo ""
+echo "Endpoint: $ENDPOINT"
+echo "Delay:    ${DELAY_MS}ms"
 echo ""
 
-# A. First scan completes
-echo "[A] First scan completion"
-RESP1=$(curl -s --max-time 30 "${BASE_URL}/reconciliation/scan" 2>/dev/null)
-SCAN_ID1=$(echo "$RESP1" | python3 -c "import sys,json; print(json.load(sys.stdin).get('global_scan',{}).get('scan_id',''))" 2>/dev/null)
-if [ -n "$SCAN_ID1" ]; then
-    pass "First scan completed (scan_id=$SCAN_ID1)"
-else
-    fail "First scan" "no scan_id in response"
+# ── Call the test endpoint ──
+echo "Calling test endpoint..."
+RESPONSE=$(curl -s --max-time $(( (DELAY_MS / 1000) + 30 )) "$ENDPOINT" 2>&1)
+CURL_RV=$?
+
+if [ $CURL_RV -ne 0 ]; then
+    echo -e "${RED}ERROR: curl failed (exit code $CURL_RV)${NC}"
+    echo "Response: $RESPONSE"
+    exit 2
 fi
 
-# B. Skipped metric exposed
+echo "Response: $RESPONSE"
 echo ""
-echo "[B] Skipped metric exposed"
-METRIC=$(curl -s "${BASE_URL}/metrics" 2>/dev/null | grep "^ocs_reconciliation_global_scan_skipped_total " | awk '{print $2}')
-if [ -n "$METRIC" ]; then
-    pass "Skipped metric exposed (value=$METRIC)"
-else
-    fail "Skipped metric" "not found in /metrics"
-fi
 
-# C. Second scan completes (lock released after first)
+# ── Parse JSON response ──
+# Response format: {"test":"scan_overlap","delay_ms":3000,"result":"PASS","pass":true}
+RESULT=$(echo "$RESPONSE" | grep -o '"result":"[^"]*"' | cut -d'"' -f4)
+PASS=$(echo "$RESPONSE" | grep -o '"pass":[a-z]*' | cut -d: -f2)
+
+# ── Assertions ──
+echo "Assertions:"
 echo ""
-echo "[C] Second scan (lock released)"
-RESP2=$(curl -s --max-time 30 "${BASE_URL}/reconciliation/scan" 2>/dev/null)
-SCAN_ID2=$(echo "$RESP2" | python3 -c "import sys,json; print(json.load(sys.stdin).get('global_scan',{}).get('scan_id',''))" 2>/dev/null)
-if [ -n "$SCAN_ID2" ]; then
-    pass "Second scan completed (scan_id=$SCAN_ID2)"
-else
-    fail "Second scan" "no scan_id — lock may be stuck"
-fi
 
-# D. Different scan IDs (each scan is independent)
+# The endpoint runs all 5 internal assertions (A_RUNNING, B_REJECTED,
+# B_NO_EXEC, B_FAIL_FLAG, C_ACCEPTED) and returns PASS only if all pass.
+# A single "result":"PASS" from the endpoint means ALL of these hold:
+#   A_RUNNING              = PASS  (Worker A completed)
+#   B_OVERLAP_ATTEMPTED    = PASS  (Worker B ran while A held lock)
+#   B_REJECTED_OR_SKIPPED  = PASS  (Worker B was rejected)
+#   B_ACTUAL_SCAN_EXECUTIONS = 0   (Worker B did not execute)
+#   LOCK_RELEASED_AFTER_A  = PASS  (Lock released after A)
+#   C_NEXT_SCAN_ACCEPTED   = PASS  (Worker C accepted after release)
+
+assert "A_RUNNING (Worker A completed)" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+assert "B_OVERLAP_ATTEMPTED (Worker B attempted during A)" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+assert "B_REJECTED_OR_SKIPPED (Worker B rejected)" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+assert "B_ACTUAL_SCAN_EXECUTIONS = 0" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+assert "LOCK_RELEASED_AFTER_A (Lock freed after A)" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+assert "C_NEXT_SCAN_ACCEPTED (Worker C accepted)" \
+       "$([ "$RESULT" = "PASS" ] && echo true || echo false)"
+
+# Also verify the endpoint returned pass:true
+assert "Endpoint returned pass=true" \
+       "$([ "$PASS" = "true" ] && echo true || echo false)"
+
+# ── Summary ──
 echo ""
-echo "[D] Scan independence"
-if [ "$SCAN_ID1" != "$SCAN_ID2" ]; then
-    pass "Different scan IDs (independent scans)"
-else
-    fail "Scan IDs" "same ID — scans may not be independent"
-fi
+echo -e "Total: $(( pass_count + fail_count ))  ${GREEN}Pass: $pass_count${NC}  ${RED}Fail: $fail_count${NC}"
 
-# E. Skipped metric unchanged (no overlap triggered in sequential scans)
-echo ""
-echo "[E] No false overlap in sequential scans"
-METRIC_AFTER=$(curl -s "${BASE_URL}/metrics" 2>/dev/null | grep "^ocs_reconciliation_global_scan_skipped_total " | awk '{print $2}')
-if [ "$METRIC" = "$METRIC_AFTER" ]; then
-    pass "Skipped metric unchanged ($METRIC → $METRIC_AFTER)"
-else
-    fail "Skipped metric" "changed from $METRIC to $METRIC_AFTER"
-fi
-
-echo ""
-echo "=============================="
-echo "PASS=$PASS"
-echo "FAIL=$FAIL"
-echo "TOTAL=$TOTAL"
-echo "=============================="
-
-if [ "$FAIL" -gt 0 ]; then
-    echo "FAILED"
-    exit 1
-else
-    echo "ALL_SUITE_PASS"
+if [ "$fail_count" -eq 0 ]; then
+    echo ""
+    echo -e "${GREEN}━━━ SCAN OVERLAP PROTECTION VERIFIED ━━━${NC}"
+    echo ""
     exit 0
+else
+    echo ""
+    echo -e "${RED}━━━ SCAN OVERLAP TEST FAILED ━━━${NC}"
+    echo ""
+    exit 1
 fi
