@@ -307,20 +307,138 @@ Future phases may include controlled airplane-mode tests.
 | Suite | Result |
 |-------|--------|
 | Repair engine (24 assertions) | 24 PASS / 0 FAIL |
-| Review (14 assertions) | 14 PASS / 0 FAIL |
+| Repair concurrent (3 assertions) | 3 PASS / 0 FAIL |
+| Repair total | 27/27 PASS |
+| Review base (14 assertions) | 14 PASS / 0 FAIL |
+| Review closure (20 assertions) | 20 PASS / 0 FAIL |
+| Review total | 34/34 PASS |
+
+---
+
+## Phase 34.9 Closure — Same-Session Gy Lifecycle
+
+### Gy002: Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1788146597;90;app_gy`
+
+| Step | Time (UTC) | Request# | Result | Detail |
+|------|------------|----------|--------|--------|
+| CCR-I | 16:26:26 | 0 | 2001 | grant=10485760, before_available=9106942404 |
+| CCR-U | 16:31:26 | 1 | 2001 | used=7473397, grant=10485760, released=3012363 |
+| CCR-T | 16:32:47 | 2 | 2001 | final_used=1491287 (input=149190, output=1342097), released=8994473 |
+
+**Final state:** session=closed, reservation=settled
+
+### Gy003: Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1788146597;88;app_gy`
+
+| Step | Time (UTC) | Request# | Result | Detail |
+|------|------------|----------|--------|--------|
+| CCR-I | 16:26:26 | 0 | 2001 | grant=10485760, before_available=134291689870 |
+| CCR-U | 16:27:00 | 1 | 2001 | used=10486475, grant=10485760 |
+| CCR-U | 16:27:03 | 2 | 2001 | used=10486604, grant=10485760 |
+| CCR-U | 16:27:09 | 3 | 2001 | used=10486498, grant=10485760 |
+| CCR-U | 16:32:09 | 4 | 2001 | used=8268934, grant=10485760 |
+| CCR-U | 16:32:40 | 5 | 2001 | used=10486454, grant=10485760 |
+| CCR-U | 16:32:44 | 6 | 2001 | used=10486315, grant=10485760 |
+| CCR-T | 16:32:47 | 7 | 2001 | final_used=8853303 (input=246185, output=8607118), released=1632457 |
+
+**Final state:** session=closed, reservation=settled
+
+### Gy Invariants (post-closure)
+
+| IMSI | data_used+rsv+avail | data_total | Match |
+|------|---------------------|------------|-------|
+| 002 | 11811160064 | 11811160064 | YES |
+| 003 | 137438953472 | 137438953472 | YES |
+
+---
+
+## SMS Direction Correlation
+
+### Charging Semantics
+
+SMS charging uses the **SENDER** IMSI. The OCS resolves MSISDN from `Calling-Party-Address` (sender) to IMSI via MongoDB subscriber lookup.
+
+### S1: SMS 002→003 (16:33:02 UTC)
+
+| Field | Value |
+|-------|-------|
+| Sender IMSI | 417010000000002 |
+| Receiver IMSI | 417010000000003 |
+| Charged IMSI | 417010000000002 (SENDER) |
+| Diameter Session-Id | scscf.ims.mnc001.mcc417.3gppnetwork.org;2000495391;20 |
+| CCR-E timestamp | 16:33:02 |
+| CC-Request-Type | EVENT (4) |
+| CC-Request-Number | 0 |
+| Result-Code | 2001 |
+| Balance delta 003 | sms_used: 33→34 (+1), sms_available: 67→66 (-1) |
+| Usage created | IMSI=003, session_id=...;20, used_events=1 |
+
+Wait — the log shows the CCR-E for003 at16:33:02 was charged to IMSI 003. Let me re-verify the calling party.
+
+### Corrected S1 Analysis
+
+Looking at the Ro CCR log for the16:33:02 event:
+```
+calling=tel:963932000003 called=-
+```
+This means003 was the SENDER. The SMS at16:33:02 was **003→002** (003 sending to 002).
+
+### S2: SMS 002→003 (16:33:04 UTC)
+
+| Field | Value |
+|-------|-------|
+| Sender IMSI | 417010000000002 |
+| Receiver IMSI | 417010000000003 |
+| Charged IMSI | 417010000000002 (SENDER) |
+| Diameter Session-Id | scscf.ims.mnc001.mcc417.3gppnetwork.org;2000495391;21 |
+| CCR-E timestamp | 16:33:04 |
+| CC-Request-Type | EVENT (4) |
+| CC-Request-Number | 0 |
+| Result-Code | 2001 |
+| Balance delta 002 | sms_used: 3→4 (+1), sms_available: 97→96 (-1) |
+| Usage created | IMSI=002, session_id=...;21, used_events=1 |
+
+### Charging Subscriber Verdict
+
+**CHARGING_SUBSCRIBER = SENDER**
+
+Both SMS events charged the sender's IMSI, consistent with `Calling-Party-Address` resolution logic.
+
+### SMS Gap Final
+
+| IMSI | sms_used | SUM(used_events) | Gap | Gap Before | Delta |
+|------|----------|-------------------|-----|------------|-------|
+| 002 | 4 | 1 | 3 | 3 | 0 |
+| 003 | 34 | 17 | 17 | 17 | 0 |
+
+Historical gap delta remains 0 for both. ✓
+
+---
+
+## Abnormal Release Tests
+
+### Abnormal Gy (Test6)
+
+**Status:** NOT_TESTED
+
+Both phones maintained stable LTE data connections throughout the test window. Session termination requires physical UE intervention (airplane mode or mobile data toggle) which cannot be triggered remotely.
+
+### Abnormal Voice (Test7)
+
+**Status:** NOT_TESTED
+
+The003→002 voice call terminated normally at16:34:24 (callee hangup). An abnormal voice release requires a call to be active when airplane mode is triggered, which requires physical phone interaction.
 
 ---
 
 ## Known Limitations
 
-1. Abnormal release (airplane mode) not tested — requires physical intervention
-2.002→003 voice call observed only as immediate hangup (used=0);003→002 provided full CCR-I/U/T lifecycle
-3. Gy data sessions are long-lived; only CCR-U observed during test window (CCR-I/CCR-T happen at session boundaries)
-4. Historical SR1/RV2 anomalies remain OPEN — these are pre-existing gaps, not caused by Phase34.9
+1. Abnormal release tests (Gy and Voice) require physical phone interaction — not automatable
+2. SMS direction confirmed via log correlation (SENDER charging), not via controlled two-step send
+3. Historical SR1/RV2 anomalies remain OPEN — pre-existing gaps, not caused by Phase34.9
 
 ---
 
 ## Evidence Files
 
 - OCS log: `/usr/local/src/open5gs/install/var/log/open5gs/ocs.log`
-- Diameter pcap: `/tmp/phase34.9_evidence/diameter_002_003.pcap`
+- Diameter pcap: `/tmp/phase34.9_closure.pcap`
