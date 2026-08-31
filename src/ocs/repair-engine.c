@@ -38,8 +38,6 @@
 #include "ogs-dbi.h"
 #include <mongoc/mongoc.h>
 #include <openssl/sha.h>
-#include <microhttpd.h>
-#include "sbi/openapi/external/cJSON.h"
 
 /*
  * Format current time as ISO-8601 string.
@@ -57,16 +55,12 @@ static void iso8601_now(char *buf, size_t len)
 static struct {
     bool initialized;
     bool production_disabled;
-    bool test_mode;
     char test_db[64];
-    char override_test_db[64];
     mongoc_collection_t *ops_coll;
 } repair_ctx = {
     .initialized = false,
     .production_disabled = true,
-    .test_mode = false,
     .test_db = "",
-    .override_test_db = "",
     .ops_coll = NULL,
 };
 
@@ -84,10 +78,6 @@ static struct {
  */
 static bool is_apply_allowed(void)
 {
-    /* Test mode: bypass production guard for qualification endpoints */
-    if (repair_ctx.test_mode)
-        return true;
-
     /* If production_disabled is false, allow apply (explicit override) */
     if (!repair_ctx.production_disabled)
         return true;
@@ -105,18 +95,6 @@ static bool is_apply_allowed(void)
     return strcmp(actual_db, repair_ctx.test_db) == 0;
 }
 
-/*
- * Get effective test_db: override_test_db takes precedence over test_db.
- */
-static const char *get_effective_test_db(void)
-{
-    if (repair_ctx.override_test_db[0] != '\0')
-        return repair_ctx.override_test_db;
-    if (repair_ctx.test_db[0] != '\0')
-        return repair_ctx.test_db;
-    return NULL;
-}
-
 bool ocs_repair_is_apply_allowed(void)
 {
     return is_apply_allowed();
@@ -130,8 +108,8 @@ static mongoc_collection_t *get_ops_coll(void)
     if (repair_ctx.ops_coll)
         return repair_ctx.ops_coll;
 
-    const char *eff = get_effective_test_db();
-    const char *db_name = eff ? eff : "open5gs";
+    const char *db_name = repair_ctx.test_db[0] ?
+        repair_ctx.test_db : "open5gs";
 
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     if (!client) return NULL;
@@ -193,34 +171,6 @@ void ocs_repair_engine_term(void)
         repair_ctx.ops_coll = NULL;
     }
     repair_ctx.initialized = false;
-}
-
-void ocs_repair_engine_set_test_mode(bool enabled)
-{
-    repair_ctx.test_mode = enabled;
-    ogs_info("[repair] Test mode: %s", enabled ? "ON" : "OFF");
-}
-
-void ocs_repair_engine_set_override_test_db(const char *db_name)
-{
-    if (db_name && db_name[0]) {
-        strncpy(repair_ctx.override_test_db, db_name,
-                sizeof(repair_ctx.override_test_db) - 1);
-        repair_ctx.override_test_db[sizeof(repair_ctx.override_test_db) - 1] = '\0';
-        /* Clear ops_coll cache so next get_ops_coll() uses new DB */
-        if (repair_ctx.ops_coll) {
-            mongoc_collection_destroy(repair_ctx.ops_coll);
-            repair_ctx.ops_coll = NULL;
-        }
-        ogs_info("[repair] Override test DB: %s", db_name);
-    } else {
-        repair_ctx.override_test_db[0] = '\0';
-        if (repair_ctx.ops_coll) {
-            mongoc_collection_destroy(repair_ctx.ops_coll);
-            repair_ctx.ops_coll = NULL;
-        }
-        ogs_info("[repair] Override test DB cleared");
-    }
 }
 
 /*
@@ -485,7 +435,7 @@ static int read_target_state(const ocs_repair_plan_t *plan,
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            get_effective_test_db() ? get_effective_test_db() : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
             plan->target.collection);
     if (!coll) return OGS_ERROR;
 
@@ -538,7 +488,7 @@ static ocs_repair_apply_result_t cas_apply(const ocs_repair_plan_t *plan)
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            get_effective_test_db() ? get_effective_test_db() : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
             plan->target.collection);
     if (!coll) return OCS_REPAIR_APPLY_ERROR;
 
@@ -630,7 +580,7 @@ static int write_audit_event(const ocs_repair_plan_t *plan,
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            get_effective_test_db() ? get_effective_test_db() : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
             "ocs_events");
     if (!coll) return OGS_ERROR;
 
@@ -1054,331 +1004,3 @@ const char *ocs_repair_verify_result_name(ocs_repair_verify_result_t r)
     }
 }
 
-/* ────────────────────────────────────────────────────────────────────
- * HTTP endpoint: GET /repair-apply
- *
- * Generate plan from anomaly, set eligibility, apply repair.
- * Query params: anomaly-id (required), test_db (optional)
- * ──────────────────────────────────────────────────────────────────── */
-size_t ocs_dump_repair_apply(struct MHD_Connection *connection,
-        char *buf, size_t buflen, size_t page, size_t page_size)
-{
-    if (!buf || buflen == 0) return 0;
-
-    const char *anomaly_id = NULL;
-    const char *test_db = NULL;
-
-    if (connection) {
-        anomaly_id = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "anomaly-id");
-        test_db = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "test_db");
-    }
-    if (anomaly_id && !*anomaly_id) anomaly_id = NULL;
-    if (test_db && !*test_db) test_db = NULL;
-
-    if (!anomaly_id) {
-        const char *err = "{\"error\":\"anomaly-id required\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    if (!test_db) {
-        const char *err = "{\"error\":\"test_db required for qualification apply\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Set override_test_db so engine operations go to qualification DB */
-    ocs_repair_engine_set_override_test_db(test_db);
-    ocs_repair_engine_set_test_mode(true);
-
-    /* Look up anomaly from history */
-    ocs_recon_anomaly_history_t anomaly;
-    int rc = ocs_recon_history_get_by_anomaly_id_db(anomaly_id, &anomaly, test_db);
-    if (rc != OGS_OK) {
-        ocs_repair_engine_set_test_mode(false);
-        ocs_repair_engine_set_override_test_db(NULL);
-        char err[256];
-        snprintf(err, sizeof(err),
-                "{\"error\":\"anomaly_not_found\",\"anomaly_id\":\"%s\"}", anomaly_id);
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Generate plan */
-    ocs_repair_plan_t plan;
-    rc = ocs_repair_generate_plan(&anomaly, &plan);
-    if (rc != OGS_OK) {
-        ocs_repair_engine_set_test_mode(false);
-        ocs_repair_engine_set_override_test_db(NULL);
-        const char *err = "{\"error\":\"no_safe_repair\",\"message\":\"action_from_anomaly returned NO_SAFE_REPAIR\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Set eligibility for qualification test */
-    plan.confidence = OCS_REPAIR_CONFIDENCE_PROVEN;
-    plan.exec_safety = OCS_REPAIR_EXEC_SAFE_AUTO;
-    plan.automatic_allowed = true;
-    plan.manual_allowed = true;
-
-    /* Set target: reservation document */
-    strncpy(plan.target.collection, "ocs_reservations",
-            sizeof(plan.target.collection) - 1);
-    strncpy(plan.target.document_id, "filter-based",
-            sizeof(plan.target.document_id) - 1);
-
-    /* Build expected_before/desired_after from anomaly context */
-    snprintf(plan.expected_before, sizeof(plan.expected_before),
-            "{\"imsi\":\"%s\",\"session_id\":\"%s\",\"state\":\"active\"}",
-            anomaly.imsi, anomaly.session_id);
-    snprintf(plan.desired_after, sizeof(plan.desired_after),
-            "{\"state\":\"released\"}");
-
-    /* Recompute operation ID with updated fields */
-    ocs_repair_compute_operation_id(&plan,
-            plan.repair_operation_id, sizeof(plan.repair_operation_id));
-
-    /* Apply (uses override_test_db for all operations) */
-    ocs_repair_apply_result_t apply_result;
-    rc = ocs_repair_apply(&plan, &apply_result);
-
-    /* Restore engine state */
-    ocs_repair_engine_set_test_mode(false);
-    ocs_repair_engine_set_override_test_db(NULL);
-
-    /* Build JSON response */
-    cJSON *json = cJSON_CreateObject();
-    cJSON_AddStringToObject(json, "anomaly_id", anomaly_id);
-    cJSON_AddStringToObject(json, "repair_operation_id",
-            plan.repair_operation_id);
-    cJSON_AddStringToObject(json, "action_type",
-            ocs_repair_action_type_name(plan.action_type));
-    cJSON_AddStringToObject(json, "confidence",
-            ocs_repair_confidence_name(plan.confidence));
-    cJSON_AddStringToObject(json, "exec_safety",
-            ocs_repair_exec_safety_name(plan.exec_safety));
-    cJSON_AddStringToObject(json, "apply_result",
-            ocs_repair_apply_result_name(apply_result));
-    cJSON_AddBoolToObject(json, "apply_ok",
-            rc == OGS_OK && apply_result == OCS_REPAIR_APPLY_OK);
-    cJSON_AddBoolToObject(json, "already_applied",
-            apply_result == OCS_REPAIR_APPLY_ALREADY_APPLIED);
-    cJSON_AddStringToObject(json, "expected_before", plan.expected_before);
-    cJSON_AddStringToObject(json, "desired_after", plan.desired_after);
-    cJSON_AddStringToObject(json, "test_db", test_db);
-
-    char *json_str = cJSON_PrintUnformatted(json);
-    cJSON_Delete(json);
-
-    size_t len = strlen(json_str);
-    if (len >= buflen) len = buflen - 1;
-    memcpy(buf, json_str, len);
-    buf[len] = '\0';
-    cJSON_free(json_str);
-
-    return len;
-}
-
-/* ────────────────────────────────────────────────────────────────────
- * HTTP endpoint: GET /repair-verify
- *
- * Verify repair: read target, compare with desired_after.
- * Query params: anomaly-id (required), test_db (required for qualification)
- * ──────────────────────────────────────────────────────────────────── */
-size_t ocs_dump_repair_verify(struct MHD_Connection *connection,
-        char *buf, size_t buflen, size_t page, size_t page_size)
-{
-    if (!buf || buflen == 0) return 0;
-
-    const char *anomaly_id = NULL;
-    const char *test_db = NULL;
-
-    if (connection) {
-        anomaly_id = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "anomaly-id");
-        test_db = MHD_lookup_connection_value(connection,
-                MHD_GET_ARGUMENT_KIND, "test_db");
-    }
-    if (anomaly_id && !*anomaly_id) anomaly_id = NULL;
-    if (test_db && !*test_db) test_db = NULL;
-
-    if (!anomaly_id) {
-        const char *err = "{\"error\":\"anomaly-id required\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    if (!test_db) {
-        const char *err = "{\"error\":\"test_db required for qualification verify\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Set override_test_db so engine reads from qualification DB */
-    ocs_repair_engine_set_override_test_db(test_db);
-    ocs_repair_engine_set_test_mode(true);
-
-    /* Look up anomaly from history */
-    ocs_recon_anomaly_history_t anomaly;
-    int rc = ocs_recon_history_get_by_anomaly_id_db(anomaly_id, &anomaly, test_db);
-    if (rc != OGS_OK) {
-        ocs_repair_engine_set_test_mode(false);
-        ocs_repair_engine_set_override_test_db(NULL);
-        char err[256];
-        snprintf(err, sizeof(err),
-                "{\"error\":\"anomaly_not_found\",\"anomaly_id\":\"%s\"}", anomaly_id);
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Generate plan (same as apply) */
-    ocs_repair_plan_t plan;
-    rc = ocs_repair_generate_plan(&anomaly, &plan);
-    if (rc != OGS_OK) {
-        ocs_repair_engine_set_test_mode(false);
-        ocs_repair_engine_set_override_test_db(NULL);
-        const char *err = "{\"error\":\"no_safe_repair\"}";
-        size_t len = strlen(err);
-        if (len >= buflen) len = buflen - 1;
-        memcpy(buf, err, len);
-        buf[len] = '\0';
-        return len;
-    }
-
-    /* Set same target as apply */
-    strncpy(plan.target.collection, "ocs_reservations",
-            sizeof(plan.target.collection) - 1);
-    strncpy(plan.target.document_id, "filter-based",
-            sizeof(plan.target.document_id) - 1);
-    snprintf(plan.expected_before, sizeof(plan.expected_before),
-            "{\"imsi\":\"%s\",\"session_id\":\"%s\",\"state\":\"active\"}",
-            anomaly.imsi, anomaly.session_id);
-    snprintf(plan.desired_after, sizeof(plan.desired_after),
-            "{\"state\":\"released\"}");
-    ocs_repair_compute_operation_id(&plan,
-            plan.repair_operation_id, sizeof(plan.repair_operation_id));
-
-    /* Verify: read target by filter, compare with desired_after */
-    ocs_repair_verify_result_t verify_result = OCS_REPAIR_VERIFY_ERROR;
-
-    const char *eff_db = get_effective_test_db();
-    mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
-    mongoc_collection_t *coll = mongoc_client_get_collection(
-            client,
-            eff_db ? eff_db : "open5gs",
-            plan.target.collection);
-
-    if (coll && plan.expected_before[0] && plan.desired_after[0]) {
-        bson_error_t error;
-        /* Build identify filter: expected_before WITHOUT state field.
-         * After apply, state changed, so we filter by imsi+session_id only. */
-        bson_t *full_filter = bson_new_from_json(
-                (const uint8_t *)plan.expected_before, -1, &error);
-        bson_t *filter = bson_new();
-        if (full_filter) {
-            bson_iter_t iter;
-            if (bson_iter_init(&iter, full_filter)) {
-                while (bson_iter_next(&iter)) {
-                    const char *key = bson_iter_key(&iter);
-                    if (strcmp(key, "state") != 0) {
-                        bson_append_value(filter, key, -1, bson_iter_value(&iter));
-                    }
-                }
-            }
-            bson_destroy(full_filter);
-        }
-        if (filter) {
-            mongoc_cursor_t *cursor = mongoc_collection_find_with_opts(
-                    coll, filter, NULL, NULL);
-            const bson_t *doc = NULL;
-            if (mongoc_cursor_next(cursor, &doc) && doc) {
-                char *current_json = bson_as_canonical_extended_json(doc, NULL);
-                if (current_json) {
-                    /* Extract state field for comparison */
-                    bson_iter_t iter;
-                    if (bson_iter_init_find(&iter, doc, "state")) {
-                        const char *cur_state = bson_iter_utf8(&iter, NULL);
-                        /* Parse desired_after to get expected state */
-                        bson_t *desired = bson_new_from_json(
-                                (const uint8_t *)plan.desired_after, -1, NULL);
-                        if (desired) {
-                            bson_iter_t diter;
-                            if (bson_iter_init_find(&diter, desired, "state")) {
-                                const char *exp_state = bson_iter_utf8(&diter, NULL);
-                                if (cur_state && exp_state &&
-                                    strcmp(cur_state, exp_state) == 0) {
-                                    verify_result = OCS_REPAIR_VERIFY_OK;
-                                    /* Update operation to VERIFIED */
-                                    char now[32];
-                                    iso8601_now(now, sizeof(now));
-                                    update_op_state(plan.repair_operation_id,
-                                            OCS_REPAIR_OP_VERIFIED, now, NULL);
-                                } else {
-                                    verify_result = OCS_REPAIR_VERIFY_MISMATCH;
-                                }
-                            }
-                            bson_destroy(desired);
-                        }
-                    }
-                    bson_free(current_json);
-                }
-            } else {
-                /* No document found — state already changed or missing */
-                verify_result = OCS_REPAIR_VERIFY_MISMATCH;
-            }
-            mongoc_cursor_destroy(cursor);
-            bson_destroy(filter);
-        }
-        mongoc_collection_destroy(coll);
-    }
-
-    /* Restore engine state */
-    ocs_repair_engine_set_test_mode(false);
-    ocs_repair_engine_set_override_test_db(NULL);
-
-    /* Build JSON response */
-    cJSON *json = cJSON_CreateObject();
-    cJSON_AddStringToObject(json, "anomaly_id", anomaly_id);
-    cJSON_AddStringToObject(json, "repair_operation_id",
-            plan.repair_operation_id);
-    cJSON_AddStringToObject(json, "verify_result",
-            ocs_repair_verify_result_name(verify_result));
-    cJSON_AddBoolToObject(json, "verified",
-            verify_result == OCS_REPAIR_VERIFY_OK);
-    cJSON_AddStringToObject(json, "desired_after", plan.desired_after);
-    cJSON_AddStringToObject(json, "test_db", test_db);
-
-    char *json_str = cJSON_PrintUnformatted(json);
-    cJSON_Delete(json);
-
-    size_t len = strlen(json_str);
-    if (len >= buflen) len = buflen - 1;
-    memcpy(buf, json_str, len);
-    buf[len] = '\0';
-    cJSON_free(json_str);
-
-    return len;
-}
