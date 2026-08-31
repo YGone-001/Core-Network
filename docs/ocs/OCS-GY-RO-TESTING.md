@@ -2475,16 +2475,16 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 
 | 指标 | 值 |
 |------|-----|
-| Unique CURRENT regression suites | 29 |
-| CURRENT assertions | 376 |
-| PASS | 376 |
+| Unique CURRENT regression suites | 30 |
+| CURRENT assertions | 400 |
+| PASS | 400 |
 | FAIL | 0 |
 | TIMEOUT | 0 |
 | NONZERO EXIT | 0 |
 | PRE_FIX suites | 3 (no assertions) |
 | MIXED suites (PRE_FIX + CURRENT) | 3 |
 
-**注：** Phase 34.7 逐 suite 实测：29 CURRENT suites 含 376 CURRENT 断言。3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。3 MIXED suites 的 PRE_FIX cases 已排除。
+**注：** Phase 34.8 逐 suite 实测：30 CURRENT suites 含 400 CURRENT 断言。3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。3 MIXED suites 的 PRE_FIX cases 已排除。
 
 Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。Phase 34.7 修正：仅计 CURRENT/POST_FIX_REGRESSION assertions。Phase 34.7 scan-overlap 更新：5→7 断言（新增 C_ACCEPTED + endpoint check）。
 
@@ -2521,4 +2521,5 @@ Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。P
 | test-ro-capacity-concurrency.sh | 4 | 1 | C1 = PRE_FIX |
 | test-sms-event-safety.sh | 21 | 2 | T3 = PRE_FIX |
 | test-scan-overlap.sh | 7 | 0 | Phase 34.7: deterministic scan overlap (A/B/C workers + endpoint) |
-| **Total** | **376** | **5** | |
+| test-repair-qualification.sh | 24 | 0 | Phase 34.8: controlled repair lifecycle (apply/verify/idempotency/guard) |
+| **Total** | **400** | **5** | |
