@@ -127,6 +127,11 @@ int ocs_initialize(void)
     /* Test-only: concurrent scan overlap test endpoint */
     ogs_metrics_register_custom_ep_conn(ocs_dump_scan_overlap_test, "/reconciliation/scan-overlap-test");
 
+    /* Phase 34.8: controlled repair qualification endpoints */
+    ocs_repair_engine_init(true, NULL);  /* production_disabled=true */
+    ogs_metrics_register_custom_ep_conn(ocs_dump_repair_apply, "/repair-apply");
+    ogs_metrics_register_custom_ep_conn(ocs_dump_repair_verify, "/repair-verify");
+
     /* Session lifecycle: init config and register endpoint */
     ocs_session_lifecycle_init();
 

@@ -217,6 +217,12 @@ int ocs_repair_engine_init(bool production_disabled, const char *test_db);
 bool ocs_repair_is_apply_allowed(void);
 void ocs_repair_engine_term(void);
 
+/* Test mode: bypass production guard for qualification endpoints */
+void ocs_repair_engine_set_test_mode(bool enabled);
+
+/* Override test_db: redirect operations to a different DB (for endpoint use) */
+void ocs_repair_engine_set_override_test_db(const char *db_name);
+
 /*
  * Generate a repair plan from an anomaly.
  * Does NOT write to any collection.
@@ -292,6 +298,26 @@ const char *ocs_repair_action_type_name(ocs_repair_action_type_t a);
 const char *ocs_repair_op_state_name(ocs_repair_op_state_t s);
 const char *ocs_repair_apply_result_name(ocs_repair_apply_result_t r);
 const char *ocs_repair_verify_result_name(ocs_repair_verify_result_t r);
+
+/*
+ * HTTP endpoint: POST /repair-apply
+ *
+ * Generates plan from anomaly, sets eligibility, applies repair.
+ * Query params: anomaly-id (required), test_db (required for production guard)
+ * Returns JSON with apply result.
+ */
+size_t ocs_dump_repair_apply(struct MHD_Connection *connection,
+        char *buf, size_t buflen, size_t page, size_t page_size);
+
+/*
+ * HTTP endpoint: POST /repair-verify
+ *
+ * Verifies repair: reads target, compares with desired_after.
+ * Query params: anomaly-id (required), test_db (required for production guard)
+ * Returns JSON with verify result.
+ */
+size_t ocs_dump_repair_verify(struct MHD_Connection *connection,
+        char *buf, size_t buflen, size_t page, size_t page_size);
 
 #ifdef __cplusplus
 }
