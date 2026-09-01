@@ -12,7 +12,7 @@ The OCS Reconciliation Engine is a **read-only** auditing layer that performs de
 
 ## Architecture
 
-The reconciliation engine uses a unified Phase 34 reconciliation framework:
+The reconciliation engine uses a unified reconciliation framework:
 
 - **Subscriber scan**: Per-subscriber consistency checks (balance, sessions, reservations, usage, events)
 - **Global scan**: Cross-subscriber checks (orphan reservations, orphan usage)
@@ -163,9 +163,9 @@ Total: 13 types (9 Ro Voice + 4 SMS)
 - RO_SMS_BALANCE_USAGE_MISMATCH (SR1)
 - RO_SMS_BALANCE_INVARIANT_VIOLATION (SR2)
 
-### New Types Introduced in Phase 34.4
+### Ro Voice / SMS Deep Reconciliation Types
 
-Phase 34.4 introduced 10 new anomaly types:
+10 anomaly types introduced for Ro Voice and SMS deep reconciliation:
 
 **Ro Voice (8 new):**
 - RO_VOICE_RESERVED_AGGREGATE_MISMATCH (RV1)
@@ -181,9 +181,9 @@ Phase 34.4 introduced 10 new anomaly types:
 - RO_SMS_BALANCE_USAGE_MISMATCH (SR1)
 - RO_SMS_BALANCE_INVARIANT_VIOLATION (SR2)
 
-### Pre-Existing Types (Before Phase 34.4)
+### Pre-Existing Types
 
-3 types existed before Phase 34.4:
+3 types existed before Ro Voice / SMS deep reconciliation:
 - RO_VOICE_NEGATIVE_USAGE
 - DUPLICATE_SMS_CHARGE_EVENT
 - ORPHAN_SMS_USAGE
@@ -385,18 +385,18 @@ WHERE charging_type = "sms_event" AND cc_request_type = "EVENT"
 
 ```bash
 # Run full test suite (isolated test DB: open5gs_reconciliation_test)
-bash misc/tools/test-reconciliation.sh
+bash misc/tools/ocs/test-reconciliation.sh
 
 # Ro Voice reconciliation (RV1-RV9)
-bash misc/tools/test-reconciliation-ro-voice.sh
+bash misc/tools/ocs/test-reconciliation-ro-voice.sh
 
 # SMS reconciliation (SR1-SR2)
-bash misc/tools/test-reconciliation-sms.sh
+bash misc/tools/ocs/test-reconciliation-sms.sh
 
 # Gy reconciliation (CCR-I/U/T anomaly detection)
-bash misc/tools/test-reconciliation-gy-ccri.sh
-bash misc/tools/test-reconciliation-gy-ccru.sh
-bash misc/tools/test-reconciliation-gy-ccrt.sh
+bash misc/tools/ocs/test-reconciliation-gy-ccri.sh
+bash misc/tools/ocs/test-reconciliation-gy-ccru.sh
+bash misc/tools/ocs/test-reconciliation-gy-ccrt.sh
 
 # Per-subscriber (production)
 curl -s "http://127.0.0.17:9090/reconciliation?imsi=001" | jq .
@@ -462,5 +462,5 @@ Each anomaly document includes:
 
 ## Future Work
 
-- Phase 34.5: Repair workflow for historical gaps
+- Repair workflow for historical gaps
 - Production periodic reconciliation (currently disabled)

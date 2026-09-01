@@ -62,14 +62,14 @@ Ro SMS event charging:
 | OCS Metrics HTTP | `127.0.0.17:9090` |
 | SMF Diameter | `10.10.0.139:3890` |
 | S-CSCF Diameter | `10.10.0.139:3870` |
-| MongoDB | `mongodb://localhost/open5gs` |
+| MongoDB | `mongodb://localhost/xcloud` |
 
 ---
 
 ## 3. OCS 配置（ocs.yaml）
 
 ```yaml
-db_uri: mongodb://localhost/open5gs
+db_uri: mongodb://localhost/xcloud
 
 logger:
   file:
@@ -323,7 +323,7 @@ curl -s http://127.0.0.17:9090/ocs-info | jq .
 grep "CONNECTED TO" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
 
 # 5. 检查 MongoDB
-mongosh open5gs --eval 'db.ocs_subscribers.countDocuments()'
+mongosh xcloud --eval 'db.ocs_subscribers.countDocuments()'
 ```
 
 预期输出：
@@ -588,7 +588,7 @@ APN 门禁控制哪些 APN 的 session 可以被 lifecycle cleanup。v2 为每�
 
 ### 手动单 Session 清理（allow_manual_cleanup）
 
-当 `allow_manual_cleanup: true` 时，可使用 `misc/tools/ocs-session-cleanup.js` 对单个 session 执行手动安全清理。该工具采用 plan/apply 两阶段流程：
+当 `allow_manual_cleanup: true` 时，可使用 `misc/tools/ocs/ocs-session-cleanup.js` 对单个 session 执行手动安全清理。该工具采用 plan/apply 两阶段流程：
 
 1. **Plan 阶段**：严格只读（零数据库写入），分析 session 状态，输出 `plan_hash`（SHA-256）和 `plan_token`（无状态快照 Token）。
 2. **Apply 阶段**：携带 `plan_hash` 和 `plan_token`，验证数据库状态未变化后执行清理操作（关闭 reservation、更新余额、关闭 session、写审计事件）。
@@ -668,7 +668,7 @@ ocs:
       allow_manual_cleanup: true   # 启用手动清理 CLI 工具
 ```
 
-详细用法参见 `misc/tools/README-OCS.md` 中的 `ocs-session-cleanup.js` 章节。
+详细用法参见 `misc/tools/ocs/README-OCS.md` 中的 `ocs-session-cleanup.js` 章节。
 
 ### Session 新鲜度分类
 
@@ -703,9 +703,9 @@ scanner 根据 session 最后活动时间将 active session 分为四类：
 4. periodic_scan=true 时按 scan_interval 周期扫描（当前建议保持 false）
 ```
 
-### Phase 33.3：周期扫描与自动清理
+### 周期扫描与自动清理
 
-Phase 33.3 在原有 session lifecycle scanner 基础上新增周期扫描（periodic scan）和自动清理（auto-cleanup）能力。默认全部关闭，需显式启用。
+在原有 session lifecycle scanner 基础上新增周期扫描（periodic scan）和自动清理（auto-cleanup）能力。默认全部关闭，需显式启用。
 
 #### 新增配置字段
 
@@ -726,7 +726,7 @@ ocs:
       fui_grace_timeout: 300
       scan_interval: 600
 
-      # --- Phase 33.3 新增字段 ---
+      # --- 周期扫描与自动清理字段 ---
       auto_cleanup_enabled: false        # 启用周期自动清理
       auto_cleanup_safe: true            # 允许 SAFE 级别自动清理
       auto_cleanup_session_only: true    # 允许 SESSION_ONLY 级别自动清理
@@ -753,7 +753,7 @@ ocs:
 | `closing_recovery_timeout` | 300 | 上次清理中断后（OCS 重启），等待此秒数后才恢复清理该 session |
 | `consecutive_stale_scans_required` | 2 | session 必须连续被判定为 stale 的扫描次数，才允许成为自动清理候选 |
 
-#### 连续 Stale 确认机制（Phase 33.5）
+#### 连续 Stale 确认机制
 
 为防止因网络抖动或临时延迟导致正常 session 被误清理，lifecycle scanner 要求 session 必须连续多轮被判定为 STALE/VERY_STALE 后，才允许成为自动清理候选。
 
@@ -895,7 +895,7 @@ session_lifecycle:
 
 即使 `auto_cleanup_safe` 和 `auto_cleanup_session_only` 默认为 true，由于 `auto_cleanup_enabled` 和 `periodic_scan` 默认为 false，自动清理不会执行。启用前必须显式打开四道门控。
 
-### Phase 33.8：Orphan Reservation Reconciliation
+### Orphan Reservation Reconciliation
 
 当 SMF/PGW-C 异常断开（进程崩溃、网络中断）时，OCS 可能残留一个 active reservation，但 balance.data_reserved 已被 CCR-T 流程清零（reservation 未反映在 balance 中）。这种 reservation 称为 **orphan reservation**。
 
@@ -1023,12 +1023,12 @@ subscriber_active_reserved_sum
 
 # 2. 执行 Plan（只读预览）
 OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 
 # 3. 确认后执行 Apply
 OCS_SESSION_ID="<session_id>" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 
 # 4. 恢复安全配置
 # 修改 ocs.yaml: allow_orphan_reconciliation: false
@@ -1080,7 +1080,7 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 \
 
 ### 使用方法
 
-详见 `misc/tools/README-OCS.md` 的 "Retroactive 审计补录" 章节。
+详见 `misc/tools/ocs/README-OCS.md` 的 "Retroactive 审计补录" 章节。
 
 ### 约束
 
@@ -1216,7 +1216,7 @@ Each step is idempotent:
 
 ## 29. Billing Reconciliation Engine
 
-Phase 34.1 引入只读 Reconciliation Engine，对 subscriber / balance / reservation / session / usage / event 进行一致性检查。
+只读 Reconciliation Engine，对 subscriber / balance / reservation / session / usage / event 进行一致性检查。
 
 ### HTTP API
 

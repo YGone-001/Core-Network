@@ -588,7 +588,7 @@ ocs-ro-path.c (Ro specific)
 
 ### 1. 是否建议现在进入 Ro
 
-**是。** OCS Gy 已稳定（Phase 1~20 完成），当前是扩展 Ro 的合适时机。Kamailio S-CSCF 侧 Ro 框架已就绪（`ims_charging.so` 已加载），只需启用配置。
+**是。** OCS Gy 已稳定，当前是扩展 Ro 的合适时机。Kamailio S-CSCF 侧 Ro 框架已就绪（`ims_charging.so` 已加载），只需启用配置。
 
 ### 2. 推荐代码组织方案
 

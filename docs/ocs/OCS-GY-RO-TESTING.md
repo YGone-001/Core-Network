@@ -56,10 +56,10 @@ CONNECTED TO 'scscf.ims.mnc001.mcc417.3gppnetwork.org'
 
 ```bash
 # 使用 seed 工具初始化
-mongosh open5gs misc/tools/ocs-seed-subscriber.js
+mongosh xcloud misc/tools/ocs/ocs-seed-subscriber.js
 
 # 或手动恢复余额
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -79,7 +79,7 @@ db.ocs_balances.updateOne(
 )'
 
 # 清理旧 session/reservation
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_sessions.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
 db.ocs_reservations.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
 '
@@ -117,7 +117,7 @@ CCA-I imsi=417010000000003 apn=internet granted=10485760 validity=300 final_unit
 
 ```bash
 # 查看余额变化
-mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+mongosh xcloud --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
 
 # 查看 session
 curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&state=active" | jq .
@@ -143,7 +143,7 @@ curl -s "http://127.0.0.17:9090/session-info?imsi=417010000000003&apn=ims" | jq 
 
 ```bash
 # 设置余额为 5MB（低于单次授权 10MB）
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{data_available:NumberLong("5242880"), data_total:NumberLong("5242880"), data_used:NumberLong("0"), data_reserved:NumberLong("0"), updated_at:new Date()}}
@@ -208,7 +208,7 @@ curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&cc_request_type=UPD
 
 ```bash
 # 设置 voice_available=30
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -237,7 +237,7 @@ Ro CCA-I ... granted_seconds=30 final_unit=true final_unit_action=TERMINATE
 
 ```bash
 # 设置 voice_available=0
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -297,7 +297,7 @@ invariant_ok: true
 curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro&charging_type=sms_event" | jq '.usage_info[-1]'
 
 # MongoDB 直接查询
-mongosh open5gs --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).sort({created_at:-1}).limit(1).pretty()'
+mongosh xcloud --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).sort({created_at:-1}).limit(1).pretty()'
 ```
 
 预期字段：
@@ -316,7 +316,7 @@ charged: true
 
 ```bash
 # 设置 SMS 余额为 0
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -328,7 +328,7 @@ db.ocs_balances.updateOne(
 )'
 
 # 验证 billing-check
-mongosh open5gs misc/tools/ocs-check-billing.js
+mongosh xcloud misc/tools/ocs/ocs-check-billing.js
 
 # 从手机发送 1 条短信（预期发送失败）
 
@@ -350,7 +350,7 @@ sms_available 不为负（仍为 0）
 
 ```bash
 # 恢复 SMS 余额
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -362,7 +362,7 @@ db.ocs_balances.updateOne(
 )'
 
 # 验证
-mongosh open5gs misc/tools/ocs-check-billing.js
+mongosh xcloud misc/tools/ocs/ocs-check-billing.js
 ```
 
 ---
@@ -496,25 +496,25 @@ curl -s "http://127.0.0.17:9090/usage-info?charged=true" | jq .
 
 ```bash
 # 查看余额
-mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+mongosh xcloud --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
 
 # 查看 active session
-mongosh open5gs --eval 'db.ocs_sessions.find({imsi:"417010000000003", state:"active"}).pretty()'
+mongosh xcloud --eval 'db.ocs_sessions.find({imsi:"417010000000003", state:"active"}).pretty()'
 
 # 查看 Ro session
-mongosh open5gs --eval 'db.ocs_sessions.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
+mongosh xcloud --eval 'db.ocs_sessions.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
 
 # 查看 Ro usage
-mongosh open5gs --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({created_at:-1}).limit(10).pretty()'
+mongosh xcloud --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({created_at:-1}).limit(10).pretty()'
 
 # 查看 active reservation
-mongosh open5gs --eval 'db.ocs_reservations.find({imsi:"417010000000003", state:"active"}).pretty()'
+mongosh xcloud --eval 'db.ocs_reservations.find({imsi:"417010000000003", state:"active"}).pretty()'
 
 # 查看 tariff plan
-mongosh open5gs --eval 'db.ocs_tariff_plans.find({plan_id:"plan_default_10gb"}).pretty()'
+mongosh xcloud --eval 'db.ocs_tariff_plans.find({plan_id:"plan_default_10gb"}).pretty()'
 
 # 查看审计事件
-mongosh open5gs --eval 'db.ocs_events.find({imsi:"417010000000003"}).sort({created_at:-1}).limit(10).pretty()'
+mongosh xcloud --eval 'db.ocs_events.find({imsi:"417010000000003"}).sort({created_at:-1}).limit(10).pretty()'
 ```
 
 ---
@@ -524,7 +524,7 @@ mongosh open5gs --eval 'db.ocs_events.find({imsi:"417010000000003"}).sort({creat
 测试后恢复余额到初始状态：
 
 ```bash
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.updateOne(
   {imsi:"417010000000003"},
   {$set:{
@@ -544,13 +544,13 @@ db.ocs_balances.updateOne(
 )'
 
 # 清理 stale session/reservation
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_sessions.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
 db.ocs_reservations.updateMany({imsi:"417010000000003", state:"active"}, {$set:{state:"closed", closed_at:new Date()}});
 '
 
 # 验证
-mongosh open5gs misc/tools/ocs-check-billing.js
+mongosh xcloud misc/tools/ocs/ocs-check-billing.js
 ```
 
 ---
@@ -606,13 +606,13 @@ curl -s http://127.0.0.17:9090/metrics | grep 'ocs_gy_lifecycle_'
 
 ```bash
 # 记录扫描前的 session 数量
-mongosh open5gs --eval 'db.ocs_sessions.countDocuments({state:"active"})'
+mongosh xcloud --eval 'db.ocs_sessions.countDocuments({state:"active"})'
 
 # 重启 OCS（触发 startup_scan）
 # ...
 
 # 再次检查 session 数量（应不变）
-mongosh open5gs --eval 'db.ocs_sessions.countDocuments({state:"active"})'
+mongosh xcloud --eval 'db.ocs_sessions.countDocuments({state:"active"})'
 ```
 
 预期：dry_run=true 时，active session 数量不变，scanner 不写入任何数据。
@@ -621,7 +621,7 @@ mongosh open5gs --eval 'db.ocs_sessions.countDocuments({state:"active"})'
 
 ```bash
 # 使用 JS 审计工具扫描 stale sessions（只读）
-OCS_STALE_AFTER_SECONDS=3600 mongosh open5gs misc/tools/ocs-audit-stale-sessions.js
+OCS_STALE_AFTER_SECONDS=3600 mongosh xcloud misc/tools/ocs/ocs-audit-stale-sessions.js
 ```
 
 比较 JS 工具输出与 `/session-lifecycle-info` 的结果，确认一致性。
@@ -634,11 +634,11 @@ OCS_STALE_AFTER_SECONDS=3600 mongosh open5gs misc/tools/ocs-audit-stale-sessions
 
 ```bash
 # 获取一个 active session_id
-mongosh open5gs --eval 'db.ocs_sessions.findOne({state:"active"}, {session_id:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({state:"active"}, {session_id:1})'
 
 # Plan 模式（只读，不修改数据库）
 OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期输出：session 状态、balance 快照、reservation 列表、清理步骤预览。Plan 有效期 60 秒。
@@ -648,7 +648,7 @@ OCS_SESSION_ID="<session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
 ```bash
 # 使用 plan 输出的 session_id 执行清理
 OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：
@@ -662,7 +662,7 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" 
 ```bash
 # 对已 closed 的 session 重复执行 apply
 OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：输出 `ALREADY_CLOSED`，不修改数据库。
@@ -675,7 +675,7 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle'
 
 # 尝试清理 BLOCKED session（预期被拒绝）
 OCS_SESSION_ID="<blocked_session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：工具拒绝清理 BLOCKED session，输出 BLOCKED 原因。
@@ -689,7 +689,7 @@ OCS_SESSION_ID="<blocked_session_id>" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
 ```bash
 # 不带 OCS_ALLOW_MANUAL_OVERRIDE=1 执行
 OCS_SESSION_ID="<session_id>" OCS_PLAN=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：工具拒绝执行，提示 `allow_manual_cleanup` 未启用。
@@ -700,10 +700,10 @@ OCS_SESSION_ID="<session_id>" OCS_PLAN=1 \
 
 ```bash
 # 查看 session 的 cleanup 字段
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_token:1, cleanup_stage:1, state:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_token:1, cleanup_stage:1, state:1})'
 
 # 查看审计事件
-mongosh open5gs --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"}).sort({created_at:-1}).limit(1).pretty()'
+mongosh xcloud --eval 'db.ocs_events.find({event_type:"session_lifecycle_close"}).sort({created_at:-1}).limit(1).pretty()'
 ```
 
 预期：
@@ -718,7 +718,7 @@ Plan 严格只读（零数据库写入），生成无状态 `plan_token`。Apply
 ```bash
 # Test 1: 正常 Plan + Apply
 PLAN_OUT=$(OCS_SESSION_ID="lifecycle-test-xxx" OCS_PLAN=1 OCS_TEST_MODE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js 2>&1)
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js 2>&1)
 HASH=$(echo "$PLAN_OUT" | grep '^plan_hash:' | awk '{print $2}')
 TOKEN=$(echo "$PLAN_OUT" | grep '^plan_token:' | awk '{print $2}')
 
@@ -727,14 +727,14 @@ OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
   OCS_CONFIRM_PLAN_HASH="$HASH" \
   OCS_CONFIRM_PLAN_TOKEN="$TOKEN" \
   OCS_TEST_MODE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 
 # Test 2: 缺少 Token（预期 MISSING_PLAN_TOKEN）
 OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="lifecycle-test-xxx" \
   OCS_CONFIRM_PLAN_HASH="$HASH" \
   OCS_TEST_MODE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 
 # Test 3: 错误 Hash（预期 PLAN_HASH_MISMATCH）
 OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
@@ -742,7 +742,7 @@ OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
   OCS_CONFIRM_PLAN_HASH="0000...0000" \
   OCS_CONFIRM_PLAN_TOKEN="$TOKEN" \
   OCS_TEST_MODE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 
 # Test 4: Claim 后 APN 变化（预期 RECOVERY_BLOCKED / SESSION_APN_CHANGED）
 # 1. Claim session（Apply 成功）
@@ -810,13 +810,13 @@ OCS_SESSION_ID="lifecycle-test-xxx" OCS_APPLY=1 \
 | SAFE | 1 | 1 | 1 | 1 | 0 | 4 |
 | ORPHAN | 1 | 1 | 0 | 1 | 0 | 3 |
 
-### 12.11 审计字段对齐验证（Phase 33.11.1-R.1）
+### 12.11 审计字段对齐验证
 
 JS Manual Cleanup 与 C Lifecycle Worker 的审计字段必须一致：
 
 ```bash
 # Apply 后验证 Session 审计字段
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var s = db.ocs_sessions.findOne({session_id:"<session_id>"});
 printjson({
   cleanup_trigger: s.cleanup_trigger,      // "manual"
@@ -828,7 +828,7 @@ printjson({
 '
 
 # 验证 Event 审计字段
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var e = db.ocs_events.findOne({
   session_id:"<session_id>",
   event_type:"session_lifecycle_close"
@@ -859,7 +859,7 @@ Resume 路径同样适用：`cleanup_trigger` 从 Session 冻结字段恢复，�
 
 ---
 
-## 13. Periodic Lifecycle Auto-Cleanup 测试（Phase 33.3）
+## 13. Periodic Lifecycle Auto-Cleanup 测试
 
 ### 13.0 测试配置
 
@@ -885,7 +885,7 @@ session_lifecycle:
 
 ```bash
 # 插入测试 session 和 reservation
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-safe-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -919,13 +919,13 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balanc
 sleep 65
 
 # 检查 session 状态
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1, cleanup_stage:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1, cleanup_stage:1})'
 
 # 检查 reservation 状态
-mongosh open5gs --eval 'db.ocs_reservations.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1})'
+mongosh xcloud --eval 'db.ocs_reservations.findOne({session_id:{$regex:"lifecycle-test-auto-safe"}}, {state:1})'
 
 # 检查 lifecycle 事件
-mongosh open5gs --eval 'db.ocs_events.find({session_id:{$regex:"lifecycle-test-auto-safe"}, event_type:"session_lifecycle_close"}).pretty()'
+mongosh xcloud --eval 'db.ocs_events.find({session_id:{$regex:"lifecycle-test-auto-safe"}, event_type:"session_lifecycle_close"}).pretty()'
 
 # 检查余额已恢复
 curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {data_reserved, data_available}'
@@ -944,7 +944,7 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balanc
 
 ```bash
 # 插入无 reservation 的测试 session
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-sessiononly-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -967,7 +967,7 @@ print("created session: " + sid);
 sleep 65
 
 # 验证 session 已关闭
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-sessiononly"}}, {state:1, cleanup_stage:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-sessiononly"}}, {state:1, cleanup_stage:1})'
 
 # 验证无余额变化（SESSION_ONLY 不涉及 reservation）
 grep "periodic cleanup session_only" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
@@ -984,7 +984,7 @@ grep "periodic cleanup session_only" /usr/local/src/open5gs/install/var/log/open
 
 ```bash
 # 插入一个 data_reserved 异常的 session（与 balance 不匹配）
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-blocked-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1007,7 +1007,7 @@ print("created session: " + sid);
 sleep 65
 
 # 验证 session 仍为 active（未被清理）
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-blocked"}}, {state:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-blocked"}}, {state:1})'
 
 # 检查日志中的 BLOCKED 记录
 grep "periodic cleanup blocked\|BLOCKED" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
@@ -1024,7 +1024,7 @@ grep "periodic cleanup blocked\|BLOCKED" /usr/local/src/open5gs/install/var/log/
 
 ```bash
 # 插入最近活动的 session（last_update_at = 当前时间）
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-fresh-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1047,7 +1047,7 @@ print("created session: " + sid);
 sleep 65
 
 # 验证 session 仍为 active
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-fresh"}}, {state:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-fresh"}}, {state:1})'
 
 # 验证 candidates 计数不包含此 session
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle | {candidates, sessions_scanned}'
@@ -1064,7 +1064,7 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle |
 
 ```bash
 # 插入 2 个测试 session
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid1 = "lifecycle-test-auto-max1-" + Date.now();
 var sid2 = "lifecycle-test-auto-max2-" + Date.now();
 db.ocs_sessions.insertMany([{
@@ -1101,7 +1101,7 @@ print("created: " + sid1 + ", " + sid2);
 sleep 35
 
 # 检查：应有 1 个 closed，1 个仍 active
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var closed = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"closed"});
 var active = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"active"});
 print("closed=" + closed + " active=" + active);
@@ -1111,7 +1111,7 @@ print("closed=" + closed + " active=" + active);
 sleep 35
 
 # 验证 2 个都已 closed
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var closed = db.ocs_sessions.countDocuments({session_id:{$regex:"lifecycle-test-auto-max"}, state:"closed"});
 print("closed=" + closed);
 '
@@ -1128,7 +1128,7 @@ print("closed=" + closed);
 
 ```bash
 # 插入测试 session
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-recovery-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1155,7 +1155,7 @@ print("created session: " + sid);
 sleep 35
 
 # 验证 session 恢复完成
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-recovery"}}, {state:1, cleanup_stage:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-recovery"}}, {state:1, cleanup_stage:1})'
 ```
 
 预期：
@@ -1169,7 +1169,7 @@ mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-t
 
 ```bash
 # 插入测试 session（模拟长时间清理中）
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-auto-ccrt-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1203,7 +1203,7 @@ print("created session: " + sid);
 tail -f /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | grep -E "CCR-T|CCA-T|lifecycle|cleanup|double"
 
 # 验证结果
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-ccrt"}}, {state:1, cleanup_stage:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-ccrt"}}, {state:1, cleanup_stage:1})'
 ```
 
 预期：
@@ -1218,7 +1218,7 @@ mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-t
 
 ```bash
 # 清理测试 session
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_sessions.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
 db.ocs_reservations.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
 db.ocs_events.deleteMany({session_id:{$regex:"lifecycle-test-auto-"}});
@@ -1246,7 +1246,7 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle |
 
 ---
 
-## 14. APN 执行门禁测试（Phase 33.10）
+## 14. APN 执行门禁测试
 
 ### 14.1 测试配置
 
@@ -1266,7 +1266,7 @@ session_lifecycle:
 创建 internet APN 的 stale session，验证可以正常清理。
 
 ```bash
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-apn-gate-internet-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1286,11 +1286,11 @@ print("created session: " + sid);
 '
 
 # Plan 测试
-mongosh open5gs misc/tools/ocs-session-cleanup.js \
+mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js \
   --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_PLAN=1; var OCS_TEST_MODE=1;"
 
 # Apply 测试
-mongosh open5gs misc/tools/ocs-session-cleanup.js \
+mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js \
   --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_APPLY=1; var OCS_CONFIRM_SESSION_ID='lifecycle-test-apn-gate-internet-<TIMESTAMP>'; var OCS_TEST_MODE=1;"
 ```
 
@@ -1304,7 +1304,7 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 创建 ims APN 的 stale session，验证被 APN 门禁阻断。
 
 ```bash
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 var sid = "lifecycle-test-apn-gate-ims-" + Date.now();
 db.ocs_sessions.insertOne({
   session_id: sid,
@@ -1324,7 +1324,7 @@ print("created session: " + sid);
 '
 
 # Plan 测试
-mongosh open5gs misc/tools/ocs-session-cleanup.js \
+mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js \
   --eval "var OCS_SESSION_ID='lifecycle-test-apn-gate-ims-<TIMESTAMP>'; var OCS_PLAN=1; var OCS_TEST_MODE=1;"
 ```
 
@@ -1359,7 +1359,7 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 
 ### 14.7 测试验证状态
 
-以下测试已在 Phase 33.10 中实际运行验证：
+以下测试已实际运行验证：
 
 | 测试 | 验证方式 |
 |------|----------|
@@ -1383,7 +1383,7 @@ mongosh open5gs misc/tools/ocs-session-cleanup.js \
 
 ---
 
-## 15. Orphan Reservation Reconciliation 测试（Phase 33.8）
+## 15. Orphan Reservation Reconciliation 测试
 
 ### 14.1 测试配置
 
@@ -1407,7 +1407,7 @@ session_lifecycle:
 # 插入测试数据：subscriber + balance (data_reserved=0) + session + active reservation
 # 执行 Plan
 OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：`decision=ORPHAN_RESERVATION_RECONCILE`, `planned_released_bytes=0`
@@ -1417,7 +1417,7 @@ OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 
 ```bash
 OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="lifecycle-test-orphan-1" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：
@@ -1433,7 +1433,7 @@ OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
 # 对已处理的 session 重复 apply
 OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
   OCS_CONFIRM_SESSION_ID="lifecycle-test-orphan-1" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：`ALREADY_CLOSED`，balance_delta=0，reservation_delta=0，usage_delta=0
@@ -1449,7 +1449,7 @@ OCS_SESSION_ID="lifecycle-test-orphan-1" OCS_APPLY=1 \
 # - balance.data_reserved = 10MB (仅 FRESH session 的)
 # 验证 non_target_sum(10MB) == balance_reserved(10MB)
 OCS_SESSION_ID="lifecycle-test-orphan-partition-t02;sess1;app_gy" OCS_PLAN=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：`ORPHAN_RESERVATION_RECONCILE`，`Partition Match: true`
@@ -1460,7 +1460,7 @@ OCS_SESSION_ID="lifecycle-test-orphan-partition-t02;sess1;app_gy" OCS_PLAN=1 \
 
 ```bash
 OCS_SESSION_ID="lifecycle-test-orphan-multi" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：`BLOCKED`，`reason=DUPLICATE_ACTIVE_RESERVATION`
@@ -1475,7 +1475,7 @@ OCS_SESSION_ID="lifecycle-test-orphan-multi" OCS_PLAN=1 OCS_ALLOW_MANUAL_OVERRID
 # - non-target reservation=20MB
 # - balance.data_reserved=10MB (不匹配)
 OCS_SESSION_ID="lifecycle-test-orphan-partition-t04;sess1;app_gy" OCS_PLAN=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 预期：`BLOCKED`，`reason=SUBSCRIBER_RESERVATION_PARTITION_MISMATCH`
@@ -1520,7 +1520,7 @@ Apply 后：billing-check 恢复 true（reservation state=orphaned，不计入 a
 
 ```bash
 # 清理所有 orphan 测试数据
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_sessions.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
 db.ocs_reservations.deleteMany({session_id:{$regex:"lifecycle-test-orphan-"}});
 db.ocs_balances.deleteMany({imsi:{$regex:"lifecycle-test-orphan-"}});
@@ -1554,7 +1554,7 @@ sudo tcpdump -i any -nn -s0 -w ocs.pcap 'port 3892'
 
 ---
 
-## 16. Retroactive 审计补录测试（Phase 33.10.1）
+## 16. Retroactive 审计补录测试
 
 ### 16.1 测试配置
 
@@ -1571,18 +1571,18 @@ OCS_IMSI="417010000000001" OCS_PLAN=1 \
   OCS_BEFORE='{"data_available":137449172921}' \
   OCS_AFTER='{"data_available":137438687161}' \
   OCS_SOURCE="mongosh_direct_update" \
-  OCS_REFERENCE="phase-33.10-manual-reconciliation" \
+  OCS_REFERENCE="manual-reconciliation-audit" \
   OCS_ORIGINAL_OPERATION_TIME_KNOWN="false" \
-  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
+  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001" \
   OCS_METADATA_GAP="true" \
   OCS_METADATA_GAP_FIELDS='["version"]' \
   OCS_COMMIT_CONTEXT="cf9e42b9b" \
-  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+  mongosh xcloud misc/tools/ocs/ocs-record-manual-reconciliation-audit.js
 
 # Apply
 OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
   ... (同上参数) \
-  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+  mongosh xcloud misc/tools/ocs/ocs-record-manual-reconciliation-audit.js
 ```
 
 预期：
@@ -1622,7 +1622,7 @@ OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000002" OCS_APPLY=1 ...
 
 ### 16.6 验证状态
 
-以下测试已在 Phase 33.10.1 中实际运行验证：
+以下测试已实际运行验证：
 
 | 测试 | 结果 |
 |------|------|
@@ -1788,7 +1788,7 @@ grep 'lifecycle scan started' /var/log/open5gs/ocs.log | head -1
 
 ```bash
 # v2 marker
-mongosh open5gs --eval 'var OCS_SESSION_ID="<session_id>"; var OCS_PLAN=1; load("ocs-session-cleanup.js")'
+mongosh xcloud --eval 'var OCS_SESSION_ID="<session_id>"; var OCS_PLAN=1; load("ocs-session-cleanup.js")'
 # → [INFO] Config: enabled=true dry_run=true periodic_scan=false allow_manual_cleanup=false
 # → [ERR] Manual cleanup is disabled
 ```
@@ -2277,7 +2277,7 @@ done | sort -u
 对生产 IMSI 执行 reconciliation 前后对比 MongoDB：
 ```bash
 # Before
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_balances.findOne({imsi:"417010000000003"}).version
   db.ocs_sessions.countDocuments({imsi:"417010000000003"})
   db.ocs_reservations.countDocuments({imsi:"417010000000003"})
@@ -2289,7 +2289,7 @@ mongosh open5gs --eval '
 curl -s "http://127.0.0.17:9090/reconciliation?imsi=417010000000003" > /dev/null
 
 # After — must be identical
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_balances.findOne({imsi:"417010000000003"}).version
   db.ocs_sessions.countDocuments({imsi:"417010000000003"})
   db.ocs_reservations.countDocuments({imsi:"417010000000003"})
@@ -2322,7 +2322,7 @@ curl -s "http://127.0.0.17:9090/metrics" | grep ocs_reconciliation
 - `ocs_reconciliation_error_total`
 - `ocs_reconciliation_critical_total`
 
-### 22.7 Test Database Isolation (Phase 34.1.2)
+### 22.7 Test Database Isolation
 
 所有 Reconciliation fixture 测试使用隔离数据库 `open5gs_reconciliation_test`，通过 `?test_db=` HTTP 参数实现。
 
@@ -2331,10 +2331,10 @@ curl -s "http://127.0.0.17:9090/metrics" | grep ocs_reconciliation
 **运行测试：**
 ```bash
 # 默认使用隔离 DB
-bash misc/tools/test-reconciliation.sh
+bash misc/tools/ocs/test-reconciliation.sh
 
 # 手动指定测试 DB
-RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
+RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/ocs/test-reconciliation.sh
 ```
 
 **清理：** 测试完成后自动 `db.dropDatabase()` 删除测试数据库。
@@ -2347,7 +2347,7 @@ RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
 
 ## 23. SMS Safety Tests
 
-**脚本：** `misc/tools/test-sms-event-safety.sh`
+**脚本：** `misc/tools/ocs/test-sms-event-safety.sh`
 **Database:** `open5gs_sms_safety_test`（自动创建/清理）
 **SMS Balance:** 每个 test case 自动创建 `sms_total=100, sms_used=0, sms_available=100`
 
@@ -2362,7 +2362,7 @@ RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/test-reconciliation.sh
 | S5 | SMS 余额边界 | sms_available=1 时允许最后一条 SMS |
 
 ```bash
-bash misc/tools/test-sms-event-safety.sh
+bash misc/tools/ocs/test-sms-event-safety.sh
 ```
 
 **并发安全性说明：**
@@ -2374,7 +2374,7 @@ bash misc/tools/test-sms-event-safety.sh
 
 ## 24. SMS Reconciliation Tests
 
-**脚本：** `misc/tools/test-reconciliation-sms.sh`
+**脚本：** `misc/tools/ocs/test-reconciliation-sms.sh`
 **Database:** `open5gs_recon_sms_test`（IMSI 前缀 99999000000800）
 **隔离:** RECONCILIATION_SMS_DB 环境变量，默认 `open5gs_recon_sms_test`
 
@@ -2398,7 +2398,7 @@ bash misc/tools/test-sms-event-safety.sh
 | 14 | History Lifecycle | — | NEW→OPEN→PERSISTING→RESOLVED 状态流转 |
 
 ```bash
-bash misc/tools/test-reconciliation-sms.sh
+bash misc/tools/ocs/test-reconciliation-sms.sh
 ```
 
 **关键实现：**
@@ -2411,7 +2411,7 @@ bash misc/tools/test-reconciliation-sms.sh
 
 ## 25. Ro Voice Reconciliation Tests
 
-**脚本：** `misc/tools/test-reconciliation-ro-voice.sh`
+**脚本：** `misc/tools/ocs/test-reconciliation-ro-voice.sh`
 **Database:** `open5gs_recon_rv_test`（IMSI 前缀 99999000000500）
 **隔离:** RECONCILIATION_RV_DB 环境变量，默认 `open5gs_recon_rv_test`
 
@@ -2436,7 +2436,7 @@ bash misc/tools/test-reconciliation-sms.sh
 | 15 | History Lifecycle | — | NEW→OPEN→PERSISTING→RESOLVED 状态流转 |
 
 ```bash
-bash misc/tools/test-reconciliation-ro-voice.sh
+bash misc/tools/ocs/test-reconciliation-ro-voice.sh
 ```
 
 **关键实现：**
@@ -2469,9 +2469,9 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 
 ---
 
-## 27. Frozen Phase 34.6 Baseline
+## 27. Frozen Regression Baseline
 
-**Phase 34.7 Closure Snapshot (corrected):**
+**Current Baseline:**
 
 | 指标 | 值 |
 |------|-----|
@@ -2484,9 +2484,9 @@ bash misc/tools/test-reconciliation-ro-voice.sh
 | PRE_FIX suites | 3 (no assertions) |
 | MIXED suites (PRE_FIX + CURRENT) | 3 |
 
-**注：** Phase 34.7 逐 suite 实测：29 CURRENT suites 含 376 CURRENT 断言。3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。3 MIXED suites 的 PRE_FIX cases 已排除。
+**注：** 逐 suite 实测：29 CURRENT suites 含 376 CURRENT 断言。3 PRE_FIX suites（test-cross-path-concurrency.sh, test-ro-fault-matrix-r.sh, test-ccri-race-reproducer.sh）无断言。3 MIXED suites 的 PRE_FIX cases 已排除。
 
-Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。Phase 34.7 修正：仅计 CURRENT/POST_FIX_REGRESSION assertions。Phase 34.7 scan-overlap 更新：5→7 断言（新增 C_ACCEPTED + endpoint check）。
+历史计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。修正后仅计 CURRENT/POST_FIX_REGRESSION assertions。scan-overlap 更新：5→7 断言（新增 C_ACCEPTED + endpoint check）。
 
 逐 suite 断言分布（CURRENT only）：
 
@@ -2520,5 +2520,5 @@ Phase 34.6 原始计数 373 包含了 MIXED suites 中的 PRE_FIX assertions。P
 | test-ro-multi-session.sh | 6 | 1 | M1 = PRE_FIX |
 | test-ro-capacity-concurrency.sh | 4 | 1 | C1 = PRE_FIX |
 | test-sms-event-safety.sh | 21 | 2 | T3 = PRE_FIX |
-| test-scan-overlap.sh | 7 | 0 | Phase 34.7: deterministic scan overlap (A/B/C workers + endpoint) |
+| test-scan-overlap.sh | 7 | 0 | deterministic scan overlap (A/B/C workers + endpoint) |
 | **Total** | **376** | **5** | |

@@ -1147,7 +1147,7 @@ else if (!strcmp(key, "validity_time") &&
 
 ---
 
-## Lifecycle 审计字段对齐（Phase 33.11.1-R.1）
+## Lifecycle 审计字段对齐
 
 JS Manual Cleanup 工具（`ocs-session-cleanup.js`）与 C Lifecycle Worker 在以下审计字段上保持一致：
 
@@ -1167,7 +1167,7 @@ JS Manual Cleanup 工具（`ocs-session-cleanup.js`）与 C Lifecycle Worker 在
 - `closed_at` 记录关闭时间，`last_update_at` 保留原始业务活动时间
 
 **历史 Session 1621 审计缺口：**
-Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy` 在 Phase 33.11.1-R 中被旧版 JS 工具关闭，`last_update_at` 被覆盖为关闭时间。`cleanup_expected_last_update_at=2026-07-28T05:58:31Z` 保留了原始值。不建议手工回填。
+Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy` 被旧版 JS 工具关闭，`last_update_at` 被覆盖为关闭时间。`cleanup_expected_last_update_at=2026-07-28T05:58:31Z` 保留了原始值。不建议手工回填。
 
 ---
 

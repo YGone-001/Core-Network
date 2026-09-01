@@ -9,7 +9,7 @@ class Open5GS:
 
     def GetSubscribers(self):
         myclient = pymongo.MongoClient("mongodb://" + str(self.server) + ":" + str(self.port) + "/")
-        mydb = myclient["open5gs"]
+        mydb = myclient["xcloud"]
         mycol = mydb["subscribers"]
         subs_list = []
         for x in mycol.find():
@@ -21,7 +21,7 @@ class Open5GS:
 
     def GetSubscriber(self, imsi):
         myclient = pymongo.MongoClient("mongodb://" + str(self.server) + ":" + str(self.port) + "/")
-        mydb = myclient["open5gs"]
+        mydb = myclient["xcloud"]
         mycol = mydb["subscribers"]
         myquery = { "imsi": str(imsi)}
         mydoc = mycol.find(myquery)
@@ -31,7 +31,7 @@ class Open5GS:
 
     def AddSubscriber(self, sub_data):
         myclient = pymongo.MongoClient("mongodb://" + str(self.server) + ":" + str(self.port) + "/")
-        mydb = myclient["open5gs"]
+        mydb = myclient["xcloud"]
         mycol = mydb["subscribers"]
 
         x = mycol.insert_one(sub_data)
@@ -40,7 +40,7 @@ class Open5GS:
 
     def UpdateSubscriber(self, imsi, sub_data):
         myclient = pymongo.MongoClient("mongodb://" + str(self.server) + ":" + str(self.port) + "/")
-        mydb = myclient["open5gs"]
+        mydb = myclient["xcloud"]
         mycol = mydb["subscribers"]
         print("Attempting to update IMSI " + str(imsi))
         newvalues = { "$set": sub_data }
@@ -51,7 +51,7 @@ class Open5GS:
 
     def DeleteSubscriber(self, imsi):
         myclient = pymongo.MongoClient("mongodb://" + str(self.server) + ":" + str(self.port) + "/")
-        mydb = myclient["open5gs"]
+        mydb = myclient["xcloud"]
         mycol = mydb["subscribers"]
         myquery = { "imsi": str(imsi)}
         x = mycol.delete_many(myquery)

@@ -4,7 +4,7 @@
 
 This document defines the safety model for repairing anomalies detected by the reconciliation engine. It establishes authority hierarchy, evidence confidence, execution safety, and repairability classification for each anomaly type.
 
-**Scope:** Safety model analysis AND minimal repair engine implementation (Phase 34.6).
+**Scope:** Safety model analysis AND minimal repair engine implementation.
 
 **Repair engine:** `src/ocs/repair-engine.c` / `repair-engine.h`
 - CAS single-document apply only
@@ -267,7 +267,7 @@ If a repair requires modifying multiple documents simultaneously:
 - RESUMABLE_REPAIR_STATE_MACHINE
 - NOT_SAFE
 
-**Phase 34.5 does not implement.**
+**Current status: NOT_IMPLEMENTED.**
 
 ```
 MULTI_DOCUMENT_AUTO_REPAIR = NOT_SUPPORTED_UNTIL_PROVEN
@@ -304,7 +304,7 @@ PLANNED → APPLYING → APPLIED → VERIFIED
 - Resume / no-op
 - Before/after evidence
 
-**Phase 34.5 designs only, does not implement.**
+**Current status: Design only, not implemented.**
 
 ocs_events is retained for audit purposes only, NOT as the repair state machine.
 
@@ -344,7 +344,7 @@ Cannot attribute to specific reservation.
 
 **Decision:** `PROHIBITED`
 
-**Phase 34.3 lesson:** Metadata-only invalidation can create reserved mismatch. Any state change that affects balance invariants MUST include balance settlement.
+**Lesson learned:** Metadata-only invalidation can create reserved mismatch. Any state change that affects balance invariants MUST include balance settlement.
 
 ---
 
@@ -489,7 +489,7 @@ Cannot attribute to specific reservation.
 
 ---
 
-## 19. Repair Engine Implementation (Phase 34.6)
+## 19. Repair Engine Implementation
 
 ### 19.1 Scope
 
@@ -514,7 +514,7 @@ NOT implemented:
 |------|---------|
 | `src/ocs/repair-engine.h` | API and data structures |
 | `src/ocs/repair-engine.c` | Implementation |
-| `misc/tools/test-repair-engine.sh` | Synthetic test suite |
+| `misc/tools/ocs/test-repair-engine.sh` | Synthetic test suite |
 
 ### 19.3 ocs_repair_operations Collection
 
@@ -602,15 +602,15 @@ Tests cover:
 ---
 
 *Document created: 2026-08-21*
-*Last updated: 2026-08-26*
+*Last updated: 2026-09-01*
 *Analysis based on: source code runtime semantics, production data snapshot*
-*Repair engine implemented: Phase 34.6*
-*Review workflow implemented: Phase 34.7*
+*Repair engine implemented: August 2026*
+*Review workflow implemented: August 2026*
 *Production writes: NONE*
 
 ---
 
-## 20. Operator Review Workflow (Phase 34.7)
+## 20. Operator Review Workflow
 
 ### 20.1 Overview
 
@@ -619,8 +619,8 @@ The operator review workflow provides a stateless, read-only interface for opera
 **Implementation files:**
 - `src/ocs/repair-review.h` — Review struct, enums, API
 - `src/ocs/repair-review.c` — Review generation, formatting, HTTP endpoint
-- `misc/tools/ocs-repair-review.sh` — CLI tool
-- `misc/tools/test-repair-review.sh` — Test suite (R1-R14)
+- `misc/tools/ocs/ocs-repair-review.sh` — CLI tool
+- `misc/tools/ocs/test-repair-review.sh` — Test suite (R1-R14)
 
 ### 20.2 Recommendation Taxology
 
@@ -633,7 +633,7 @@ The operator review workflow provides a stateless, read-only interface for opera
 | `APPLICATION_MODE_UNSUPPORTED` | app_mode ≠ CAS_SINGLE |
 | `PRODUCTION_APPLY_DISABLED` | Production environment + auto-eligible path |
 
-**HIGH_CONFIDENCE semantics (Phase 34.5 frozen):**
+**HIGH_CONFIDENCE semantics (frozen):**
 - HIGH_CONFIDENCE can enter SAFE_MANUAL path → MANUAL_REVIEW_REQUIRED
 - HIGH_CONFIDENCE can enter SAFE_AUTO path → AUTO_ELIGIBLE
 - Only AMBIGUOUS/UNSAFE are rejected at confidence layer
@@ -674,7 +674,7 @@ PENDING_REVIEW → EXPIRED (TTL exceeded)
 - Review generation (read-only, stateless)
 - Approval/rejection policy evaluation (in-memory, per-invocation)
 
-**NOT SUPPORTED (Phase 34.7):**
+**NOT SUPPORTED:**
 - Approval state persistence (no MongoDB collection)
 - Durable reviewer audit trail
 - Approval authorization for later apply
@@ -738,7 +738,7 @@ All production anomalies return `NO_SAFE_REPAIR` recommendation (no PROVEN evide
 | `?automatic_allowed=true` | Synthetic: enable automatic path |
 | `?manual_allowed=true` | Synthetic: enable manual path |
 
-**CLI:** `misc/tools/ocs-repair-review.sh`
+**CLI:** `misc/tools/ocs/ocs-repair-review.sh`
 
 ```bash
 # Review specific anomaly

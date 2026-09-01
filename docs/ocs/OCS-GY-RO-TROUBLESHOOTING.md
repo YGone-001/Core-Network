@@ -21,7 +21,7 @@ Open5GS OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计
 tail -50 /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
 
 # 检查 MongoDB
-mongosh open5gs --eval 'db.runCommand({ping:1})'
+mongosh xcloud --eval 'db.runCommand({ping:1})'
 
 # 检查端口占用
 ss -lntup | grep 3892
@@ -310,8 +310,8 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billi
 ```
 
 **修复方向**：
-- 手动清理 stale reservation：`mongosh open5gs --eval 'db.ocs_reservations.updateMany({imsi:"...", state:"active"}, {$set:{state:"closed", closed_at:new Date()}})'`
-- 使用 `OCS_FIX=1 mongosh open5gs misc/tools/ocs-check-billing.js` 自动修复
+- 手动清理 stale reservation：`mongosh xcloud --eval 'db.ocs_reservations.updateMany({imsi:"...", state:"active"}, {$set:{state:"closed", closed_at:new Date()}})'`
+- 使用 `OCS_FIX=1 mongosh xcloud misc/tools/ocs/ocs-check-billing.js` 自动修复
 - 检查 OCS 日志中 CCR-T 处理是否有错误
 
 ---
@@ -329,7 +329,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billi
 
 ```bash
 # 查看余额
-mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}, {voice_total:1, voice_used:1, voice_reserved:1, voice_available:1}).pretty()'
+mongosh xcloud --eval 'db.ocs_balances.find({imsi:"417010000000003"}, {voice_total:1, voice_used:1, voice_reserved:1, voice_available:1}).pretty()'
 
 # 检查 invariant
 curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="balance_invariant")'
@@ -362,7 +362,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billi
 - `balance_invariant`：使用 `ocs-adjust-balance.js` 修正
 - `reservation_sum`：清理 stale reservation
 - `active_reservation_session`：关闭 stale session 或清理 reservation
-- 使用 `OCS_FIX=1 mongosh open5gs misc/tools/ocs-check-billing.js` 自动修复部分问题
+- 使用 `OCS_FIX=1 mongosh xcloud misc/tools/ocs/ocs-check-billing.js` 自动修复部分问题
 
 ---
 
@@ -403,7 +403,7 @@ curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq '.t
 
 ```bash
 # 直接查 MongoDB
-mongosh open5gs --eval 'db.ocs_sessions.find({interface_type:"ro"}).count()'
+mongosh xcloud --eval 'db.ocs_sessions.find({interface_type:"ro"}).count()'
 
 # 不带过滤条件查
 curl -s "http://127.0.0.17:9090/session-info" | jq '.session_info[] | select(.calling_party)'
@@ -645,7 +645,7 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balanc
 
 ```bash
 # 直接查 MongoDB
-mongosh open5gs --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).count()'
+mongosh xcloud --eval 'db.ocs_usage_records.find({charging_type:"sms_event"}).count()'
 
 # 不带过滤条件查
 curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq '.usage_info[] | select(.charging_type=="sms_event")'
@@ -713,7 +713,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billi
 curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq '.billing_check.checks[] | select(.name=="active_reservation_session")'
 
 # 直接检查 MongoDB balance
-mongosh open5gs --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
+mongosh xcloud --eval 'db.ocs_balances.find({imsi:"417010000000003"}).pretty()'
 
 # 检查 active reservations
 curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=active" | jq .
@@ -754,7 +754,7 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 
 ```bash
 # 检查 session 状态
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {state:1, cleanup_token:1, cleanup_stage:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {state:1, cleanup_token:1, cleanup_stage:1})'
 
 # 检查配置
 grep "allow_manual_cleanup" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
@@ -776,11 +776,11 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
 
 ```bash
 # 查看 stage
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_stage:1, cleanup_token:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {cleanup_stage:1, cleanup_token:1})'
 
 # 重新执行 apply（工具会根据 stage 跳过已完成步骤）
 OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" OCS_ALLOW_MANUAL_OVERRIDE=1 \
-  mongosh open5gs misc/tools/ocs-session-cleanup.js
+  mongosh xcloud misc/tools/ocs/ocs-session-cleanup.js
 ```
 
 工具是幂等的，重复 apply 会根据当前 stage 继续执行剩余步骤。
@@ -840,7 +840,7 @@ grep "dry_run\|auto_cleanup" /usr/local/src/open5gs/install/var/log/open5gs/ocs.
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
 
 # 查看 session 最后活动时间
-mongosh open5gs --eval 'db.ocs_sessions.find({state:"active"}, {session_id:1, last_update_at:1, started_at:1}).pretty()'
+mongosh xcloud --eval 'db.ocs_sessions.find({state:"active"}, {session_id:1, last_update_at:1, started_at:1}).pretty()'
 
 # 查看 BLOCKED session
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.stale_sessions[] | select(.stale_status=="BLOCKED")'
@@ -870,7 +870,7 @@ grep "max_cleanup_per_scan" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
 
 ```bash
 # 查看 stuck closing session
-mongosh open5gs --eval 'db.ocs_sessions.find({state:"closing"}, {session_id:1, cleanup_token:1, cleanup_stage:1, last_update_at:1}).pretty()'
+mongosh xcloud --eval 'db.ocs_sessions.find({state:"closing"}, {session_id:1, cleanup_token:1, cleanup_stage:1, last_update_at:1}).pretty()'
 
 # 查看 recovery 日志
 grep "lifecycle recovery\|recovering\|closing_recovery" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
@@ -940,7 +940,7 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0]
 curl -s "http://127.0.0.17:9090/reservation-info?imsi=<IMSI>&state=active" | jq .
 
 # 直接查 MongoDB
-mongosh open5gs --eval 'db.ocs_balances.find({imsi:"<IMSI>"}).pretty()'
+mongosh xcloud --eval 'db.ocs_balances.find({imsi:"<IMSI>"}).pretty()'
 ```
 
 **修复方向**：
@@ -1053,13 +1053,13 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=<IMSI>" | jq '.balance_info[0]
 
 ```bash
 # 查看所有 active reservations
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_reservations.find({imsi:"<IMSI>", state:"active"},
   {session_id:1, reserved_octets:1, created_at:1}).toArray()
 '
 
 # 查看 balance
-mongosh open5gs --eval '
+mongosh xcloud --eval '
 db.ocs_balances.findOne({imsi:"<IMSI>"},
   {data_reserved:1, data_available:1})
 '
@@ -1099,7 +1099,7 @@ db.ocs_balances.findOne({imsi:"<IMSI>"},
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '{cleanup_apn_allowlist, session_only_apn_allowlist, session_only_apn_allowlist_set, safe_cleanup_apn_allowlist, safe_cleanup_apn_allowlist_set, orphan_reconcile_apn_allowlist, orphan_reconcile_apn_allowlist_set, apn_policy_version}'
 
 # 查看 session APN
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
 ```
 
 **修复方向**：
@@ -1121,7 +1121,7 @@ mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn
 
 ```bash
 # 查看 session APN
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"},{apn:1})'
 ```
 
 **修复方向**：
@@ -1279,13 +1279,13 @@ OCS_IMSI="417010000000001" OCS_PLAN=1 \
   OCS_BEFORE='{"data_available":137449172921}' \
   OCS_AFTER='{"data_available":137438687161}' \
   OCS_SOURCE="mongosh_direct_update" \
-  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001:phase-33.10" \
-  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+  OCS_IDEMPOTENCY_KEY="manual-reconciliation-audit:417010000000001" \
+  mongosh xcloud misc/tools/ocs/ocs-record-manual-reconciliation-audit.js
 
 # Apply（写入审计 event）
 OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
   ... (同上) \
-  mongosh open5gs misc/tools/ocs-record-manual-reconciliation-audit.js
+  mongosh xcloud misc/tools/ocs/ocs-record-manual-reconciliation-audit.js
 ```
 
 **预防**：禁止直接使用 `mongosh $set` 修改余额。标准余额调整必须使用 `ocs-adjust-balance.js` 或 `ocs-reset-cycle.js`，确保审计 event 与余额变更原子一致。
@@ -1313,11 +1313,11 @@ OCS_IMSI="417010000000001" OCS_CONFIRM_IMSI="417010000000001" OCS_APPLY=1 \
 
 ---
 
-## 40. Session 1621 审计缺口（Phase 33.11.1-R 历史记录）
+## 40. Session 1621 审计缺口
 
 **问题描述：**
 
-Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy`（IMSI 417010000000003, APN ims）在 Phase 33.11.1-R 中被旧版 JS 工具关闭。
+Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy`（IMSI 417010000000003, APN ims）被旧版 JS 工具关闭。
 
 旧版 JS 工具在 Apply 时覆盖了 `last_update_at` 为关闭时间（Bug #5 JS 版本），导致原始最后活动时间丢失。
 
@@ -1338,7 +1338,7 @@ Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1784278571;1621;app_gy`（IMSI 41
 
 **修复状态：**
 
-JS 工具已修复（Phase 33.11.1-R.1）：
+JS 工具已修复：
 - 移除 close 时覆盖 `last_update_at` 的逻辑
 - 新增 `cleanup_trigger: "manual"` 写入
 - Event 新增 `trigger`、`last_activity_at`、`stale_age_seconds`、`classification`
@@ -1661,10 +1661,10 @@ curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.session_lifecycle.a
 **检查命令**：
 ```bash
 # 查看 balance sms_used
-mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {sms_used:1, sms_available:1, sms_total:1})'
+mongosh xcloud --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {sms_used:1, sms_available:1, sms_total:1})'
 
 # 查看实际 SMS usage sum
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_usage_records.aggregate([
     {$match: {imsi:"<IMSI>", charging_type:"sms_event", cc_request_type:"EVENT"}},
     {$group: {_id:null, total:{$sum:"$used_bytes"}}}
@@ -1691,7 +1691,7 @@ mongosh open5gs --eval '
 
 **检查命令**：
 ```bash
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   var b = db.ocs_balances.findOne({imsi:"<IMSI>"});
   var sum = b.sms_used.toNumber() + b.sms_available.toNumber();
   print("sms_used=" + b.sms_used.toNumber() + " sms_available=" + b.sms_available.toNumber() + " sum=" + sum + " sms_total=" + b.sms_total.toNumber());
@@ -1720,7 +1720,7 @@ mongosh open5gs --eval '
 **处理方式**：
 - 执行 reconciliation 扫描定位具体异常
 - 分析异常根因
-- **不要自动修复** — 除非后续 Repair phase 明确证明安全
+- **不要自动修复** — 除非后续 Repair 明确证明安全
 
 ---
 
@@ -1733,10 +1733,10 @@ mongosh open5gs --eval '
 **检查命令**：
 ```bash
 # 查看 balance voice_reserved
-mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_reserved:1})'
+mongosh xcloud --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_reserved:1})'
 
 # 查看 active Ro Voice reservations
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_reservations.aggregate([
     {$match: {imsi:"<IMSI>", interface_type:"ro", charging_type:"voice_time", state:"active"}},
     {$group: {_id:null, total:{$sum:"$current_reservation"}}}
@@ -1753,10 +1753,10 @@ mongosh open5gs --eval '
 **检查命令**：
 ```bash
 # 查看 balance voice_used
-mongosh open5gs --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_used:1})'
+mongosh xcloud --eval 'db.ocs_balances.findOne({imsi:"<IMSI>"}, {voice_used:1})'
 
 # 查看 committed voice usage
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_usage_records.aggregate([
     {$match: {imsi:"<IMSI>", charging_type:"voice_time", cc_request_type:"TERMINATION"}},
     {$group: {_id:null, total:{$sum:"$used_seconds"}}}
@@ -1773,10 +1773,10 @@ mongosh open5gs --eval '
 **检查命令**：
 ```bash
 # 查看 session used_seconds
-mongosh open5gs --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"}, {used_seconds:1})'
+mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<SESSION_ID>"}, {used_seconds:1})'
 
 # 查看该 session 的 usage sum
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   db.ocs_usage_records.aggregate([
     {$match: {session_id:"<SESSION_ID>", charging_type:"voice_time"}},
     {$group: {_id:null, total:{$sum:"$used_seconds"}}}
@@ -1818,7 +1818,7 @@ mongosh open5gs --eval '
 
 **检查命令**：
 ```bash
-mongosh open5gs --eval '
+mongosh xcloud --eval '
   var b = db.ocs_balances.findOne({imsi:"<IMSI>"});
   var sum = b.voice_used.toNumber() + b.voice_reserved.toNumber() + b.voice_available.toNumber();
   print("voice_used=" + b.voice_used.toNumber() + " voice_reserved=" + b.voice_reserved.toNumber() + " voice_available=" + b.voice_available.toNumber());

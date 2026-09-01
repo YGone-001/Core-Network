@@ -1,6 +1,6 @@
 # OCS Ro 测试指南
 
-> Phase 27.1 ~ 27.6 — Ro IMS 语音计费完整实现
+> Ro IMS 语音计费完整实现
 >
 > **当前状态**：Ro 已完成全部实现，包括 CCR-I/U/T、voice balance 扣减、FUI TERMINATE、
 > 0 秒余额拒绝、Ro metrics、Ro endpoints。Kamailio S-CSCF 端到端测试已通过。
@@ -25,7 +25,7 @@ OCS Ro path is implemented in `src/ocs/ocs-ro-path.c`. It detects Ro CCR by chec
 
 ## Testing Methods
 
-### Method 1: Kamailio S-CSCF with ims_charging (Phase 27.5)
+### Method 1: Kamailio S-CSCF with ims_charging
 
 The most realistic test. Enable `WITH_RO` in S-CSCF config:
 
@@ -83,10 +83,10 @@ msg.add_avp("Subscription-Id", [
 
 ```bash
 # Check Ro sessions
-mongosh open5gs --eval 'db.ocs_sessions.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
+mongosh xcloud --eval 'db.ocs_sessions.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
 
 # Check Ro usage records
-mongosh open5gs --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
+mongosh xcloud --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({created_at:-1}).limit(5).pretty()'
 ```
 
 ## Log Verification
@@ -137,14 +137,14 @@ grep -i "Ro CCR\|interface_type\|voice_time\|IMS-Information" \
 }
 ```
 
-## Limitations (Phase 27.1) — 已全部解决
+## Limitations — 已全部解决
 
-> ~~No voice balance deduction~~ → ✅ Phase 27.3 完成
-> ~~No FUI (Final Unit Indication) for voice~~ → ✅ Phase 27.4 完成
-> ~~CCR-U returns SUCCESS but no new grant~~ → ✅ Phase 27.2 完成
-> ~~No Ro metrics counters~~ → ✅ Phase 27.5 完成
-> ~~No Ro-specific endpoints~~ → ✅ Phase 27.5 完成
-> ~~No Kamailio integration yet~~ → ✅ Phase 27.1 已完成 Kamailio 集成
+> ~~No voice balance deduction~~ → ✅ 已完成
+> ~~No FUI (Final Unit Indication) for voice~~ → ✅ 已完成
+> ~~CCR-U returns SUCCESS but no new grant~~ → ✅ 已完成
+> ~~No Ro metrics counters~~ → ✅ 已完成
+> ~~No Ro-specific endpoints~~ → ✅ 已完成
+> ~~No Kamailio integration yet~~ → ✅ 已完成 Kamailio 集成
 
 ## 相关文档
 

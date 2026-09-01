@@ -1,6 +1,6 @@
 # OCS Real UE End-to-End Testing
 
-## Phase 34.9 — Real UE E2E Charging & Reconciliation Validation
+## Real UE E2E Charging & Reconciliation Validation
 
 **Date:** 2026-08-31
 **Start Time:** 2026-08-31T08:26:20Z
@@ -286,8 +286,8 @@ All anomalies: PRE_EXISTING_UNCHANGED
 
 ## Abnormal Release
 
-Not tested in this phase. Both phones maintained stable connections throughout.
-Future phases may include controlled airplane-mode tests.
+Not tested in initial validation. Both phones maintained stable connections throughout.
+Future testing may include controlled airplane-mode tests.
 
 ---
 
@@ -315,7 +315,7 @@ Future phases may include controlled airplane-mode tests.
 
 ---
 
-## Phase 34.9 Closure — Same-Session Gy Lifecycle
+## Closure — Same-Session Gy Lifecycle
 
 ### Gy002: Session `smf.epc.mnc001.mcc417.3gppnetwork.org;1788146597;90;app_gy`
 
@@ -434,11 +434,10 @@ The003→002 voice call terminated normally at16:34:24 (callee hangup). An abnor
 
 1. Abnormal release tests (Gy and Voice) require physical phone interaction — not automatable
 2. SMS direction confirmed via log correlation (SENDER charging), not via controlled two-step send
-3. Historical SR1/RV2 anomalies remain OPEN — pre-existing gaps, not caused by Phase34.9
+3. Historical SR1/RV2 anomalies remain OPEN — pre-existing gaps, not caused by real UE testing
 
 ---
 
 ## Evidence Files
 
 - OCS log: `/usr/local/src/open5gs/install/var/log/open5gs/ocs.log`
-- Diameter pcap: `/tmp/phase34.9_closure.pcap`

@@ -104,6 +104,6 @@ def _create_session_from_pdn(pdn):
 
 if __name__ == "__main__":
     myclient = pymongo.MongoClient("mongodb://localhost:27017/")
-    mydb = myclient["open5gs"]
+    mydb = myclient["xcloud"]
 
     migrate_all_subscribers(mycol=mydb["subscribers"])
