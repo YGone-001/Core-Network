@@ -441,7 +441,7 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                     if (encoded) {
             /*
              * In http.params, the CURL library automatically encodes the URL.
-             * http.headers implements open5gs to directly encode URLs.
+             * http.headers implements xcloud to directly encode URLs.
              *
              * Since it is http.headers,
              * we need to encode `v` using ogs_sbi_url_encode();
@@ -1100,7 +1100,7 @@ static void build_default_discovery_parameter(
             OpenAPI_nf_type_ToString(target_nf_type));
 
     /* Instead of Discovery-requester-nf-type,
-     * Open5GS uses User-Agent for requester-nf-type */
+     * xCloud uses User-Agent for requester-nf-type */
 
     if (discovery_option) {
         if (discovery_option->requester_nf_instance_id) {
@@ -1123,7 +1123,7 @@ static void build_default_discovery_parameter(
                 if (encoded) {
             /*
              * In http.params, the CURL library automatically encodes the URL.
-             * http.headers implements open5gs to directly encode URLs.
+             * http.headers implements xcloud to directly encode URLs.
              *
              * Since it is http.headers,
              * we need to encode `v` using ogs_sbi_url_encode();

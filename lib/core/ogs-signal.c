@@ -281,7 +281,7 @@ static void remove_sync_sigs(sigset_t *sig_mask)
 /*
  * SIGPIPE can occur if write() is called when the peer connection is closed.
  *
- * Therefore, Open5GS ignore SIGPIE signal
+ * Therefore, xCloud ignore SIGPIE signal
  *
  * See also #2411 and #2312
  */

@@ -491,7 +491,7 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
             if (v) {
             /*
              * In http.params, the CURL library automatically encodes the URL.
-             * http.headers implements open5gs to directly encode URLs.
+             * http.headers implements xcloud to directly encode URLs.
              *
              * Since it is http.params, the result is sent as is.
              */

@@ -1292,7 +1292,7 @@ bool nrf_nnrf_handle_nf_discover(
 
             /*
              * NRFs in Home PLMN are categorized into those with and without
-             * hnrf-uri. Since Open5GS includes hnrf-uri in the Discovery
+             * hnrf-uri. Since xCloud includes hnrf-uri in the Discovery
              * message, NRFs must be differentiated based on the presence or
              * absence of hnrf-uri, so the following match routine is used.
              */

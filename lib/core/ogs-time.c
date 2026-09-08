@@ -168,7 +168,7 @@ int ogs_time_from_gmt(ogs_time_t *t, struct tm *tm, int tm_usec)
 }
 
 /* RFC 5905 A.1.1, A.4
- * PFCP entity uses NTP timestamp(1900), but Open5GS uses UNIX(1970).
+ * PFCP entity uses NTP timestamp(1900), but xCloud uses UNIX(1970).
  *
  * One is the offset between the two epochs.
  * Unix uses an epoch located at 1/1/1970-00:00h (UTC) and

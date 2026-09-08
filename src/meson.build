@@ -20,9 +20,9 @@ srcinc = include_directories('.')
 package_version = 'v' + meson.project_version()
 if git.found()
     if meson.version().version_compare('>=0.47.0')
-        git_version = run_command('git', ['describe', '--abbrev=7', '--dirty=+'], check: false)
+        git_version = run_command('git', ['describe', '--tags', '--abbrev=7', '--dirty=+'], check: false)
     else
-        git_version = run_command('git', ['describe', '--abbrev=7', '--dirty=+'])
+        git_version = run_command('git', ['describe', '--tags', '--abbrev=7', '--dirty=+'])
     endif
     if git_version.returncode() == 0
         package_version = git_version.stdout().strip()

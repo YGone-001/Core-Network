@@ -26,7 +26,7 @@
 
 static void show_version(void)
 {
-    printf("Open5GS %s\n\n", OPEN5GS_VERSION);
+    printf("xCloud %s\n\n", OPEN5GS_VERSION);
 }
 
 static void show_help(const char *name)
@@ -212,7 +212,7 @@ int main(int argc, const char *const argv[])
         if (rv == OGS_RETRY)
             return EXIT_SUCCESS;
 
-        ogs_fatal("Open5GS initialization failed. Aborted");
+        ogs_fatal("xCloud initialization failed. Aborted");
         return OGS_ERROR;
     }
 
@@ -221,14 +221,14 @@ int main(int argc, const char *const argv[])
         if (rv == OGS_RETRY)
             return EXIT_SUCCESS;
 
-        ogs_fatal("Open5GS initialization failed. Aborted");
+        ogs_fatal("xCloud initialization failed. Aborted");
         return OGS_ERROR;
     }
 
     atexit(terminate);
     ogs_signal_thread(check_signal);
 
-    ogs_info("Open5GS daemon terminating...");
+    ogs_info("xCloud daemon terminating...");
 
     return OGS_OK;
 }

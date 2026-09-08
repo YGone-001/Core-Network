@@ -133,7 +133,7 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
      * This is because gNB requires the kgNB security context
      * for data connection.
      *
-     * So, in this case, Open5GS-AMF decided to send
+     * So, in this case, xCloud-AMF decided to send
      * an InitialContexSetupRequest regardless of
      * whether it received UE Context Request IE of InitialUEMessage.
      */
@@ -266,7 +266,7 @@ int nas_5gs_send_service_accept(amf_ue_t *amf_ue)
      * This is because gNB requires the kgNB security context
      * for data connection.
      *
-     * So, in this case, Open5GS-AMF decided to send
+     * So, in this case, xCloud-AMF decided to send
      * an InitialContexSetupRequest regardless of
      * whether it received UE Context Request IE of InitialUEMessage.
      */

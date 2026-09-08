@@ -109,7 +109,7 @@ static mongoc_collection_t *get_ops_coll(void)
         return repair_ctx.ops_coll;
 
     const char *db_name = repair_ctx.test_db[0] ?
-        repair_ctx.test_db : "open5gs";
+        repair_ctx.test_db : "xcloud";
 
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     if (!client) return NULL;
@@ -435,7 +435,7 @@ static int read_target_state(const ocs_repair_plan_t *plan,
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "xcloud",
             plan->target.collection);
     if (!coll) return OGS_ERROR;
 
@@ -488,7 +488,7 @@ static ocs_repair_apply_result_t cas_apply(const ocs_repair_plan_t *plan)
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "xcloud",
             plan->target.collection);
     if (!coll) return OCS_REPAIR_APPLY_ERROR;
 
@@ -580,7 +580,7 @@ static int write_audit_event(const ocs_repair_plan_t *plan,
     mongoc_client_t *client = (mongoc_client_t *)ogs_mongoc()->client;
     mongoc_collection_t *coll = mongoc_client_get_collection(
             client,
-            repair_ctx.test_db[0] ? repair_ctx.test_db : "open5gs",
+            repair_ctx.test_db[0] ? repair_ctx.test_db : "xcloud",
             "ocs_events");
     if (!coll) return OGS_ERROR;
 

@@ -847,7 +847,7 @@ size_t ocs_dump_repair_review(struct MHD_Connection *connection,
     /* Synthetic plan testing */
     if (synthetic) {
         /* Production safety: synthetic endpoint requires test_db to avoid
-         * writing test data into the production database (open5gs). */
+         * writing test data into the production database (xcloud). */
         if (!test_db) {
             ogs_warn("[repair-review] Synthetic endpoint BLOCKED: "
                      "requires test_db parameter (production safety)");

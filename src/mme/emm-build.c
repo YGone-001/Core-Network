@@ -145,7 +145,7 @@ ogs_pkbuf_t *emm_build_attach_accept(
         }
     }
 
-    /* Set T3412 : Mandatory in Open5GS */
+    /* Set T3412 : Mandatory in xCloud */
     ogs_assert(mme_self()->time.t3412.value);
     rv = ogs_nas_gprs_timer_from_sec(
             t3412_value, mme_self()->time.t3412.value);

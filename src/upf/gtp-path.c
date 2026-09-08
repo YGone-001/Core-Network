@@ -629,7 +629,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
     /*
      * Discussion #1776 was raised,
      * but we decided not to allow unspecified addresses
-     * because Open5GS has already sent interface identifiers
+     * because xCloud has already sent interface identifiers
      * in the registgration/attach process.
      *
      *
@@ -1003,10 +1003,10 @@ int upf_gtp_open(void)
 
     /*
      * On Linux, it is possible to create a persistent tun/tap
-     * interface which will continue to exist even if open5gs quit,
+     * interface which will continue to exist even if xcloud quit,
      * although this is normally not required.
      * It can be useful to set up a tun/tap interface owned
-     * by a non-root user, so open5gs can be started without
+     * by a non-root user, so xcloud can be started without
      * needing any root privileges at all.
      */
 
