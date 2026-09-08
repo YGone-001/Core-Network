@@ -889,7 +889,14 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                     param.n2smbuf =
                         ngap_build_pdu_session_resource_setup_request_transfer(
                                 sess);
-                    ogs_assert(param.n2smbuf);
+                    if (!param.n2smbuf) {
+                        ogs_error("Failed to encode N2 SM PDU for "
+                                "Session Resource Setup Request [%s]",
+                                sess->session.name);
+                        OGS_FSM_TRAN(s,
+                                smf_gsm_state_5gc_n1_n2_reject);
+                        return;
+                    }
                     smf_namf_comm_send_n1_n2_message_transfer(
                             sess, NULL, &param);
                 }
@@ -1075,6 +1082,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 diam_err = smf_gy_handle_cca_update_request(
                         sess, gy_message, pfcp_xact);
                 if (diam_err != ER_DIAMETER_SUCCESS) {
+                    e->h.sbi.state =
+                        OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED;
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
                 } else if (sess->gy.final_unit &&
                            gy_message->cca.granted.cc_total_octets_present &&
@@ -1087,6 +1096,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                      */
                     ogs_info("[Gy FUI] Balance exhausted, "
                              "triggering PFCP session deletion");
+                    e->h.sbi.state =
+                        OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED;
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
                 }
                 break;
@@ -2135,14 +2146,18 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 param.n2smbuf =
                     ngap_build_pdu_session_resource_setup_request_transfer(
                             sess);
-                ogs_assert(param.n2smbuf);
+                if (!param.n2smbuf) {
+                    ogs_error("Failed to encode N2 SM PDU for "
+                            "Session Resource Setup Request [%s]",
+                            sess->session.name);
+                    break;
+                }
 
                 param.n1n2_failure_txf_notif_uri = true;
 
                 smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
             } else {
-                ogs_fatal("Invalid state [%d]", ngap_state);
-                ogs_assert_if_reached();
+                ogs_error("Invalid state [%d]", ngap_state);
             }
             break;
 
@@ -2214,7 +2229,12 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     ngap_build_pdu_session_resource_release_command_transfer(
                         sess, SMF_NGAP_STATE_DELETE_TRIGGER_SMF_INITIATED,
                         NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
-                ogs_assert(param.n2smbuf);
+                if (!param.n2smbuf) {
+                    ogs_error("Failed to encode N2 SM PDU for "
+                            "Session Resource Release Command [%s]",
+                            sess->session.name);
+                    break;
+                }
 
     /*
      * Skip_ind is not used when changing the PDU Session Anchor.
@@ -2497,7 +2517,12 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
                                 SMF_NGAP_STATE_DELETE_TRIGGER_UE_REQUESTED,
                                 NGAP_Cause_PR_nas,
                                 NGAP_CauseNas_normal_release);
-                        ogs_assert(param.n2smbuf);
+                        if (!param.n2smbuf) {
+                            ogs_error("Failed to encode N2 SM PDU for "
+                                    "Session Resource Release Command [%s]",
+                                    sess->session.name);
+                            break;
+                        }
 
         /*
          * Skip_ind is not used when changing the PDU Session Anchor.
@@ -2784,7 +2809,14 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
                                 SMF_NGAP_STATE_DELETE_TRIGGER_PCF_INITIATED,
                                 NGAP_Cause_PR_nas,
                                 NGAP_CauseNas_normal_release);
-                        ogs_assert(param.n2smbuf);
+                        if (!param.n2smbuf) {
+                            ogs_error("Failed to encode N2 SM PDU for "
+                                    "Session Resource Release Command [%s]",
+                                    sess->session.name);
+                            OGS_FSM_TRAN(s,
+                                    smf_gsm_state_session_will_release);
+                            break;
+                        }
 
                         param.skip_ind = true;
 
@@ -2793,9 +2825,22 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
                     }
 
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_5gc_n1_n2_release);
+
+                } else if (trigger == OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED) {
+
+                    r = smf_sbi_cleanup_session(
+                            sess, stream,
+                            SMF_UECM_STATE_DEREG_BY_AMF,
+                            SMF_SBI_CLEANUP_MODE_CONTEXT_ONLY);
+                    ogs_expect(r == OGS_OK);
+                    ogs_assert(r != OGS_ERROR);
+
+                    OGS_FSM_TRAN(s,
+                            smf_gsm_state_5gc_session_will_deregister);
+
                 } else {
-                    ogs_fatal("Unknown trigger [%d]", trigger);
-                    ogs_assert_if_reached();
+                    ogs_error("Unknown trigger [%d]", trigger);
+                    OGS_FSM_TRAN(s, smf_gsm_state_session_will_release);
                 }
             }
             break;
@@ -3603,8 +3648,7 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
                             smf_gsm_state_5gc_session_will_deregister);
                 }
             } else {
-                ogs_fatal("Invalid state [%d]", ngap_state);
-                ogs_assert_if_reached();
+                ogs_error("Invalid state [%d]", ngap_state);
             }
             break;
         default:

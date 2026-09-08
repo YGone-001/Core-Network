@@ -186,7 +186,12 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
                 param.n2smbuf =
                     ngap_build_pdu_session_resource_setup_request_transfer(
                             sess);
-                ogs_assert(param.n2smbuf);
+                if (!param.n2smbuf) {
+                    ogs_error("Failed to encode N2 SM PDU for "
+                            "Session Resource Setup Request [%s]",
+                            sess->session.name);
+                    break;
+                }
 
                 param.n1n2_failure_txf_notif_uri = true;
 

@@ -165,11 +165,29 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             END
 
             if (!pcf_ue_am) {
-                ogs_error("Not found [%s]", message.h.method);
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                    &message, "Not found", message.h.method, NULL));
+                /*
+                 * Idempotent DELETE: if the resource doesn't exist
+                 * (e.g. after PCF restart), return 204 No Content
+                 * instead of 404. The desired end state is achieved.
+                 */
+                if (!strcmp(message.h.method, OGS_SBI_HTTP_METHOD_DELETE)) {
+                    ogs_sbi_message_t sendmsg;
+                    ogs_sbi_response_t *response = NULL;
+                    ogs_warn("Not found [%s], treating as success",
+                            message.h.method);
+                    memset(&sendmsg, 0, sizeof(sendmsg));
+                    response = ogs_sbi_build_response(
+                            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+                    ogs_assert(response);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_response(stream, response));
+                } else {
+                    ogs_error("Not found [%s]", message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                        &message, "Not found", message.h.method, NULL));
+                }
                 break;
             }
 
@@ -261,20 +279,36 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             DEFAULT
             END
             if (!sess) {
-                ogs_error("Not found [%s]", message.h.uri);
-            /*
-             * TS29.512
-             * 4.2.2.2 SM Policy Association establishment
-             *
-             * If the user information received within the "supi" attribute is
-             * unknown, the PCF shall reject the request with an HTTP "400 Bad
-             * Request" response message including the "cause" attribute
-             * of the ProblemDetails data structure set to "USER_UNKNOWN".
-             */
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                        &message, "Not found", message.h.uri, "USER_UNKNOWN"));
+                /*
+                 * Idempotent DELETE: if the SM policy doesn't exist
+                 * (e.g. after PCF restart), return 204 No Content
+                 * instead of 400. The desired end state is achieved.
+                 */
+                /*
+                 * 3GPP: SMF sends DELETE as POST to {uri}/delete.
+                 * Check component[2] for "delete" sub-resource.
+                 */
+                if (message.h.resource.component[2] &&
+                    !strcmp(message.h.resource.component[2],
+                        OGS_SBI_RESOURCE_NAME_DELETE)) {
+                    ogs_sbi_message_t sendmsg;
+                    ogs_sbi_response_t *response = NULL;
+                    ogs_warn("Not found [%s], treating as success",
+                            message.h.uri);
+                    memset(&sendmsg, 0, sizeof(sendmsg));
+                    response = ogs_sbi_build_response(
+                            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+                    ogs_assert(response);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_response(stream, response));
+                } else {
+                    ogs_error("Not found [%s]", message.h.uri);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                            &message, "Not found", message.h.uri,
+                            "USER_UNKNOWN"));
+                }
                 break;
             }
 

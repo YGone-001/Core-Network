@@ -28,6 +28,8 @@
 #include "pcf-sm.h"
 #include "metrics.h"
 
+#include "ogs-diameter-rx.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,6 +46,8 @@ typedef struct pcf_qos_profile_s {
     uint8_t  qos_index;
 } pcf_qos_profile_t;
 
+typedef struct fd_config_s fd_config_t;
+
 typedef struct pcf_context_s {
     ogs_list_t      pcf_ue_am_list;
 #define PCF_UE_SM_IS_LAST_SESSION(__pCF) \
@@ -57,6 +61,10 @@ typedef struct pcf_context_s {
 
     pcf_qos_profile_t  qos_profile[OGS_PCF_MAX_NUM_OF_QOS_PROFILE];
     int                num_of_qos_profile;
+
+    /* Diameter Rx configuration */
+    const char          *diam_conf_path;
+    ogs_diam_config_t   *diam_config;
 } pcf_context_t;
 
 struct pcf_ue_am_s {
@@ -190,6 +198,11 @@ struct pcf_sess_s {
 
     /* Related Context */
     ogs_pool_id_t pcf_ue_sm_id;
+
+    /* Diameter Rx session ID (from AAR) */
+#define PCF_MAX_DIAM_SID_LEN 256
+    uint8_t rx_sid[PCF_MAX_DIAM_SID_LEN];
+    uint8_t rx_sid_len;
 };
 
 typedef struct pcf_app_s {

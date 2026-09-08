@@ -23,6 +23,7 @@ pcf:
     server:
       - address: 127.0.0.13
         port: 9090
+#  freeDiameter: @sysconfdir@/freeDiameter/pcf.conf
 
 ################################################################################
 # QoS Profile Mapping (Npcf_PolicyAuthorization / TS 29.514)

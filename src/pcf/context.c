@@ -18,8 +18,10 @@
  */
 
 #include "sbi-path.h"
+#include "pcf-fd-path.h"
 
 static pcf_context_t self;
+static ogs_diam_config_t g_diam_conf;
 
 int __pcf_log_domain;
 
@@ -38,9 +40,14 @@ void pcf_context_init(void)
 {
     ogs_assert(context_initialized == 0);
 
+    /* Initial FreeDiameter Config */
+    memset(&g_diam_conf, 0, sizeof(ogs_diam_config_t));
+
     /* Initialize PCF context */
     memset(&self, 0, sizeof(pcf_context_t));
+    self.diam_config = &g_diam_conf;
 
+    ogs_log_install_domain(&__ogs_diam_domain, "diam", ogs_core()->log.level);
     ogs_log_install_domain(&__ogs_dbi_domain, "dbi", ogs_core()->log.level);
     ogs_log_install_domain(&__pcf_log_domain, "pcf", ogs_core()->log.level);
 
@@ -108,12 +115,22 @@ static void pcf_qos_profile_clear(void)
 
 static int pcf_context_prepare(void)
 {
+    self.diam_config->cnf_port = DIAMETER_PORT;
+    self.diam_config->cnf_port_tls = DIAMETER_SECURE_PORT;
+
     pcf_qos_profile_clear();
     return OGS_OK;
 }
 
 static int pcf_context_validation(void)
 {
+    if (self.diam_conf_path == NULL &&
+        (self.diam_config->cnf_diamid == NULL ||
+        self.diam_config->cnf_diamrlm == NULL ||
+        self.diam_config->cnf_addr == NULL)) {
+        ogs_warn("No pcf.freeDiameter config - Rx interface disabled");
+    }
+
     return OGS_OK;
 }
 
@@ -424,6 +441,45 @@ int pcf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(pcf_key, "metrics")) {
                     /* handle config in metrics library */
+                } else if (!strcmp(pcf_key, "freeDiameter")) {
+                    yaml_node_t *node =
+                        yaml_document_get_node(document, pcf_iter.pair->value);
+                    ogs_assert(node);
+                    if (node->type == YAML_SCALAR_NODE) {
+                        self.diam_conf_path = ogs_yaml_iter_value(&pcf_iter);
+                    } else if (node->type == YAML_MAPPING_NODE) {
+                        ogs_yaml_iter_t fd_iter;
+                        ogs_yaml_iter_recurse(&pcf_iter, &fd_iter);
+
+                        while (ogs_yaml_iter_next(&fd_iter)) {
+                            const char *fd_key = ogs_yaml_iter_key(&fd_iter);
+                            ogs_assert(fd_key);
+                            if (!strcmp(fd_key, "identity")) {
+                                self.diam_config->cnf_diamid =
+                                    ogs_yaml_iter_value(&fd_iter);
+                            } else if (!strcmp(fd_key, "realm")) {
+                                self.diam_config->cnf_diamrlm =
+                                    ogs_yaml_iter_value(&fd_iter);
+                            } else if (!strcmp(fd_key, "port")) {
+                                const char *v = ogs_yaml_iter_value(&fd_iter);
+                                if (v) self.diam_config->cnf_port = atoi(v);
+                            } else if (!strcmp(fd_key, "sec_port")) {
+                                const char *v = ogs_yaml_iter_value(&fd_iter);
+                                if (v) self.diam_config->cnf_port_tls = atoi(v);
+                            } else if (!strcmp(fd_key, "listen_on")) {
+                                self.diam_config->cnf_addr =
+                                    ogs_yaml_iter_value(&fd_iter);
+                            } else if (!strcmp(fd_key, "no_fwd")) {
+                                self.diam_config->cnf_flags.no_fwd =
+                                    ogs_yaml_iter_bool(&fd_iter);
+                            } else if (!strcmp(fd_key, "tc_timer")) {
+                                const char *v = ogs_yaml_iter_value(&fd_iter);
+                                if (v) self.diam_config->cnf_timer_tc = atoi(v);
+                            } else {
+                                ogs_warn("unknown freeDiameter key `%s`", fd_key);
+                            }
+                        }
+                    }
                 } else if (!strcmp(pcf_key, "qos_profiles")) {
                     rv = parse_qos_profiles_conf(&pcf_iter);
                     if (rv != OGS_OK) {

@@ -381,6 +381,11 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
                 &qos, true);
 
     } else {
+        if (ogs_list_empty(&sess->bearer_list)) {
+            ogs_error("[%s] bearer_list is empty, cannot build "
+                    "QosFlowSetupRequestList", sess->session.name);
+            return NULL;
+        }
         ogs_list_for_each(&sess->bearer_list, qos_flow) {
             QosFlowSetupRequestItem =
                 CALLOC(1, sizeof(struct NGAP_QosFlowSetupRequestItem));
@@ -531,6 +536,11 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
 
     } else {
         /* Default: iterate modify-list */
+        if (ogs_list_empty(&sess->qos_flow_to_modify_list)) {
+            ogs_error("[%s] qos_flow_to_modify_list is empty, cannot build "
+                    "QosFlowAddOrModifyRequestList", sess->session.name);
+            return NULL;
+        }
         ogs_list_for_each_entry(&sess->qos_flow_to_modify_list,
                                  qos_flow, to_modify_node) {
             QosFlowAddOrModifyRequestItem =

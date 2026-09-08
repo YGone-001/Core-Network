@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "pcf-fd-path.h"
 #include "metrics.h"
 
 static ogs_thread_t *thread;
@@ -60,6 +61,14 @@ int pcf_initialize(void)
     rv = pcf_sbi_open();
     if (rv != OGS_OK) return rv;
 
+    /* Initialize Diameter Rx if configured */
+    if (pcf_self()->diam_conf_path ||
+        (pcf_self()->diam_config->cnf_diamid &&
+         pcf_self()->diam_config->cnf_diamrlm)) {
+        rv = pcf_fd_init();
+        if (rv != OGS_OK) return rv;
+    }
+
     thread = ogs_thread_create(pcf_main, NULL);
     if (!thread) return OGS_ERROR;
 
@@ -100,6 +109,13 @@ void pcf_terminate(void)
     event_termination();
     ogs_thread_destroy(thread);
     ogs_timer_delete(t_termination_holding);
+
+    /* Finalize Diameter Rx if initialized */
+    if (pcf_self()->diam_conf_path ||
+        (pcf_self()->diam_config->cnf_diamid &&
+         pcf_self()->diam_config->cnf_diamrlm)) {
+        pcf_fd_final();
+    }
 
     pcf_sbi_close();
 

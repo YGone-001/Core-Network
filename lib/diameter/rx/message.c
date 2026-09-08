@@ -26,6 +26,7 @@ struct dict_object *ogs_diam_rx_application = NULL;
 
 struct dict_object *ogs_diam_rx_cmd_aar = NULL;
 struct dict_object *ogs_diam_rx_cmd_aaa = NULL;
+struct dict_object *ogs_diam_rx_cmd_rar = NULL;
 struct dict_object *ogs_diam_rx_cmd_asr = NULL;
 struct dict_object *ogs_diam_rx_cmd_asa = NULL;
 struct dict_object *ogs_diam_rx_cmd_str = NULL;
@@ -69,6 +70,7 @@ int ogs_diam_rx_init(void)
 
     CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "AA-Request", &ogs_diam_rx_cmd_aar);
     CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "AA-Answer", &ogs_diam_rx_cmd_aaa);
+    CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "Re-Auth-Request", &ogs_diam_rx_cmd_rar);
     CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "Abort-Session-Request", &ogs_diam_rx_cmd_asr);
     CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "Abort-Session-Answer", &ogs_diam_rx_cmd_asa);
     CHECK_dict_search(DICT_COMMAND, CMD_BY_NAME, "Session-Termination-Request", &ogs_diam_rx_cmd_str);

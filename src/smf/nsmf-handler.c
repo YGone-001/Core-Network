@@ -942,7 +942,14 @@ bool smf_nsmf_handle_update_sm_context(
                 ogs_pkbuf_t *n2smbuf =
                     ngap_build_pdu_session_resource_setup_request_transfer(
                             sess);
-                ogs_assert(n2smbuf);
+                if (!n2smbuf) {
+                    ogs_error("Failed to encode N2 SM PDU for "
+                            "Session Resource Setup Request [%s]",
+                            sess->session.name);
+                    ogs_assert(true ==
+                            ogs_sbi_send_http_status_no_content(stream));
+                    return false;
+                }
 
                 smf_sbi_send_sm_context_updated_data(
                         sess, stream,
@@ -2608,12 +2615,22 @@ bool smf_nsmf_handle_update_data_in_vsmf(
             param.n2smbuf =
                 ngap_build_pdu_session_resource_release_request_transfer(
                         sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Release Request [%s]",
+                        sess->session.name);
+                break;
+            }
         } else if (sess->h_smf_qos_flows_add_mod_request_list) {
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(sess,
                         qosFlowProfile->gbr_qos_flow_info ? true : false);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Modify Request [%s]",
+                        sess->session.name);
+                break;
+            }
         } else
             ogs_error("No LIST");
 

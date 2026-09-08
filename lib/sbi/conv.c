@@ -1592,21 +1592,17 @@ OpenAPI_qos_data_t *ogs_sbi_build_qos_data(ogs_pcc_rule_t *pcc_rule)
             OGS_5GC_PRE_EMPTION_ENABLED)
         QosData->arp->preempt_cap =
             OpenAPI_preemption_capability_MAY_PREEMPT;
-    else if (pcc_rule->qos.arp.pre_emption_capability ==
-            OGS_5GC_PRE_EMPTION_DISABLED)
+    else
         QosData->arp->preempt_cap =
             OpenAPI_preemption_capability_NOT_PREEMPT;
-    ogs_assert(pcc_rule->qos.arp.pre_emption_capability);
 
     if (pcc_rule->qos.arp.pre_emption_vulnerability ==
             OGS_5GC_PRE_EMPTION_ENABLED)
         QosData->arp->preempt_vuln =
             OpenAPI_preemption_vulnerability_PREEMPTABLE;
-    else if (pcc_rule->qos.arp.pre_emption_vulnerability ==
-            OGS_5GC_PRE_EMPTION_DISABLED)
+    else
         QosData->arp->preempt_vuln =
             OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE;
-    ogs_assert(pcc_rule->qos.arp.pre_emption_vulnerability);
     QosData->arp->priority_level = pcc_rule->qos.arp.priority_level;
 
     if (pcc_rule->qos.mbr.uplink)

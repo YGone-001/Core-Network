@@ -773,7 +773,13 @@ int ngap_handle_path_switch_request_transfer(
         } else {
             ogs_pkbuf_t *n2smbuf =
                 ngap_build_path_switch_request_ack_transfer(sess);
-            ogs_assert(n2smbuf);
+            if (!n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Path Switch Request ACK [%s]",
+                        sess->session.name);
+                rv = OGS_ERROR;
+                goto cleanup;
+            }
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
@@ -825,7 +831,12 @@ int ngap_handle_handover_required_transfer(
         sess->handover.data_forwarding_not_possible = true;
 
     n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
-    ogs_assert(n2smbuf);
+    if (!n2smbuf) {
+        ogs_error("Failed to encode N2 SM PDU for "
+                "Session Resource Setup Request [%s]",
+                sess->session.name);
+        goto cleanup;
+    }
 
     smf_sbi_send_sm_context_updated_data(
         sess, stream, 0, OpenAPI_ho_state_PREPARING,
@@ -1049,7 +1060,12 @@ int ngap_handle_handover_request_ack(
         }
     } else {
         ogs_pkbuf_t *n2smbuf = ngap_build_handover_command_transfer(sess);
-        ogs_assert(n2smbuf);
+        if (!n2smbuf) {
+            ogs_error("Failed to encode N2 SM PDU for "
+                    "Handover Command [%s]",
+                    sess->session.name);
+            goto cleanup;
+        }
 
         smf_sbi_send_sm_context_updated_data(
             sess, stream, 0, OpenAPI_ho_state_PREPARED,

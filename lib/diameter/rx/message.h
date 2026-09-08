@@ -53,6 +53,7 @@ extern struct dict_object *ogs_diam_rx_application;
 
 extern struct dict_object *ogs_diam_rx_cmd_aar;
 extern struct dict_object *ogs_diam_rx_cmd_aaa;
+extern struct dict_object *ogs_diam_rx_cmd_rar;
 extern struct dict_object *ogs_diam_rx_cmd_asr;
 extern struct dict_object *ogs_diam_rx_cmd_asa;
 extern struct dict_object *ogs_diam_rx_cmd_str;

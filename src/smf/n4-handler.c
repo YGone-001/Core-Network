@@ -538,7 +538,13 @@ void smf_5gc_n4_handle_session_modification_response(
                 param.n2smbuf =
                     ngap_build_pdu_session_resource_setup_request_transfer(
                             sess);
-                ogs_assert(param.n2smbuf);
+                if (!param.n2smbuf) {
+                    ogs_error("Failed to encode N2 SM PDU for "
+                            "Session Resource Setup Request [%s]",
+                            sess->session.name);
+                    ogs_pkbuf_free(param.n1smbuf);
+                    return;
+                }
 
                 smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
@@ -834,7 +840,12 @@ void smf_5gc_n4_handle_session_modification_response(
                 ngap_build_pdu_session_resource_release_command_transfer(
                     sess, SMF_NGAP_STATE_ERROR_INDICATION_RECEIVED_FROM_5G_AN,
                     NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Release (Error Indication) [%s]",
+                        sess->session.name);
+                return;
+            }
 
             param.skip_ind = true;
 
@@ -902,7 +913,13 @@ void smf_5gc_n4_handle_session_modification_response(
                 ngap_build_pdu_session_resource_release_request_transfer(
                         sess,
                         NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Release Request [%s]",
+                        sess->session.name);
+                ogs_pkbuf_free(param.n1smbuf);
+                return;
+            }
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
@@ -993,7 +1010,13 @@ void smf_5gc_n4_handle_session_modification_response(
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(
                         sess, true);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Modify Request [%s]",
+                        sess->session.name);
+                ogs_pkbuf_free(param.n1smbuf);
+                return;
+            }
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
@@ -1039,7 +1062,13 @@ void smf_5gc_n4_handle_session_modification_response(
                 ngap_build_pdu_session_resource_modify_request_transfer(
                     sess,
                     (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Modify Request (QoS) [%s]",
+                        sess->session.name);
+                ogs_pkbuf_free(param.n1smbuf);
+                return;
+            }
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
@@ -1702,7 +1731,12 @@ uint8_t smf_n4_handle_session_report_request(
             param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
             param.n2smbuf =
                 ngap_build_pdu_session_resource_setup_request_transfer(sess);
-            ogs_assert(param.n2smbuf);
+            if (!param.n2smbuf) {
+                ogs_error("Failed to encode N2 SM PDU for "
+                        "Session Resource Setup Request (Service Req) [%s]",
+                        sess->session.name);
+                return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+            }
 
             param.n1n2_failure_txf_notif_uri = true;
 

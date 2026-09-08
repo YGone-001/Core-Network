@@ -25,6 +25,7 @@ freediameter_conf = '''
     smf.conf
     pcrf.conf
     ocs.conf
+    pcf.conf
 '''.split()
 
 foreach file : freediameter_conf
