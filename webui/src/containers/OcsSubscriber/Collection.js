@@ -22,6 +22,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    status: 'all',
     document: {
       action: '',
       visible: false,
@@ -88,8 +89,12 @@ class Collection extends Component {
     this.setState({ search: e.target.value });
   }
 
+  handleStatusChange = (e) => {
+    this.setState({ status: e.target.value });
+  }
+
   handleSearchClear = (e) => {
-    this.setState({ search: '' });
+    this.setState({ search: '', status: 'all' });
   }
 
   documentHandler = {
@@ -162,13 +167,14 @@ class Collection extends Component {
   render() {
     const {
       handleSearchChange,
+      handleStatusChange,
       handleSearchClear,
       documentHandler,
       viewHandler,
       confirmHandler
     } = this;
 
-    const { search, document } = this.state;
+    const { search, status: statusFilter, document } = this.state;
     const { subscribers, status } = this.props
     const { isLoading, data } = subscribers;
 
@@ -176,7 +182,9 @@ class Collection extends Component {
       <Layout.Content>
         {Object.keys(data).length > 0 && <OcsSubscriber.Search
           onChange={handleSearchChange}
+          onStatusChange={handleStatusChange}
           value={search}
+          status={statusFilter}
           onClear={handleSearchClear} />}
         <OcsSubscriber.List
           subscribers={data}
@@ -185,6 +193,7 @@ class Collection extends Component {
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           search={search}
+          status={statusFilter}
         />
         {isLoading && <Spinner md />}
         <Blank

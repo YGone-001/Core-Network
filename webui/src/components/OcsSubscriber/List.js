@@ -32,15 +32,22 @@ const propTypes = {
   onView: PropTypes.func,
   onEdit: PropTypes.func,
   onDelete: PropTypes.func,
-  search: PropTypes.string
+  search: PropTypes.string,
+  status: PropTypes.string
 }
 
-const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) => {
+const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search, status }) => {
   function pred(s){
-    if ((s.imsi && s.imsi.indexOf(search) !== -1) ||
-      (s.msisdn && s.msisdn.indexOf(search) !== -1)){
-      return true;
-    }
+    // Filter by IMSI or MSISDN
+    const matchesSearch = !search ||
+      (s.imsi && s.imsi.indexOf(search) !== -1) ||
+      (s.msisdn && s.msisdn.indexOf(search) !== -1);
+
+    // Filter by status
+    const matchesStatus = !status || status === 'all' ||
+      (s.status || 'active') === status;
+
+    return matchesSearch && matchesStatus;
   }
   const subscriberList = subscribers
     .filter(pred)
