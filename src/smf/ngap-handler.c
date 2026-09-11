@@ -472,6 +472,9 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 
     ogs_debug("PDUSessionResourceModifyResponseTransfer");
 
+    /* N2 QoS modification complete - safe to allow new Policy Updates */
+    sess->network_qos_modify_pending = false;
+
     rv = ogs_asn_decode(
             &asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer,
             &message, sizeof(message), pkbuf);
@@ -561,6 +564,68 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 cleanup:
     ogs_asn_free(
             &asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message);
+    return rv;
+}
+
+int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
+{
+    smf_ue_t *smf_ue = NULL;
+    int rv;
+
+    NGAP_PDUSessionResourceModifyUnsuccessfulTransfer_t message;
+    NGAP_Cause_t *Cause = NULL;
+
+    ogs_assert(pkbuf);
+    ogs_assert(stream);
+
+    ogs_assert(sess);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    ogs_debug("PDUSessionResourceModifyUnsuccessfulTransfer");
+
+    /* N2 QoS modification failed - safe to allow new Policy Updates */
+    sess->network_qos_modify_pending = false;
+
+    rv = ogs_asn_decode(
+            &asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer,
+            &message, sizeof(message), pkbuf);
+    if (rv != OGS_OK) {
+        ogs_error("[%s:%d] Cannot decode NGAP message",
+                smf_ue->supi, sess->psi);
+        smf_sbi_send_sm_context_update_error_log(
+                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                "Cannot decode PDU_RES_MOD_FAIL", smf_ue->supi);
+        goto cleanup;
+    }
+
+    rv = OGS_ERROR;
+
+    Cause = message.cause;
+    if (Cause) {
+        ogs_error("[%s:%d] PDU Session Resource Modify Failed "
+                "Cause[Group:%d Cause:%d]",
+                smf_ue->supi, sess->psi,
+                Cause->present, (int)Cause->choice.radioNetwork);
+    } else {
+        ogs_error("[%s:%d] PDU Session Resource Modify Failed (no cause)",
+                smf_ue->supi, sess->psi);
+    }
+
+    /*
+     * The gNB rejected the PDU Session Modification.
+     * Simply acknowledge the receipt to AMF so the SBI connection
+     * does not time out. The QoS flow modification is abandoned.
+     */
+    ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+
+    rv = OGS_OK;
+
+cleanup:
+    ogs_asn_free(
+            &asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer,
+            &message);
     return rv;
 }
 

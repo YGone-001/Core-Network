@@ -988,6 +988,19 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
 
             /*
+             * Guard against empty qos_flow_to_modify_list.
+             * This can happen when a duplicate Policy Update arrives
+             * between the PFCP request and its response, causing
+             * smf_qos_flow_binding() to clear the list.
+             */
+            if (ogs_list_empty(&sess->qos_flow_to_modify_list)) {
+                ogs_warn("[%d] qos_flow_to_modify_list is empty "
+                        "after PFCP CREATE response (duplicate Policy Update?)",
+                        sess->psi);
+                return;
+            }
+
+            /*
              * TS24.501
              * 6.2 General on elementary 5GSM procedures
              * 6.2.1 Principles of PTI handling for 5GSM procedures
@@ -1039,6 +1052,20 @@ void smf_5gc_n4_handle_session_modification_response(
 
         if (flags & OGS_PFCP_MODIFY_NETWORK_REQUESTED) {
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+
+            /*
+             * Guard against empty qos_flow_to_modify_list.
+             * This can happen when a duplicate Policy Update arrives
+             * between the PFCP request and its response, causing
+             * smf_qos_flow_binding() to clear the list.
+             */
+            if (ogs_list_empty(&sess->qos_flow_to_modify_list)) {
+                ogs_warn("[%d] qos_flow_to_modify_list is empty "
+                        "after PFCP QOS_MODIFY response "
+                        "(duplicate Policy Update?)",
+                        sess->psi);
+                return;
+            }
 
             /*
              * TS24.501

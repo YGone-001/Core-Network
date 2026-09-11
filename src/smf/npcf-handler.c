@@ -784,6 +784,28 @@ bool smf_npcf_smpolicycontrol_handle_update_notify(
         goto cleanup;
     }
 
+    /*
+     * Drop duplicate Policy Update while a network-requested QoS
+     * modification is in flight (PFCP send → PFCP Response → N1/N2
+     * build → AMF → gNB PDU_RES_MOD_RSP/FAIL).
+     *
+     * This guard MUST be BEFORE update_authorized_pcc_rule_and_qos()
+     * to prevent the duplicate from modifying session policy state
+     * (pcc_rule, qos, media_comp) that the pending PFCP Response
+     * handler still needs to build the N1/N2 message.
+     *
+     * Without this, a duplicate arriving between PFCP request and
+     * PFCP response would clear qos_flow_to_modify_list, causing
+     * the N1/N2 build to be skipped entirely.
+     */
+    if (sess->network_qos_modify_pending) {
+        ogs_warn("[%s:%d] Drop duplicate SM Policy Update "
+                 "while network QoS modification pending",
+                 smf_ue->supi, sess->psi);
+        ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        return true;
+    }
+
     /* Update authorized PCC rule & QoS */
     update_authorized_pcc_rule_and_qos(sess, SmPolicyDecision);
 

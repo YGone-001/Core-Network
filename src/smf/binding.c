@@ -498,7 +498,18 @@ void smf_qos_flow_binding(smf_sess_t *sess)
 
     pfcp_flags = OGS_PFCP_MODIFY_NETWORK_REQUESTED;
 
-    ogs_list_init(&sess->qos_flow_to_modify_list);
+    /*
+     * If a PFCP→N2 QoS modification is already in flight, do NOT
+     * re-initialize the list.  A duplicate Policy Update would clear
+     * entries that the pending PFCP Response handler still needs to
+     * build the N1/N2 PDU Session Resource Modify Request.
+     *
+     * The existing duplicate-detection logic below (qos_flow_created,
+     * qos_presence, pf_to_add_list) will naturally skip re-adding
+     * flows that are already in the list.
+     */
+    if (!sess->network_qos_modify_pending)
+        ogs_list_init(&sess->qos_flow_to_modify_list);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++) {
         smf_bearer_t *qos_flow = NULL;
@@ -587,6 +598,15 @@ void smf_qos_flow_binding(smf_sess_t *sess)
                 ogs_assert(strcmp(qos_flow->pcc_rule.id, pcc_rule->id) == 0);
 
                 /*
+                 * Initialize pf_to_add_list BEFORE checking it.
+                 * Previously this was done after the QoS check, causing
+                 * stale packet filters from the previous Policy Update to
+                 * incorrectly trigger qos_presence=true on duplicate
+                 * Policy Decisions.
+                 */
+                ogs_list_init(&qos_flow->pf_to_add_list);
+
+                /*
                  * Check if any MBR/GBR value is non-zero. This indicates that
                  * the flow might require GBR/MBR-specific handling.
                  */
@@ -594,12 +614,10 @@ void smf_qos_flow_binding(smf_sess_t *sess)
                     pcc_rule->qos.gbr.downlink || pcc_rule->qos.gbr.uplink) {
 
                     /*
-                     * If new packet filters are being added, or if any MBR/GBR
-                     * field differs from what is currently set, then we must
-                     * update the QoS parameters.
+                     * If any MBR/GBR field differs from what is currently set,
+                     * then we must update the QoS parameters.
                      */
-                    if ((ogs_list_count(&qos_flow->pf_to_add_list) > 0) ||
-                        (qos_flow->qos.mbr.downlink != pcc_rule->qos.mbr.downlink) ||
+                    if ((qos_flow->qos.mbr.downlink != pcc_rule->qos.mbr.downlink) ||
                         (qos_flow->qos.mbr.uplink != pcc_rule->qos.mbr.uplink) ||
                         (qos_flow->qos.gbr.downlink != pcc_rule->qos.gbr.downlink) ||
                         (qos_flow->qos.gbr.uplink != pcc_rule->qos.gbr.uplink)) {
@@ -626,7 +644,6 @@ void smf_qos_flow_binding(smf_sess_t *sess)
          * EPC: OGS_GTP2_TFT_CODE_ADD_PACKET_FILTERS_TO_EXISTING_TFT
          * 5GC: OGS_NAS_QOS_CODE_MODIFY_EXISTING_QOS_RULE_AND_ADD_PACKET_FILTERS
          */
-            ogs_list_init(&qos_flow->pf_to_add_list);
 
             for (j = 0; j < pcc_rule->num_of_flow; j++) {
                 ogs_flow_t *flow = &pcc_rule->flow[j];
@@ -762,6 +779,13 @@ void smf_qos_flow_binding(smf_sess_t *sess)
     }
 
     if (ogs_list_count(&sess->qos_flow_to_modify_list)) {
+        /*
+         * Mark pending BEFORE sending PFCP to close the window where
+         * a duplicate Policy Update could enter before the request
+         * hits the wire.
+         */
+        sess->network_qos_modify_pending = true;
+
         ogs_assert(OGS_OK ==
                 smf_5gc_pfcp_send_qos_flow_list_modification_request(
                     sess, NULL,
