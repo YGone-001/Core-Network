@@ -10,7 +10,8 @@ import Item from './Item';
 const Wrapper = styled.div`
   display: block;
   margin: 2rem;
-  
+  padding-bottom: 4rem;
+
   ${media.mobile`
     margin: 0.5rem 0.25rem;
   `}
