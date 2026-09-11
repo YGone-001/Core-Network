@@ -20,7 +20,7 @@ const Wrapper = styled.div`
   display: flex;
   flex-direction: column;
   postion: relative;
-  width: 900px;
+  width: 1300px;
 
   ${media.mobile`
     width: calc(100vw - 4rem);
@@ -82,7 +82,7 @@ const Body = styled.div`
   display: block;
   margin: 0.5rem;
 
-  height: 500px;
+  height: 750px;
   ${media.mobile`
     height: calc(100vh - 16rem);
   `}
@@ -98,24 +98,40 @@ const Subscriber = styled.div`
 
   .header {
     margin: 12px;
-    font-size: 16px;
+    font-size: 20px;
+    font-weight: bold;
+    color: ${oc.gray[7]};
+    border-bottom: 2px solid ${oc.gray[3]};
+    padding-bottom: 8px;
   }
   .sectionbody {
     display: flex;
+    gap: 16px;
+    padding: 0 8px;
   }
   .sectioncolumn {
     flex: 1;
+    background: ${oc.gray[0]};
+    border-radius: 8px;
+    padding: 12px;
+    border: 1px solid ${oc.gray[2]};
   }
   .body {
     display: flex;
     flex-direction: row;
     flex:1;
-    margin: 6px;
+    margin: 8px 0;
+    padding: 8px;
+    border-bottom: 1px solid ${oc.gray[1]};
+
+    &:last-child {
+      border-bottom: none;
+    }
 
     .left {
       width: 80px;
       text-align: center;
-      font-size: 18px;
+      font-size: 22px;
       color: ${oc.gray[6]};
     }
 
@@ -126,8 +142,9 @@ const Subscriber = styled.div`
 
       .data {
         flex:1;
-        font-size: 12px;
-        margin: 4px;
+        font-size: 16px;
+        margin: 4px 6px;
+        padding: 4px 0;
       }
     }
   }
@@ -141,7 +158,7 @@ const Pdn = styled.div`
 
   .header {
     margin: 12px;
-    font-size: 16px;
+    font-size: 20px;
   }
   .body {
     display: flex;
@@ -151,18 +168,20 @@ const Pdn = styled.div`
 
     .small_data {
       width: 50px;
-      font-size: 12px;
-      margin: 4px;
+      font-size: 16px;
+      margin: 6px;
     }
     .medium_data {
-      width: 80px;
-      font-size: 12px;
-      margin: 4px;
+      width: 100px;
+      font-size: 16px;
+      margin: 6px;
+      white-space: nowrap;
     }
     .large_data {
-      width: 140px;
-      font-size: 12px;
-      margin: 4px;
+      width: 180px;
+      font-size: 16px;
+      margin: 6px;
+      white-space: nowrap;
     }
   }
 `

@@ -19,6 +19,9 @@ import Confirm from './Shared/Confirm';
 import * as Subscriber from './Subscriber';
 import * as Profile from './Profile';
 import * as Account from './Account';
+import * as OcsTariffPlan from './OcsTariffPlan';
+import * as OcsSubscriber from './OcsSubscriber';
+import * as OcsBalance from './OcsBalance';
 
 export {
   Layout,
@@ -41,5 +44,8 @@ export {
 
   Subscriber,
   Profile,
-  Account
+  Account,
+  OcsTariffPlan,
+  OcsSubscriber,
+  OcsBalance
 }

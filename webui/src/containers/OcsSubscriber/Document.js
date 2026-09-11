@@ -1,0 +1,163 @@
+import { Component } from 'react';
+import PropTypes from 'prop-types';
+import { connect } from 'react-redux';
+
+import NProgress from 'nprogress';
+
+import { MODEL, fetchOcsSubscribers, fetchOcsSubscriber, createOcsSubscriber, updateOcsSubscriber } from 'modules/crud/ocs-subscriber';
+import { fetchOcsTariffPlans } from 'modules/crud/ocs-tariff-plan';
+import { clearActionStatus } from 'modules/crud/actions';
+import { select, selectActionStatus } from 'modules/crud/selectors';
+import * as Notification from 'modules/notification/actions';
+
+import { OcsSubscriber } from 'components';
+
+const defaultFormData = {
+  "status": "active"
+}
+
+class Document extends Component {
+  static propTypes = {
+    action: PropTypes.string,
+    visible: PropTypes.bool,
+    onHide: PropTypes.func
+  }
+
+  state = {
+    formData: defaultFormData
+  }
+
+  componentWillMount() {
+    const { subscriber, plans, dispatch } = this.props
+
+    if (subscriber.needsFetch) {
+      dispatch(subscriber.fetch)
+    }
+    if (plans.needsFetch) {
+      dispatch(plans.fetch)
+    }
+  }
+
+  componentWillReceiveProps(nextProps) {
+    const { subscriber, plans, status } = nextProps
+    const { dispatch, action, onHide } = this.props
+
+    if (subscriber.needsFetch) {
+      dispatch(subscriber.fetch)
+    }
+    if (plans.needsFetch) {
+      dispatch(plans.fetch)
+    }
+
+    if (subscriber.data) {
+      this.setState({ formData: subscriber.data })
+    } else {
+      this.setState({ formData: defaultFormData });
+    }
+
+    if (status.response) {
+      NProgress.configure({ parent: 'body', trickleSpeed: 5 });
+      NProgress.done(true);
+
+      const message = action === 'create' ? "New OCS subscriber created" : `${status.id} OCS subscriber updated`;
+
+      dispatch(Notification.success({
+        title: 'OCS Subscriber',
+        message
+      }));
+
+      dispatch(clearActionStatus(MODEL, action));
+      onHide();
+    }
+
+    if (status.error) {
+      NProgress.configure({ parent: 'body', trickleSpeed: 5 });
+      NProgress.done(true);
+
+      const response = ((status || {}).error || {}).response || {};
+      let title = 'Unknown Code';
+      let message = 'Unknown Error';
+      if (response.data && response.data.name && response.data.message) {
+        title = response.data.name;
+        message = response.data.message;
+      } else {
+        title = response.status;
+        message = response.statusText;
+      }
+
+      dispatch(Notification.error({
+        title,
+        message,
+        autoDismiss: 0,
+        action: { label: 'Dismiss', callback: () => onHide() }
+      }));
+      dispatch(clearActionStatus(MODEL, action));
+    }
+  }
+
+  validate = (formData, errors) => {
+    const { subscribers, action } = this.props;
+    const { imsi } = formData;
+
+    if (action === 'create' && subscribers && subscribers.data &&
+      subscribers.data.filter(sub => sub.imsi === imsi).length > 0) {
+      errors.imsi.addError(`'${imsi}' is duplicated`);
+    }
+
+    return errors;
+  }
+
+  handleSubmit = (formData) => {
+    const { dispatch, action } = this.props;
+
+    NProgress.configure({ parent: '#nprogress-base-form', trickleSpeed: 5 });
+    NProgress.start();
+
+    if (action === 'create') {
+      dispatch(createOcsSubscriber({}, formData));
+    } else if (action === 'update') {
+      dispatch(updateOcsSubscriber(formData.imsi, {}, formData));
+    } else {
+      throw new Error(`Action type '${action}' is invalid.`);
+    }
+  }
+
+  handleError = errors => {
+    const { dispatch } = this.props;
+    errors.map(error =>
+      dispatch(Notification.error({
+        title: 'Validation Error',
+        message: error.stack
+      }))
+    )
+  }
+
+  render() {
+    const { validate, handleSubmit, handleError } = this;
+    const { visible, action, status, subscriber, plans, onHide } = this.props
+
+    return (
+      <OcsSubscriber.Edit
+        visible={visible}
+        action={action}
+        formData={this.state.formData}
+        plans={plans.data || []}
+        isLoading={subscriber.isLoading && !status.pending}
+        validate={validate}
+        onHide={onHide}
+        onSubmit={handleSubmit}
+        onError={handleError} />
+    )
+  }
+}
+
+Document = connect(
+  (state, props) => ({
+    subscribers: select(fetchOcsSubscribers(), state.crud),
+    subscriber: select(fetchOcsSubscriber(props.imsi), state.crud),
+    plans: select(fetchOcsTariffPlans(), state.crud),
+    status: selectActionStatus(MODEL, state.crud, props.action)
+  })
+)(Document);
+
+export default Document;

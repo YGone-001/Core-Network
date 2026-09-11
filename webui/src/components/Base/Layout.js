@@ -19,7 +19,7 @@ const propTypes = {
 }
 
 const defaultProps = {
-  title: `Open5GS ${Package.version}`
+  title: `xCloud ${Package.version}`
 }
 
 const Layout = ({ title, children }) => (

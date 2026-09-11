@@ -11,6 +11,9 @@ import Notification from 'containers/Notification';
 import * as Subscriber from 'containers/Subscriber';
 import * as Profile from 'containers/Profile';
 import * as Account from 'containers/Account';
+import * as OcsTariffPlan from 'containers/OcsTariffPlan';
+import * as OcsSubscriber from 'containers/OcsSubscriber';
+import * as OcsBalance from 'containers/OcsBalance';
 
 class App extends Component {
   static propTypes = {
@@ -36,7 +39,7 @@ class App extends Component {
       session
     } = this.props;
 
-    if (view === "subscriber") {
+    if (view === "subscriber" || view === "ocs_subscriber") {
       document.body.style.backgroundColor = "#e9ecef";
     } else {
       document.body.style.backgroundColor = "white";
@@ -52,6 +55,15 @@ class App extends Component {
         </Layout.Container>
         <Layout.Container visible={view === "account"}>
           <Account.Collection session={session}/>
+        </Layout.Container>
+        <Layout.Container visible={view === "ocs_tariff"}>
+          <OcsTariffPlan.Collection/>
+        </Layout.Container>
+        <Layout.Container visible={view === "ocs_subscriber"}>
+          <OcsSubscriber.Collection/>
+        </Layout.Container>
+        <Layout.Container visible={view === "ocs_balance"}>
+          <OcsBalance.Collection/>
         </Layout.Container>
         <Notification/>
       </Layout>

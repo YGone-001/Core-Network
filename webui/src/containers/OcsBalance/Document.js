@@ -1,0 +1,177 @@
+import { Component } from 'react';
+import PropTypes from 'prop-types';
+import { connect } from 'react-redux';
+
+import NProgress from 'nprogress';
+
+import { MODEL, fetchOcsBalances, fetchOcsBalance, createOcsBalance, updateOcsBalance } from 'modules/crud/ocs-balance';
+import { clearActionStatus } from 'modules/crud/actions';
+import { select, selectActionStatus } from 'modules/crud/selectors';
+import * as Notification from 'modules/notification/actions';
+
+import { OcsBalance } from 'components';
+
+const defaultFormData = {
+  "data_total": 10737418240,
+  "voice_total": 3600,
+  "sms_total": 100
+}
+
+class Document extends Component {
+  static propTypes = {
+    action: PropTypes.string,
+    visible: PropTypes.bool,
+    onHide: PropTypes.func
+  }
+
+  state = {
+    formData: defaultFormData
+  }
+
+  componentWillMount() {
+    const { balance, dispatch } = this.props
+
+    if (balance.needsFetch) {
+      dispatch(balance.fetch)
+    }
+  }
+
+  componentWillReceiveProps(nextProps) {
+    const { balance, status } = nextProps
+    const { dispatch, action, onHide } = this.props
+
+    if (balance.needsFetch) {
+      dispatch(balance.fetch)
+    }
+
+    if (balance.data) {
+      this.setState({ formData: balance.data })
+    } else {
+      this.setState({ formData: defaultFormData });
+    }
+
+    if (status.response) {
+      NProgress.configure({ parent: 'body', trickleSpeed: 5 });
+      NProgress.done(true);
+
+      const message = action === 'create' ? "New balance created" : `${status.id} balance updated`;
+
+      dispatch(Notification.success({
+        title: 'OCS Balance',
+        message
+      }));
+
+      dispatch(clearActionStatus(MODEL, action));
+      onHide();
+    }
+
+    if (status.error) {
+      NProgress.configure({ parent: 'body', trickleSpeed: 5 });
+      NProgress.done(true);
+
+      const response = ((status || {}).error || {}).response || {};
+      let title = 'Unknown Code';
+      let message = 'Unknown Error';
+      if (response.data && response.data.name && response.data.message) {
+        title = response.data.name;
+        message = response.data.message;
+      } else {
+        title = response.status;
+        message = response.statusText;
+      }
+
+      dispatch(Notification.error({
+        title,
+        message,
+        autoDismiss: 0,
+        action: { label: 'Dismiss', callback: () => onHide() }
+      }));
+      dispatch(clearActionStatus(MODEL, action));
+    }
+  }
+
+  validate = (formData, errors) => {
+    const { balances, action } = this.props;
+    const { imsi } = formData;
+
+    if (action === 'create' && balances && balances.data &&
+      balances.data.filter(b => b.imsi === imsi).length > 0) {
+      errors.imsi.addError(`'${imsi}' already has a balance`);
+    }
+
+    return errors;
+  }
+
+  handleSubmit = (formData) => {
+    const { dispatch, action } = this.props;
+
+    NProgress.configure({ parent: '#nprogress-base-form', trickleSpeed: 5 });
+    NProgress.start();
+
+    // For create, set initial values
+    if (action === 'create') {
+      const data = {
+        imsi: formData.imsi,
+        data_total: formData.data_total,
+        data_used: 0,
+        data_reserved: 0,
+        data_available: formData.data_total,
+        voice_total: formData.voice_total,
+        voice_used: 0,
+        voice_reserved: 0,
+        voice_available: formData.voice_total,
+        sms_total: formData.sms_total,
+        sms_used: 0,
+        sms_available: formData.sms_total,
+        version: 1
+      };
+      dispatch(createOcsBalance({}, data));
+    } else if (action === 'update') {
+      // For update, recalculate available
+      const data = { ...formData };
+      data.data_available = data.data_total - data.data_used - data.data_reserved;
+      data.voice_available = data.voice_total - data.voice_used - data.voice_reserved;
+      data.sms_available = data.sms_total - data.sms_used;
+      dispatch(updateOcsBalance(formData.imsi, {}, data));
+    } else {
+      throw new Error(`Action type '${action}' is invalid.`);
+    }
+  }
+
+  handleError = errors => {
+    const { dispatch } = this.props;
+    errors.map(error =>
+      dispatch(Notification.error({
+        title: 'Validation Error',
+        message: error.stack
+      }))
+    )
+  }
+
+  render() {
+    const { validate, handleSubmit, handleError } = this;
+    const { visible, action, status, balance, onHide } = this.props
+
+    return (
+      <OcsBalance.Edit
+        visible={visible}
+        action={action}
+        formData={this.state.formData}
+        isLoading={balance.isLoading && !status.pending}
+        validate={validate}
+        onHide={onHide}
+        onSubmit={handleSubmit}
+        onError={handleError} />
+    )
+  }
+}
+
+Document = connect(
+  (state, props) => ({
+    balances: select(fetchOcsBalances(), state.crud),
+    balance: select(fetchOcsBalance(props.imsi), state.crud),
+    status: selectActionStatus(MODEL, state.crud, props.action)
+  })
+)(Document);
+
+export default Document;
