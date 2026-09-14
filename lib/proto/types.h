@@ -685,6 +685,11 @@ int ogs_fqdn_parse(char *dst, const char *src, int len);
 #define OGS_PCO_ID_IPV4_LINK_MTU_REQUEST                        0x0010
 #define OGS_PCO_ID_MS_SUPPORT_LOCAL_ADDR_TFT_INDICATOR          0x0011
 #define OGS_PCO_ID_P_CSCF_RE_SELECTION_SUPPORT                  0x0012
+#define OGS_PCO_ID_IM_CN_SUBSYSTEM_SIGNALING_FLAG              0x0002
+#define OGS_PCO_ID_PS_DATA_OFF_UE_STATUS                       0x0017
+#define OGS_PCO_ID_PDU_SESSION_ID                              0x001a
+#define OGS_PCO_ID_QoS_RULES_TWO_BYTE_LENGTH_SUPPORT           0x0023
+#define OGS_PCO_ID_QoS_FLOW_DESC_TWO_BYTE_LENGTH_SUPPORT       0x0024
 
 enum ogs_pco_ipcp_options {
     OGS_IPCP_OPT_IPADDR = 3,

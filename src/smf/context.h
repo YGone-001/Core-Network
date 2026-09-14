@@ -712,6 +712,16 @@ typedef struct smf_sess_s {
     bool establishment_accept_sent;
     ogs_sbi_xact_t *pending_modification_xact;
 
+    /* PCO capabilities from UE (3GPP TS 24.501) */
+    bool im_cn_signaling_flag;          /* 0x0002: IM CN Subsystem Signaling Flag */
+#define SMF_PS_DATA_OFF_UNKNOWN      0
+#define SMF_PS_DATA_OFF_DEACTIVATED  1
+#define SMF_PS_DATA_OFF_ACTIVATED    2
+    uint8_t ps_data_off_status;         /* 0x0017: PS Data Off UE Status */
+    uint8_t pdu_session_id_from_pco;    /* 0x001A: PDU Session ID (for interworking) */
+    bool ue_support_qos_rules_2oct;     /* 0x0023: QoS rules two-byte length support */
+    bool ue_support_qos_flow_desc_2oct; /* 0x0024: QoS flow descriptions two-byte length support */
+
 } smf_sess_t;
 
 void smf_context_init(void);
@@ -808,7 +818,8 @@ smf_pf_t *smf_pf_find_by_flow(
 smf_pf_t *smf_pf_first(smf_bearer_t *bearer);
 smf_pf_t *smf_pf_next(smf_pf_t *pf);
 
-int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length);
+int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length,
+        smf_sess_t *sess);
 
 void smf_qfi_pool_init(smf_sess_t *sess);
 void smf_qfi_pool_final(smf_sess_t *sess);

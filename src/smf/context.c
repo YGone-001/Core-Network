@@ -3317,7 +3317,8 @@ static const uint8_t *ipcp_contains_option(
 #include "../version.h"
 static const char *pap_welcome = "Welcome to smfd " OPEN5GS_VERSION;
 
-int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
+int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length,
+        smf_sess_t *sess)
 {
     int rv;
     ogs_pco_t ue, smf;
@@ -3550,6 +3551,128 @@ int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length)
             break;
         case OGS_PCO_ID_P_CSCF_RE_SELECTION_SUPPORT:
             /* TODO */
+            break;
+        case OGS_PCO_ID_IM_CN_SUBSYSTEM_SIGNALING_FLAG:
+            /* 3GPP TS 24.501: IM CN Subsystem Signaling Flag
+             * UE→Network: zero-length flag
+             * Network→UE: zero-length flag (for IMS PDU sessions)
+             * Store capability; echo back only for IMS sessions */
+            if (ue.ids[i].len != 0) {
+                ogs_warn("Invalid IM CN Signaling Flag PCO length [%d]",
+                        ue.ids[i].len);
+                break;
+            }
+            if (sess) {
+                sess->im_cn_signaling_flag = true;
+                ogs_debug("PCO: IM CN Subsystem Signaling Flag set");
+            }
+            /* Echo back only for IMS PDU sessions */
+            if (sess && sess->session.name &&
+                    !strcmp(sess->session.name, "ims")) {
+                smf.ids[smf.num_of_id].id = ue.ids[i].id;
+                smf.ids[smf.num_of_id].len = 0;
+                smf.ids[smf.num_of_id].data = NULL;
+                smf.num_of_id++;
+            }
+            break;
+        case OGS_PCO_ID_PS_DATA_OFF_UE_STATUS:
+            /* 3GPP TS 24.501: PS Data Off UE Status
+             * UE→Network: 1 byte (0x01=deactivated, 0x02=activated)
+             * Network→UE: zero-length PS Data Off Support Indication
+             * Parse and store; don't respond (no PS Data Off policy implemented) */
+            if (ue.ids[i].len != 1) {
+                ogs_warn("Invalid PS Data Off PCO length [%d]",
+                        ue.ids[i].len);
+                break;
+            }
+            if (!ue.ids[i].data) {
+                ogs_warn("PS Data Off PCO data is NULL");
+                break;
+            }
+            {
+                uint8_t status = ((uint8_t *)ue.ids[i].data)[0];
+                if (status != SMF_PS_DATA_OFF_DEACTIVATED &&
+                    status != SMF_PS_DATA_OFF_ACTIVATED) {
+                    ogs_warn("Invalid PS Data Off status [0x%02x]", status);
+                    break;
+                }
+                if (sess) {
+                    sess->ps_data_off_status = status;
+                    ogs_debug("PCO: 3GPP PS Data Off status [%s]",
+                        status == SMF_PS_DATA_OFF_ACTIVATED ?
+                            "activated" : "deactivated");
+                }
+            }
+            /* Do NOT return 0x0017 yet.
+             * Network→UE 0x0017 means NW support indication.
+             * Requires PS Data Off policy implementation. */
+            break;
+        case OGS_PCO_ID_PDU_SESSION_ID:
+            /* 3GPP TS 24.501: PDU Session ID
+             * UE→Network: 1 byte PDU Session ID
+             * Network→UE: Reserved - MUST NOT echo
+             * Parse and store for EPS↔5GS interworking */
+            if (ue.ids[i].len != 1) {
+                ogs_warn("Invalid PDU Session ID PCO length [%d]",
+                        ue.ids[i].len);
+                break;
+            }
+            if (!ue.ids[i].data) {
+                ogs_warn("PDU Session ID PCO data is NULL");
+                break;
+            }
+            {
+                uint8_t psi = ((uint8_t *)ue.ids[i].data)[0];
+                if (!ogs_pdu_session_id_is_valid(psi)) {
+                    ogs_warn("Invalid PDU Session ID in PCO [%u]", psi);
+                    break;
+                }
+                if (sess) {
+                    sess->pdu_session_id_from_pco = psi;
+                    ogs_debug("PCO: PDU Session ID [%u]", psi);
+                    /* Consistency check for 5GS (warn only) */
+                    if (!sess->epc && sess->psi &&
+                            sess->pdu_session_id_from_pco != sess->psi) {
+                        ogs_warn("PDU Session ID mismatch "
+                                "[NAS:%u PCO:%u]",
+                                sess->psi,
+                                sess->pdu_session_id_from_pco);
+                    }
+                }
+            }
+            /* Network→UE 0x001A is Reserved. Do not include in response. */
+            break;
+        case OGS_PCO_ID_QoS_RULES_TWO_BYTE_LENGTH_SUPPORT:
+            /* 3GPP TS 24.501: QoS rules two-byte length support
+             * UE→Network: zero-length capability indicator
+             * Network→UE: actual QoS rules data (different semantic)
+             * Store capability; don't generate response here */
+            if (ue.ids[i].len != 0) {
+                ogs_warn("Invalid QoS Rules 2-oct PCO length [%d]",
+                        ue.ids[i].len);
+                break;
+            }
+            if (sess) {
+                sess->ue_support_qos_rules_2oct = true;
+                ogs_debug("PCO: UE supports QoS rules two-byte length");
+            }
+            /* Don't respond - Network→UE requires QoS rule encoding */
+            break;
+        case OGS_PCO_ID_QoS_FLOW_DESC_TWO_BYTE_LENGTH_SUPPORT:
+            /* 3GPP TS 24.501: QoS flow descriptions two-byte length support
+             * UE→Network: zero-length capability indicator
+             * Network→UE: actual QoS flow descriptions data (different semantic)
+             * Store capability; don't generate response here */
+            if (ue.ids[i].len != 0) {
+                ogs_warn("Invalid QoS Flow Desc 2-oct PCO length [%d]",
+                        ue.ids[i].len);
+                break;
+            }
+            if (sess) {
+                sess->ue_support_qos_flow_desc_2oct = true;
+                ogs_debug("PCO: UE supports QoS flow descriptions two-byte length");
+            }
+            /* Don't respond - Network→UE requires QoS flow description encoding */
             break;
         default:
             ogs_warn("Unknown PCO ID:(0x%x)", ue.ids[i].id);
