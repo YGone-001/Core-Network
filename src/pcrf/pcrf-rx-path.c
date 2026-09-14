@@ -410,8 +410,26 @@ static int pcrf_rx_aar_cb(struct msg **msg, struct avp *avp,
                             sub->num_of_flow++;
                             break;
                         default:
-                            ogs_warn("Not supported AVP code(%d)",
-                                    hdr->avp_code);
+                            /* Unknown AVP in Media-Sub-Component scope */
+                            if (hdr->avp_flags & AVP_FLAG_MANDATORY) {
+                                ogs_warn("Unsupported AVP "
+                                         "[code:%u vendor:%u "
+                                         "flags:0x%02x len:%u "
+                                         "scope:Media-Sub-Component]",
+                                         hdr->avp_code,
+                                         hdr->avp_vendor,
+                                         hdr->avp_flags,
+                                         hdr->avp_len);
+                            } else {
+                                ogs_debug("Ignored unknown AVP "
+                                          "[code:%u vendor:%u "
+                                          "flags:0x%02x len:%u "
+                                          "scope:Media-Sub-Component]",
+                                          hdr->avp_code,
+                                          hdr->avp_vendor,
+                                          hdr->avp_flags,
+                                          hdr->avp_len);
+                            }
                             break;
                         }
                         fd_msg_browse(avpch3, MSG_BRW_NEXT, &avpch3, NULL);
@@ -420,7 +438,57 @@ static int pcrf_rx_aar_cb(struct msg **msg, struct avp *avp,
                     media_component->num_of_sub++;
                     break;
                 default:
-                    ogs_warn("Not supported AVP code(%d)", hdr->avp_code);
+                    /* Known-but-unused AVPs in Media-Component scope
+                     * Match exact Code + Vendor-Id tuple */
+                    if (hdr->avp_vendor == 10415 &&
+                            hdr->avp_code == 524) {
+                        /* 524/10415 = Codec-Data */
+                        ogs_debug("Ignored known Rx Codec-Data "
+                                  "[code:524 vendor:10415 "
+                                  "flags:0x%02x len:%u "
+                                  "scope:Media-Component]",
+                                  hdr->avp_flags,
+                                  hdr->avp_len);
+                    } else if (hdr->avp_vendor == 10415 &&
+                               hdr->avp_code == 504) {
+                        /* 504/10415 = AF-Application-Identifier */
+                        ogs_debug("Ignored known Rx AVP "
+                                  "[code:504 vendor:10415 "
+                                  "flags:0x%02x len:%u "
+                                  "scope:Media-Component]",
+                                  hdr->avp_flags,
+                                  hdr->avp_len);
+                    } else if (hdr->avp_vendor == 13019 &&
+                               hdr->avp_code == 458) {
+                        /* 458/13019 = Reservation-Priority */
+                        ogs_debug("Ignored known Rx AVP "
+                                  "[code:458 vendor:13019 "
+                                  "flags:0x%02x len:%u "
+                                  "scope:Media-Component]",
+                                  hdr->avp_flags,
+                                  hdr->avp_len);
+                    } else {
+                        /* Unknown AVP - check M-bit */
+                        if (hdr->avp_flags & AVP_FLAG_MANDATORY) {
+                            ogs_warn("Unsupported AVP "
+                                     "[code:%u vendor:%u "
+                                     "flags:0x%02x len:%u "
+                                     "scope:Media-Component]",
+                                     hdr->avp_code,
+                                     hdr->avp_vendor,
+                                     hdr->avp_flags,
+                                     hdr->avp_len);
+                        } else {
+                            ogs_debug("Ignored unknown AVP "
+                                      "[code:%u vendor:%u "
+                                      "flags:0x%02x len:%u "
+                                      "scope:Media-Component]",
+                                      hdr->avp_code,
+                                      hdr->avp_vendor,
+                                      hdr->avp_flags,
+                                      hdr->avp_len);
+                        }
+                    }
                     break;
                 }
 
@@ -441,7 +509,77 @@ static int pcrf_rx_aar_cb(struct msg **msg, struct avp *avp,
         case OGS_DIAM_RX_AVP_CODE_SPECIFIC_ACTION:
             break;
         default:
-            ogs_warn("Not supported AVP code(%d)", hdr->avp_code);
+            /* Known-but-unused AVPs in AAR top-level scope
+             * Match exact Code + Vendor-Id tuple */
+            if (hdr->avp_vendor == 10415 &&
+                    hdr->avp_code == 504) {
+                /* 504/10415 = AF-Application-Identifier */
+                ogs_debug("Ignored known Rx AVP "
+                          "[code:504 vendor:10415 "
+                          "flags:0x%02x len:%u scope:AAR]",
+                          hdr->avp_flags,
+                          hdr->avp_len);
+            } else if (hdr->avp_vendor == 13019 &&
+                       hdr->avp_code == 458) {
+                /* 458/13019 = Reservation-Priority */
+                ogs_debug("Ignored known Rx AVP "
+                          "[code:458 vendor:13019 "
+                          "flags:0x%02x len:%u scope:AAR]",
+                          hdr->avp_flags,
+                          hdr->avp_len);
+            } else if (!(hdr->avp_flags & AVP_FLAG_VENDOR)) {
+                /* Standard Diameter AVPs (Vendor-Id = 0) */
+                switch (hdr->avp_code) {
+                case 260:   /* Vendor-Specific-Application-Id */
+                case 291:   /* Authorization-Lifetime */
+                case 276:   /* Auth-Grace-Period */
+                case 27:    /* Session-Timeout */
+                    ogs_debug("Ignored known Diameter AVP "
+                              "[code:%u vendor:0 "
+                              "flags:0x%02x len:%u scope:AAR]",
+                              hdr->avp_code,
+                              hdr->avp_flags,
+                              hdr->avp_len);
+                    break;
+                default:
+                    /* Unknown standard AVP - check M-bit */
+                    if (hdr->avp_flags & AVP_FLAG_MANDATORY) {
+                        ogs_warn("Unsupported AVP "
+                                 "[code:%u vendor:0 "
+                                 "flags:0x%02x len:%u scope:AAR]",
+                                 hdr->avp_code,
+                                 hdr->avp_flags,
+                                 hdr->avp_len);
+                    } else {
+                        ogs_debug("Ignored unknown AVP "
+                                  "[code:%u vendor:0 "
+                                  "flags:0x%02x len:%u scope:AAR]",
+                                  hdr->avp_code,
+                                  hdr->avp_flags,
+                                  hdr->avp_len);
+                    }
+                    break;
+                }
+            } else {
+                /* Vendor AVP with unknown Vendor-Id */
+                if (hdr->avp_flags & AVP_FLAG_MANDATORY) {
+                    ogs_warn("Unsupported vendor AVP "
+                             "[code:%u vendor:%u "
+                             "flags:0x%02x len:%u scope:AAR]",
+                             hdr->avp_code,
+                             hdr->avp_vendor,
+                             hdr->avp_flags,
+                             hdr->avp_len);
+                } else {
+                    ogs_debug("Ignored unknown vendor AVP "
+                              "[code:%u vendor:%u "
+                              "flags:0x%02x len:%u scope:AAR]",
+                              hdr->avp_code,
+                              hdr->avp_vendor,
+                              hdr->avp_flags,
+                              hdr->avp_len);
+                }
+            }
             break;
         }
         fd_msg_browse(avpch1, MSG_BRW_NEXT, &avpch1, NULL);
