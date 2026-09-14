@@ -12,6 +12,7 @@ import {
   OcsSubscriber,
   Spinner,
   FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -95,6 +96,11 @@ class Collection extends Component {
 
   handleSearchClear = (e) => {
     this.setState({ search: '', status: 'all' });
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    dispatch(fetchOcsSubscribers({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -202,6 +208,7 @@ class Collection extends Component {
           body="You have no OCS subscribers... yet!"
           onTitle={documentHandler.actions.create}
         />
+        <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
         <OcsSubscriber.View
           visible={this.state.view.visible}

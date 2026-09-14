@@ -12,6 +12,7 @@ import {
   OcsBalance,
   Spinner,
   FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -90,6 +91,11 @@ class Collection extends Component {
 
   handleSearchClear = (e) => {
     this.setState({ search: '' });
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    dispatch(fetchOcsBalances({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -188,6 +194,7 @@ class Collection extends Component {
           body="You have no OCS balances... yet!"
           onTitle={documentHandler.actions.create}
         />
+        <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
         <OcsBalance.View
           visible={this.state.view.visible}

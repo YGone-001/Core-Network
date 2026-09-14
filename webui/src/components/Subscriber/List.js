@@ -20,12 +20,19 @@ const Wrapper = styled.div`
   .subscriber-enter {
     animation: ${transitions.stretchOut} .3s ease-in;
     animation-fill-mode: forwards;
-  }   
-    
-  .subscriber-leave { 
+  }
+
+  .subscriber-leave {
     animation: ${transitions.shrinkIn} .15s ease-in;
     animation-fill-mode: forwards;
-  }   
+  }
+`
+
+const EmptyMessage = styled.div`
+  text-align: center;
+  padding: 3rem;
+  color: ${oc.gray[5]};
+  font-size: 1.1rem;
 `
 
 const propTypes = {
@@ -38,15 +45,18 @@ const propTypes = {
 
 const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) => {
   function pred(s){
-    if ((s.msisdn && s.msisdn[0] && s.msisdn[0].indexOf(search) !== -1) || 
+    if ((s.msisdn && s.msisdn[0] && s.msisdn[0].indexOf(search) !== -1) ||
       (s.msisdn && s.msisdn[1] && s.msisdn[1].indexOf(search) !== -1) ||
       (s.imsi.indexOf(search) !== -1)){
       return true;
     }
   }
-  const subscriberList = subscribers
-    .filter(pred)
-    .sort( 
+
+  const hasFilter = search && search.length > 0;
+  const filteredList = subscribers.filter(pred);
+
+  const subscriberList = filteredList
+    .sort(
       (a,b) => {
         if(a.imsi > b.imsi) return 1;
         if (a.imsi < b.imsi) return -1;
@@ -54,7 +64,7 @@ const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) =>
       }
     )
     .map(subscriber =>
-      <Item 
+      <Item
         key={subscriber.imsi}
         subscriber={subscriber}
         disabled={deletedImsi === subscriber.imsi}
@@ -62,6 +72,16 @@ const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) =>
         onEdit={onEdit}
         onDelete={onDelete} />
     );
+
+  if (hasFilter && filteredList.length === 0) {
+    return (
+      <Wrapper>
+        <EmptyMessage>
+          No subscribers found matching your search criteria
+        </EmptyMessage>
+      </Wrapper>
+    );
+  }
 
   return (
     <Wrapper>

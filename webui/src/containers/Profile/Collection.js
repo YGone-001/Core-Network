@@ -7,11 +7,12 @@ import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
-import { 
-  Layout, 
-  Profile, 
-  Spinner, 
-  FloatingButton, 
+import {
+  Layout,
+  Profile,
+  Spinner,
+  FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -83,6 +84,11 @@ class Collection extends Component {
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
     }
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    dispatch(fetchProfiles({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -221,6 +227,7 @@ class Collection extends Component {
           body="You have no profiles... yet!"
           onTitle={documentHandler.actions.create}
           />
+        <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
         <Profile.View
           visible={this.state.view.visible}

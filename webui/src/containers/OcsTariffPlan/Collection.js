@@ -12,6 +12,7 @@ import {
   OcsTariffPlan,
   Spinner,
   FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -90,6 +91,11 @@ class Collection extends Component {
 
   handleSearchClear = (e) => {
     this.setState({ search: '' });
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    dispatch(fetchOcsTariffPlans({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -207,6 +213,7 @@ class Collection extends Component {
           body="You have no OCS tariff plans... yet!"
           onTitle={documentHandler.actions.create}
         />
+        <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
         <OcsTariffPlan.View
           visible={this.state.view.visible}

@@ -28,6 +28,13 @@ const Wrapper = styled.div`
   }
 `
 
+const EmptyMessage = styled.div`
+  text-align: center;
+  padding: 3rem;
+  color: ${oc.gray[5]};
+  font-size: 1.1rem;
+`
+
 const propTypes = {
   subscribers: PropTypes.arrayOf(PropTypes.object),
   onView: PropTypes.func,
@@ -50,8 +57,11 @@ const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search, stat
 
     return matchesSearch && matchesStatus;
   }
-  const subscriberList = subscribers
-    .filter(pred)
+
+  const hasFilter = search || (status && status !== 'all');
+  const filteredList = subscribers.filter(pred);
+
+  const subscriberList = filteredList
     .sort(
       (a,b) => {
         if(a.imsi > b.imsi) return 1;
@@ -68,6 +78,16 @@ const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search, stat
         onEdit={onEdit}
         onDelete={onDelete} />
     );
+
+  if (hasFilter && filteredList.length === 0) {
+    return (
+      <Wrapper>
+        <EmptyMessage>
+          No subscribers found matching your search criteria
+        </EmptyMessage>
+      </Wrapper>
+    );
+  }
 
   return (
     <Wrapper>

@@ -9,6 +9,7 @@ import CircleIcon from './Shared/CircleIcon';
 import Dimmed from './Shared/Dimmed';
 import Spinner from './Shared/Spinner';
 import FloatingButton from './Shared/FloatingButton';
+import RefreshButton from './Shared/RefreshButton';
 import Tooltip from './Shared/Tooltip';
 import Blank from './Shared/Blank';
 import Button from './Shared/Button';
@@ -35,6 +36,7 @@ export {
   Dimmed,
   Spinner,
   FloatingButton,
+  RefreshButton,
   Tooltip,
   Blank,
   Button,

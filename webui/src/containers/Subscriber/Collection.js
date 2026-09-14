@@ -7,11 +7,12 @@ import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
-import { 
-  Layout, 
-  Subscriber, 
-  Spinner, 
-  FloatingButton, 
+import {
+  Layout,
+  Subscriber,
+  Spinner,
+  FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -95,6 +96,11 @@ class Collection extends Component {
     this.setState({
       search: ''
     });
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    dispatch(fetchSubscribers({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -241,6 +247,7 @@ class Collection extends Component {
           body="You have no subscribers... yet!"
           onTitle={documentHandler.actions.create}
           />
+        <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
         <Subscriber.View
           visible={this.state.view.visible}

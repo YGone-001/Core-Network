@@ -28,6 +28,13 @@ const Wrapper = styled.div`
   }
 `
 
+const EmptyMessage = styled.div`
+  text-align: center;
+  padding: 3rem;
+  color: ${oc.gray[5]};
+  font-size: 1.1rem;
+`
+
 const propTypes = {
   plans: PropTypes.arrayOf(PropTypes.object),
   onView: PropTypes.func,
@@ -42,8 +49,11 @@ const List = ({ plans, deletedPlanId, onView, onEdit, onDelete, search }) => {
       return true;
     }
   }
-  const tariffPlanList = plans
-    .filter(pred)
+
+  const hasFilter = search && search.length > 0;
+  const filteredList = plans.filter(pred);
+
+  const tariffPlanList = filteredList
     .sort(
       (a,b) => {
         if(a.plan_id > b.plan_id) return 1;
@@ -60,6 +70,16 @@ const List = ({ plans, deletedPlanId, onView, onEdit, onDelete, search }) => {
         onEdit={onEdit}
         onDelete={onDelete} />
     );
+
+  if (hasFilter && filteredList.length === 0) {
+    return (
+      <Wrapper>
+        <EmptyMessage>
+          No tariff plans found matching your search criteria
+        </EmptyMessage>
+      </Wrapper>
+    );
+  }
 
   return (
     <Wrapper>
