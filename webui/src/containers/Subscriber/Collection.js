@@ -3,6 +3,8 @@ import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
 
 import { MODEL, fetchSubscribers, deleteSubscriber } from 'modules/crud/subscriber';
+import { fetchOcsSubscribers, deleteOcsSubscriber } from 'modules/crud/ocs-subscriber';
+import { fetchOcsBalances, deleteOcsBalance } from 'modules/crud/ocs-balance';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -40,19 +42,31 @@ class Collection extends Component {
   };
 
   componentWillMount() {
-    const { subscribers, dispatch } = this.props
+    const { subscribers, ocsSubscribers, ocsBalances, dispatch } = this.props
 
     if (subscribers.needsFetch) {
       dispatch(subscribers.fetch)
     }
+    if (ocsSubscribers.needsFetch) {
+      dispatch(ocsSubscribers.fetch)
+    }
+    if (ocsBalances.needsFetch) {
+      dispatch(ocsBalances.fetch)
+    }
   }
 
   componentWillReceiveProps(nextProps) {
-    const { subscribers, status } = nextProps
+    const { subscribers, ocsSubscribers, ocsBalances, status } = nextProps
     const { dispatch } = this.props
 
     if (subscribers.needsFetch) {
       dispatch(subscribers.fetch)
+    }
+    if (ocsSubscribers.needsFetch) {
+      dispatch(ocsSubscribers.fetch)
+    }
+    if (ocsBalances.needsFetch) {
+      dispatch(ocsBalances.fetch)
     }
 
     if (status.response) {
@@ -101,6 +115,8 @@ class Collection extends Component {
   handleRefresh = () => {
     const { dispatch } = this.props;
     dispatch(fetchSubscribers({ _refresh: Date.now() }));
+    dispatch(fetchOcsSubscribers({ _refresh: Date.now() }));
+    dispatch(fetchOcsBalances({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -176,6 +192,8 @@ class Collection extends Component {
           this.viewHandler.hide();
 
           dispatch(deleteSubscriber(this.state.confirm.imsi));
+          dispatch(deleteOcsSubscriber(this.state.confirm.imsi));
+          dispatch(deleteOcsBalance(this.state.confirm.imsi));
         }
       }
     }
@@ -216,8 +234,10 @@ class Collection extends Component {
       document
     } = this.state;
 
-    const { 
+    const {
       subscribers,
+      ocsSubscribers,
+      ocsBalances,
       status
     } = this.props
 
@@ -234,6 +254,7 @@ class Collection extends Component {
           onClear={handleSearchClear} />}
         <Subscriber.List
           subscribers={data}
+          ocsSubscribers={ocsSubscribers.data || []}
           deletedImsi={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
@@ -251,8 +272,12 @@ class Collection extends Component {
         <FloatingButton onClick={documentHandler.actions.create}/>
         <Subscriber.View
           visible={this.state.view.visible}
-          subscriber={data.filter(subscriber => 
+          subscriber={data.filter(subscriber =>
             subscriber.imsi === this.state.view.imsi)[0]}
+          ocsSubscriber={(ocsSubscribers.data || []).filter(s =>
+            s.imsi === this.state.view.imsi)[0]}
+          ocsBalance={(ocsBalances.data || []).filter(b =>
+            b.imsi === this.state.view.imsi)[0]}
           disableOnClickOutside={this.state.view.disableOnClickOutside}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
@@ -277,8 +302,10 @@ class Collection extends Component {
 }
 
 Collection = connect(
-  (state) => ({ 
+  (state) => ({
     subscribers: select(fetchSubscribers(), state.crud),
+    ocsSubscribers: select(fetchOcsSubscribers(), state.crud),
+    ocsBalances: select(fetchOcsBalances(), state.crud),
     status: selectActionStatus(MODEL, state.crud, 'delete')
   })
 )(Collection);

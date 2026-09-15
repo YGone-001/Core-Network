@@ -37,13 +37,14 @@ const EmptyMessage = styled.div`
 
 const propTypes = {
   subscribers: PropTypes.arrayOf(PropTypes.object),
+  ocsSubscribers: PropTypes.arrayOf(PropTypes.object),
   onView: PropTypes.func,
   onEdit: PropTypes.func,
   onDelete: PropTypes.func,
   search: PropTypes.string
 }
 
-const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) => {
+const List = ({ subscribers, ocsSubscribers, deletedImsi, onView, onEdit, onDelete, search }) => {
   function pred(s){
     if ((s.msisdn && s.msisdn[0] && s.msisdn[0].indexOf(search) !== -1) ||
       (s.msisdn && s.msisdn[1] && s.msisdn[1].indexOf(search) !== -1) ||
@@ -67,6 +68,7 @@ const List = ({ subscribers, deletedImsi, onView, onEdit, onDelete, search }) =>
       <Item
         key={subscriber.imsi}
         subscriber={subscriber}
+        ocsSubscriber={(ocsSubscribers || []).find(s => s.imsi === subscriber.imsi)}
         disabled={deletedImsi === subscriber.imsi}
         onView={onView}
         onEdit={onEdit}

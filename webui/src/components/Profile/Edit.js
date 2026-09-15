@@ -14,24 +14,6 @@ const schema = {
       "required": true,
       "maxLength": 24
     },
-    "msisdn": {
-      "type": "array",
-      "title": "",
-      "maxItems": 2,
-      "messages": {
-        "maxItems": "2 MSISDN are supported"
-      },
-      "items": {
-        "type": "string",
-        "title": "MSISDN",
-        "maxLength": 15,
-        "required": true,
-        "pattern": "^\\d+$",
-        "messages": {
-          "pattern": "Only digits are allowed"
-        }
-      }
-    },
     "security": {
       "title": "",
       "type": "object",

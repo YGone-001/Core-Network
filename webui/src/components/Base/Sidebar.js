@@ -94,15 +94,15 @@ const Sidebar = ({ isOpen, width, selectedView, onSelectView }) => (
     </Item>
     <Item name="ocs_tariff" selected={selectedView} onSelect={onSelectView}>
       <Icon><OcsTariffIcon/></Icon>
-      <Title>OCS Tariff</Title>
+      <Title>Tariff Plan</Title>
     </Item>
     <Item name="ocs_subscriber" selected={selectedView} onSelect={onSelectView}>
       <Icon><OcsSubscriberIcon/></Icon>
-      <Title>OCS Subscriber</Title>
+      <Title>Tariff Subscriber</Title>
     </Item>
     <Item name="ocs_balance" selected={selectedView} onSelect={onSelectView}>
       <Icon><OcsBalanceIcon/></Icon>
-      <Title>OCS Balance</Title>
+      <Title>Tariff Balance</Title>
     </Item>
     <Item name="account" selected={selectedView} onSelect={onSelectView}>
       <Icon><AccountIcon/></Icon>

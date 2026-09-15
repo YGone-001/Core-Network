@@ -29,6 +29,7 @@ const Sizer = styled.div`
 const Card = styled.div`
   position: relative;
   display: flex;
+  flex-direction: column;
 
   background: white;
   box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
@@ -90,6 +91,26 @@ const Imsi = styled.div`
   color: ${oc.gray[8]};
   font-size: 1.25rem;
   line-height : 3rem;
+`;
+
+const Details = styled.div`
+  display: flex;
+  padding: 0 1rem 0.5rem 1rem;
+  color: ${oc.gray[6]};
+  font-size: 0.85rem;
+
+  .detail {
+    margin-right: 1rem;
+  }
+
+  .status {
+    &.active {
+      color: ${oc.green[6]};
+    }
+    &.suspended {
+      color: ${oc.red[6]};
+    }
+  }
 `;
 
 const SpinnerWrapper = styled.div`
@@ -161,19 +182,32 @@ class Item extends Component {
     const {
       disabled,
       subscriber,
+      ocsSubscriber,
       onView,
       onEdit,
       onDelete
     } = this.props;
 
     const {
-      imsi
+      imsi,
+      msisdn
     } = subscriber;
 
     return (
       <Sizer disabled={disabled}>
         <Card disabled={disabled} onClick={() => onView(imsi)}>
           <Imsi>{imsi}</Imsi>
+          <Details>
+            {msisdn && msisdn[0] &&
+              <div className="detail">MSISDN: {msisdn[0]}</div>
+            }
+            {ocsSubscriber && ocsSubscriber.plan_id &&
+              <div className="detail">Tariff Plan: {ocsSubscriber.plan_id}</div>
+            }
+            <div className={`detail status ${(ocsSubscriber && ocsSubscriber.status) || 'active'}`}>
+              {(ocsSubscriber && ocsSubscriber.status) || 'active'}
+            </div>
+          </Details>
           <div className="actions">
             <Tooltip content='Edit' width="60px">
               <CircleButton onClick={handleEdit}><EditIcon/></CircleButton>

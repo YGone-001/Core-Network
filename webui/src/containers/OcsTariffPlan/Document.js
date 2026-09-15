@@ -62,7 +62,7 @@ class Document extends Component {
       const message = action === 'create' ? "New tariff plan created" : `${status.id} tariff plan updated`;
 
       dispatch(Notification.success({
-        title: 'OCS Tariff Plan',
+        title: 'Tariff Plan',
         message
       }));
 

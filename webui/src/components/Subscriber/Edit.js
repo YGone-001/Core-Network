@@ -144,6 +144,64 @@ const schema = {
       ],
       "default": 0,
     },
+    "ocs": {
+      "type": "object",
+      "title": "Tariff Plan Configuration",
+      "properties": {
+        "plan_id": {
+          "type": "string",
+          "title": "Tariff Plan*",
+        },
+        "status": {
+          "type": "string",
+          "title": "Status*",
+          "enum": ["active", "suspended"],
+          "enumNames": ["Active", "Suspended"],
+          "default": "active",
+        },
+        "voice_total": {
+          "type": "object",
+          "title": "",
+          "properties": {
+            "value": {
+              "type": "number",
+              "title": "Voice Total*",
+              "default": 0,
+            },
+            "unit": {
+              "type": "number",
+              "title": "Unit",
+              "enum": [0, 1, 2],
+              "enumNames": ["s", "min", "h"],
+              "default": 1,
+            }
+          }
+        },
+        "data_total": {
+          "type": "object",
+          "title": "",
+          "properties": {
+            "value": {
+              "type": "number",
+              "title": "Data Total*",
+              "default": 0,
+            },
+            "unit": {
+              "type": "number",
+              "title": "Unit",
+              "enum": [0, 1, 2, 3, 4],
+              "enumNames": ["bytes", "KB", "MB", "GB", "TB"],
+              "default": 3,
+            }
+          }
+        },
+        "sms_total": {
+          "type": "integer",
+          "title": "SMS Total (count)*",
+          "default": 0,
+        },
+      }
+    },
     "slice": {
       "type": "array",
       "title": "Slice Configurations",
@@ -537,6 +595,36 @@ const uiSchema = {
   "operator_determined_barring" : {
     classNames: "col-xs-7",
   },
+  "ocs" : {
+    classNames: "col-xs-12",
+    "plan_id" : {
+      classNames: "col-xs-6",
+    },
+    "status" : {
+      classNames: "col-xs-6",
+    },
+    "voice_total" : {
+      classNames: "col-xs-4",
+      "value": {
+        classNames: "col-xs-6",
+      },
+      "unit": {
+        classNames: "col-xs-6",
+      },
+    },
+    "data_total" : {
+      classNames: "col-xs-4",
+      "value": {
+        classNames: "col-xs-8",
+      },
+      "unit": {
+        classNames: "col-xs-4",
+      },
+    },
+    "sms_total" : {
+      classNames: "col-xs-4",
+    },
+  },
   "slice": {
     classNames: "col-xs-12",
     "items": {
@@ -712,6 +800,7 @@ class Edit extends Component {
     const {
       action,
       profiles,
+      plans,
       width,
       formData,
     } = props;
@@ -721,6 +810,30 @@ class Edit extends Component {
       uiSchema,
       formData,
     };
+
+    // Populate tariff plan dropdown if plans are available
+    if (plans && plans.length > 0) {
+      state = {
+        ...state,
+        "schema" : {
+          ...state.schema,
+          "properties": {
+            ...state.schema.properties,
+            "ocs": {
+              ...schema.properties.ocs,
+              "properties": {
+                ...schema.properties.ocs.properties,
+                "plan_id": {
+                  ...schema.properties.ocs.properties.plan_id,
+                  "enum": plans.map(plan => plan.plan_id || plan._id),
+                  "enumNames": plans.map(plan => plan.plan_id || plan._id),
+                }
+              }
+            }
+          }
+        }
+      }
+    }
 
     if (action === 'create' && Object.keys(profiles).length > 0) {
       if (this.state.profile === undefined) {
@@ -736,7 +849,7 @@ class Edit extends Component {
       state = {
         ...state,
         "schema" : {
-          ...schema,
+          ...state.schema,
           "properties": {
             profile: {
               type: "string",
@@ -745,7 +858,7 @@ class Edit extends Component {
               enumNames: profiles.map(profile => profile.title),
               default: state.profile
             },
-            ...schema.properties
+            ...state.schema.properties
           }
         }
       }

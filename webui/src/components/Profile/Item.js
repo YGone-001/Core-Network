@@ -10,20 +10,40 @@ import DeleteIcon from 'react-icons/lib/md/delete';
 
 import { Tooltip, Spinner } from 'components';
 
+const Sizer = styled.div`
+  display: inline-block;
+  width: 33.3%;
+  padding: 0.5rem;
+
+  ${p => p.disabled && 'opacity: 0.5; cursor: not-allowed;'};
+
+  ${media.desktop`
+    width: 50%;
+  `}
+
+  ${media.tablet`
+    width: 100%;
+  `}
+`;
+
 const Card = styled.div`
   position: relative;
   display: flex;
-  padding : 0.5rem;
+  flex-direction: column;
 
+  background: white;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+
+  transition: all 0.3s cubic-bezier(.25,.8,.25,1);
   cursor: pointer;
 
-  ${p => p.disabled && 'opacity: 0.5; cursor: not-allowed; pointer-events: none;'}
+  ${p => p.disabled && 'pointer-events: none;'}
 
   .actions {
     position: absolute;
     top: 0;
     right: 0;
-    width: 8rem;
+    width: 6rem;
     height: 100%;
     display: flex;
     align-items: center;
@@ -33,7 +53,7 @@ const Card = styled.div`
   }
 
   &:hover {
-    background: ${oc.gray[1]};
+    box-shadow: 0 3px 6px rgba(0,0,0,0.16), 0 3px 6px rgba(0,0,0,0.23);
 
     .actions {
       ${p => p.disabled ? 'opacity: 0;' : 'opacity: 1;'};
@@ -47,8 +67,9 @@ const CircleButton = styled.div`
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 1px 4px;
+  margin: 1px;
 
+  background: white;
   color: ${oc.gray[6]};
 
   border-radius: 1rem;
@@ -65,27 +86,21 @@ const CircleButton = styled.div`
   }
 `
 
-const Profile = styled.div`
-  display: flex;
-  flex-direction: row;
-  flex:1;
-  line-height: 2.5rem;
-  margin : 0 2rem;
+const Title = styled.div`
+  padding-left: 1rem;
+  color: ${oc.gray[8]};
+  font-size: 1.25rem;
+  line-height : 3rem;
+`;
 
-  .title {
-    font-size: 1.25rem;
-    color: ${oc.gray[8]};
-    width: 320px;
-  }
-  .ambr {
-    font-size: 1.1rem;
-    color: ${oc.gray[6]};
-    width: 240px;
-  }
-  .name {
-    font-size: 1.1rem;
-    color: ${oc.gray[6]};
-    width: 120px;
+const Details = styled.div`
+  display: flex;
+  padding: 0 1rem 0.5rem 1rem;
+  color: ${oc.gray[6]};
+  font-size: 0.85rem;
+
+  .detail {
+    margin-right: 1rem;
   }
 `;
 
@@ -100,18 +115,10 @@ const SpinnerWrapper = styled.div`
   justify-content: center;
 `
 
-const propTypes = {
-  profile: PropTypes.shape({
-    title: PropTypes.string
-  }),
-  onView: PropTypes.func,
-  onEdit: PropTypes.func,
-  onDelete: PropTypes.func
-}
-
 class Item extends Component {
   static propTypes = {
     profile: PropTypes.shape({
+      _id: PropTypes.string,
       title: PropTypes.string
     }),
     onView: PropTypes.func,
@@ -154,7 +161,7 @@ class Item extends Component {
       handleEdit,
       handleDelete
     } = this;
-    
+
     const {
       disabled,
       profile,
@@ -171,44 +178,50 @@ class Item extends Component {
     } = profile;
 
     return (
-      <Card disabled={disabled} onClick={() => onView(_id)}>
-        <Profile>
-          <div className="title">{title}</div>
-          <div className="ambr">
-            {ambr['downlink'] === undefined ? "unlimited" :
-              ambr.downlink['value'] === undefined ? "unlimited" :
-                ambr.downlink.value
-            } {ambr['downlink'] === undefined ? "unlimited" :
-                 ambr.downlink['unit'] === undefined ? "bps" :
-                    ambr.downlink.unit === 0 ? "bps" :
-                    ambr.downlink.unit === 1 ? "Kbps" :
-                    ambr.downlink.unit === 2 ? "Mbps" :
-                    ambr.downlink.unit === 3 ? "Gbps" :
-                    ambr.downlink.unit === 4 ? "Tbps" :
-                      "Unknown Unit"
-            } / {ambr['uplink'] === undefined ? "unlimited" :
-              ambr.uplink['value'] === undefined ? "unlimited" :
-                ambr.uplink.value
-            } {ambr['uplink'] === undefined ? "unlimited" :
-                 ambr.uplink['unit'] === undefined ? "bps" :
-                    ambr.uplink.unit === 0 ? "bps" :
-                    ambr.uplink.unit === 1 ? "Kbps" :
-                    ambr.uplink.unit === 2 ? "Mbps" :
-                    ambr.uplink.unit === 3 ? "Gbps" :
-                    ambr.uplink.unit === 4 ? "Tbps" :
-                      "Unknown Unit" }
-           </div>
-        </Profile>
-        <div className="actions">
-          <Tooltip content='Edit' width="60px">
-            <CircleButton onClick={handleEdit}><EditIcon/></CircleButton>
-          </Tooltip>
-          <Tooltip content='Delete' width="60px">
-            <CircleButton className="delete" onClick={handleDelete}><DeleteIcon/></CircleButton>
-          </Tooltip>
-        </div>
-        {disabled && <SpinnerWrapper><Spinner sm/></SpinnerWrapper>}
-      </Card>
+      <Sizer disabled={disabled}>
+        <Card disabled={disabled} onClick={() => onView(_id)}>
+          <Title>{title}</Title>
+          <Details>
+            <div className="detail">
+              AMBR: {ambr['downlink'] === undefined ? "unlimited" :
+                ambr.downlink['value'] === undefined ? "unlimited" :
+                  ambr.downlink.value
+              } {ambr['downlink'] === undefined ? "" :
+                   ambr.downlink['unit'] === undefined ? "bps" :
+                      ambr.downlink.unit === 0 ? "bps" :
+                      ambr.downlink.unit === 1 ? "Kbps" :
+                      ambr.downlink.unit === 2 ? "Mbps" :
+                      ambr.downlink.unit === 3 ? "Gbps" :
+                      ambr.downlink.unit === 4 ? "Tbps" : ""
+              } / {ambr['uplink'] === undefined ? "unlimited" :
+                ambr.uplink['value'] === undefined ? "unlimited" :
+                  ambr.uplink.value
+              } {ambr['uplink'] === undefined ? "" :
+                   ambr.uplink['unit'] === undefined ? "bps" :
+                      ambr.uplink.unit === 0 ? "bps" :
+                      ambr.uplink.unit === 1 ? "Kbps" :
+                      ambr.uplink.unit === 2 ? "Mbps" :
+                      ambr.uplink.unit === 3 ? "Gbps" :
+                      ambr.uplink.unit === 4 ? "Tbps" : ""
+              }
+            </div>
+            {slice && slice.length > 0 &&
+              <div className="detail">
+                Slices: {slice.length}
+              </div>
+            }
+          </Details>
+          <div className="actions">
+            <Tooltip content='Edit' width="60px">
+              <CircleButton onClick={handleEdit}><EditIcon/></CircleButton>
+            </Tooltip>
+            <Tooltip content='Delete' width="60px">
+              <CircleButton className="delete" onClick={handleDelete}><DeleteIcon/></CircleButton>
+            </Tooltip>
+          </div>
+          {disabled && <SpinnerWrapper><Spinner sm/></SpinnerWrapper>}
+        </Card>
+      </Sizer>
     )
   }
 }

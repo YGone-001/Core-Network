@@ -5,7 +5,7 @@ import withWidth, { SMALL } from 'helpers/with-width';
 import { Form } from 'components';
 
 const schema = {
-  "title": "OCS Subscriber Configuration",
+  "title": "Tariff Subscriber Configuration",
   "type": "object",
   "properties": {
     "imsi": {
@@ -163,7 +163,7 @@ class Edit extends Component {
     return (
       <Form
         visible={isLoading ? false : visible}
-        title={(action === 'update') ? 'Edit OCS Subscriber' : 'Create OCS Subscriber'}
+        title={(action === 'update') ? 'Edit Tariff Subscriber' : 'Create Tariff Subscriber'}
         schema={this.state.schema}
         uiSchema={this.state.uiSchema}
         formData={formData}

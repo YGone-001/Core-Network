@@ -6,6 +6,9 @@ import NProgress from 'nprogress';
 
 import { MODEL, fetchSubscribers, fetchSubscriber, createSubscriber, updateSubscriber } from 'modules/crud/subscriber';
 import { fetchProfiles } from 'modules/crud/profile';
+import { fetchOcsSubscriber, createOcsSubscriber, updateOcsSubscriber } from 'modules/crud/ocs-subscriber';
+import { fetchOcsTariffPlans } from 'modules/crud/ocs-tariff-plan';
+import { fetchOcsBalance, createOcsBalance, updateOcsBalance } from 'modules/crud/ocs-balance';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -70,7 +73,7 @@ class Document extends Component {
   }
 
   componentWillMount() {
-    const { subscriber, profiles, dispatch } = this.props
+    const { subscriber, profiles, ocsSubscriber, ocsBalance, dispatch } = this.props
 
     if (subscriber.needsFetch) {
       dispatch(subscriber.fetch)
@@ -78,10 +81,17 @@ class Document extends Component {
     if (profiles.needsFetch) {
       dispatch(profiles.fetch)
     }
+    if (ocsSubscriber.needsFetch) {
+      dispatch(ocsSubscriber.fetch)
+    }
+    if (ocsBalance.needsFetch) {
+      dispatch(ocsBalance.fetch)
+    }
+    dispatch(fetchOcsTariffPlans());
   }
 
   componentWillReceiveProps(nextProps) {
-    const { subscriber, profiles, status } = nextProps
+    const { subscriber, profiles, ocsSubscriber, ocsBalance, status } = nextProps
     const { dispatch, action, onHide } = this.props
 
     if (subscriber.needsFetch) {
@@ -89,6 +99,12 @@ class Document extends Component {
     }
     if (profiles.needsFetch) {
       dispatch(profiles.fetch)
+    }
+    if (ocsSubscriber.needsFetch) {
+      dispatch(ocsSubscriber.fetch)
+    }
+    if (ocsBalance.needsFetch) {
+      dispatch(ocsBalance.fetch)
     }
 
     if (subscriber.data) {
@@ -118,7 +134,55 @@ class Document extends Component {
         }
       }
 
-      this.setState({ formData: subscriber.data })
+      // Merge OCS subscriber and balance data into formData
+      const mergedData = { ...subscriber.data };
+      const ocs = {
+        plan_id: '',
+        status: 'active',
+        data_total: { value: 0, unit: 3 },
+        voice_total: { value: 0, unit: 1 },
+        sms_total: 0,
+      };
+      if (ocsSubscriber && ocsSubscriber.data) {
+        ocs.plan_id = ocsSubscriber.data.plan_id || '';
+        ocs.status = ocsSubscriber.data.status || 'active';
+        this.setState({ hasOcsSubscriber: true });
+      } else {
+        this.setState({ hasOcsSubscriber: false });
+      }
+      if (ocsBalance && ocsBalance.data) {
+        // Convert bytes to best-fit value+unit
+        const bytes = ocsBalance.data.data_total || 0;
+        const dataUnits = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
+        let bestDataUnit = 0;
+        for (let i = dataUnits.length - 1; i >= 0; i--) {
+          if (bytes >= dataUnits[i] && bytes % dataUnits[i] === 0) {
+            bestDataUnit = i;
+            break;
+          }
+        }
+        ocs.data_total = { value: bytes / dataUnits[bestDataUnit], unit: bestDataUnit };
+
+        // Convert seconds to smallest matching unit (prefer min/s over h)
+        const seconds = ocsBalance.data.voice_total || 0;
+        const voiceUnits = { 0: 1, 1: 60, 2: 3600 };
+        let bestVoiceUnit = 0;
+        // Try from smallest unit first, stop at first match
+        for (const [key, mult] of Object.entries(voiceUnits)) {
+          if (seconds >= mult && seconds % mult === 0) {
+            bestVoiceUnit = Number(key);
+            break;
+          }
+        }
+        ocs.voice_total = { value: seconds / voiceUnits[bestVoiceUnit], unit: bestVoiceUnit };
+
+        ocs.sms_total = Number(ocsBalance.data.sms_total) || 0;
+        this.setState({ hasOcsBalance: true });
+      } else {
+        this.setState({ hasOcsBalance: false });
+      }
+      mergedData.ocs = ocs;
+      this.setState({ formData: mergedData })
     } else {
       this.setState({ formData });
     }
@@ -246,28 +310,79 @@ class Document extends Component {
 
   handleSubmit = (formData) => {
     const { dispatch, action } = this.props;
-    if (formData.security) {
-      if (formData.security.op_type === 1) {
-        formData.security.op = formData.security.op_value;
-        formData.security.opc = null;
+    const { hasOcsSubscriber, hasOcsBalance } = this.state;
+
+    // Extract OCS fields before sending subscriber data
+    const { ocs, ...subscriberData } = formData;
+
+    if (subscriberData.security) {
+      if (subscriberData.security.op_type === 1) {
+        subscriberData.security.op = subscriberData.security.op_value;
+        subscriberData.security.opc = null;
       } else {
-        formData.security.op = null;
-        formData.security.opc = formData.security.op_value;
+        subscriberData.security.op = null;
+        subscriberData.security.opc = subscriberData.security.op_value;
       }
     }
 
-    NProgress.configure({ 
+    NProgress.configure({
       parent: '#nprogress-base-form',
       trickleSpeed: 5
     });
     NProgress.start();
 
+    // Dispatch subscriber CRUD
     if (action === 'create') {
-      dispatch(createSubscriber({}, formData));
+      dispatch(createSubscriber({}, subscriberData));
     } else if (action === 'update') {
-      dispatch(updateSubscriber(formData.imsi, {}, formData));
+      dispatch(updateSubscriber(subscriberData.imsi, {}, subscriberData));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
+    }
+
+    // Dispatch OCS subscriber CRUD
+    const ocsData = {
+      imsi: subscriberData.imsi,
+      plan_id: (ocs && ocs.plan_id) || '',
+      status: (ocs && ocs.status) || 'active',
+    };
+    if (action === 'update' && hasOcsSubscriber) {
+      dispatch(updateOcsSubscriber(subscriberData.imsi, {}, ocsData));
+    } else {
+      dispatch(createOcsSubscriber({}, ocsData));
+    }
+
+    // Dispatch OCS balance CRUD
+    const dataTotal = (ocs && ocs.data_total) || { value: 0, unit: 3 };
+    const dataUnits = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
+    const voiceTotal = (ocs && ocs.voice_total) || { value: 0, unit: 1 };
+    const voiceUnits = { 0: 1, 1: 60, 2: 3600 };
+    const newDataTotal = Math.round((dataTotal.value || 0) * dataUnits[dataTotal.unit || 0]);
+    const newVoiceTotal = Math.round((voiceTotal.value || 0) * (voiceUnits[voiceTotal.unit] || 60));
+    const newSmsTotal = (ocs && ocs.sms_total) || 0;
+
+    // Get current balance to calculate available
+    const { ocsBalance } = this.props;
+    const cur = (ocsBalance && ocsBalance.data) || {};
+    const dataUsed = Number(cur.data_used) || 0;
+    const dataReserved = Number(cur.data_reserved) || 0;
+    const voiceUsed = Number(cur.voice_used) || 0;
+    const voiceReserved = Number(cur.voice_reserved) || 0;
+    const smsUsed = Number(cur.sms_used) || 0;
+
+    const balanceData = {
+      imsi: subscriberData.imsi,
+      data_total: newDataTotal,
+      data_available: Math.max(0, newDataTotal - dataUsed - dataReserved),
+      voice_total: newVoiceTotal,
+      voice_available: Math.max(0, newVoiceTotal - voiceUsed - voiceReserved),
+      sms_total: newSmsTotal,
+      sms_available: Math.max(0, newSmsTotal - smsUsed),
+    };
+    if (action === 'update' && hasOcsBalance) {
+      dispatch(updateOcsBalance(subscriberData.imsi, {}, balanceData));
+    } else {
+      dispatch(createOcsBalance({}, balanceData));
     }
   }
 
@@ -288,21 +403,23 @@ class Document extends Component {
       handleError
     } = this;
 
-    const { 
+    const {
       visible,
       action,
       status,
       subscriber,
       profiles,
+      tariffPlans,
       onHide
     } = this.props
 
     return (
       <Subscriber.Edit
-        visible={visible} 
+        visible={visible}
         action={action}
         formData={this.state.formData}
         profiles={profiles.data}
+        plans={tariffPlans.data}
         isLoading={subscriber.isLoading && !status.pending}
         validate={validate}
         onHide={onHide}
@@ -313,10 +430,13 @@ class Document extends Component {
 }
 
 Document = connect(
-  (state, props) => ({ 
+  (state, props) => ({
     subscribers: select(fetchSubscribers(), state.crud),
     subscriber: select(fetchSubscriber(props.imsi), state.crud),
     profiles: select(fetchProfiles(), state.crud),
+    ocsSubscriber: select(fetchOcsSubscriber(props.imsi), state.crud),
+    ocsBalance: select(fetchOcsBalance(props.imsi), state.crud),
+    tariffPlans: select(fetchOcsTariffPlans(), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);

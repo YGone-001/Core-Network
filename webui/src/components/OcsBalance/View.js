@@ -295,7 +295,7 @@ const View = ({ visible, disableOnClickOutside, balance, onEdit, onDelete, onHid
           <Body>
             <BalanceSection>
               <div className="header">
-                OCS Balance
+                Tariff Balance
                 <span style={{marginLeft: '1rem'}}>
                   Invariant: <InvariantBadge ok={invariantOk}>{invariantOk ? 'OK' : 'VIOLATED'}</InvariantBadge>
                 </span>

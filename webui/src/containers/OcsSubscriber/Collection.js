@@ -58,7 +58,7 @@ class Collection extends Component {
 
     if (status.response) {
       dispatch(Notification.success({
-        title: 'OCS Subscriber',
+        title: 'Tariff Subscriber',
         message: `${status.id} has been deleted`
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
@@ -204,8 +204,8 @@ class Collection extends Component {
         {isLoading && <Spinner md />}
         <Blank
           visible={!isLoading && !(Object.keys(data).length > 0)}
-          title="ADD AN OCS SUBSCRIBER"
-          body="You have no OCS subscribers... yet!"
+          title="ADD AN TARIFF SUBSCRIBER"
+          body="You have no Tariff subscribers... yet!"
           onTitle={documentHandler.actions.create}
         />
         <RefreshButton onClick={this.handleRefresh}/>
@@ -225,7 +225,7 @@ class Collection extends Component {
         <Dimmed visible={document.dimmed} />
         <Confirm
           visible={this.state.confirm.visible}
-          message="Delete this OCS subscriber?"
+          message="Delete this Tariff subscriber?"
           onOutside={confirmHandler.hide}
           buttons={[
             { text: "CANCEL", action: confirmHandler.hide, info:true },

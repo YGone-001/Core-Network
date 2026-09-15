@@ -8,11 +8,6 @@ import EditIcon from 'react-icons/lib/md/edit';
 import DeleteIcon from 'react-icons/lib/md/delete';
 import CloseIcon from 'react-icons/lib/md/close';
 
-import PhoneIcon from 'react-icons/lib/md/phone';
-import SecurityIcon from 'react-icons/lib/md/security';
-import PdnIcon from 'react-icons/lib/md/cast';
-import KeyboardControlIcon from 'react-icons/lib/md/keyboard-control';
-
 import { Modal, Tooltip, Dimmed } from 'components';
 
 const Wrapper = styled.div`
@@ -89,66 +84,6 @@ const Body = styled.div`
   overflow: scroll;
 `
 
-const Profile = styled.div`
-  display: flex;
-  flex-direction: column;
-  margin: 0, auto;
-  color: ${oc.gray[9]};
-
-  .header {
-    margin: 12px;
-    font-size: 20px;
-    font-weight: bold;
-    color: ${oc.gray[7]};
-    border-bottom: 2px solid ${oc.gray[3]};
-    padding-bottom: 8px;
-  }
-  .sectionbody {
-    display: flex;
-    gap: 16px;
-    padding: 0 8px;
-  }
-  .sectioncolumn {
-    flex: 1;
-    background: ${oc.gray[0]};
-    border-radius: 8px;
-    padding: 12px;
-    border: 1px solid ${oc.gray[2]};
-  }
-  .body {
-    display: flex;
-    flex-direction: row;
-    flex:1;
-    margin: 8px 0;
-    padding: 8px;
-    border-bottom: 1px solid ${oc.gray[1]};
-
-    &:last-child {
-      border-bottom: none;
-    }
-
-    .left {
-      width: 80px;
-      text-align: center;
-      font-size: 22px;
-      color: ${oc.gray[6]};
-    }
-
-    .right {
-      display: flex;
-      flex-direction: column;
-      flex:1;
-
-      .data {
-        flex:1;
-        font-size: 16px;
-        margin: 4px 6px;
-        padding: 4px 0;
-      }
-    }
-  }
-`
-
 const Pdn = styled.div`
   display: flex;
   flex-direction: column;
@@ -187,8 +122,6 @@ const Pdn = styled.div`
 const View = ({ visible, disableOnClickOutside, profile, onEdit, onDelete, onHide }) => {
   const _id = (profile || {})._id;
   const title = (profile || {}).title;
-  const msisdn_list = ((profile || {}).msisdn || []);
-  const imeisv = (profile || {}).imeisv;
   const security = ((profile || {}).security || {});
   const ambr = ((profile || {}).ambr || {});
   const subscriber_status = (profile || {}).subscriber_status;
@@ -217,125 +150,69 @@ const View = ({ visible, disableOnClickOutside, profile, onEdit, onDelete, onHid
             </div>
           </Header>
           <Body>
-            <Profile>
-              <div className="header">
+            <div style={{margin:'0 auto'}}>
+              <div style={{margin:'12px',fontSize:'20px',fontWeight:'bold',color:oc.gray[7],borderBottom:`2px solid ${oc.gray[3]}`,paddingBottom:'8px'}}>
                 Profile Configuration
               </div>
-              <div className="sectionbody">
-                <div className="sectioncolumn">
-                  {(msisdn_list.length !== 0 || (imeisv && imeisv.length !== 0)) &&
-                    <div className="body">
-                      <div className="left">
-                        <PhoneIcon/>
-                      </div>
-                      <div className="right">
-                        {msisdn_list.map((msisdn, index) =>
-                          <div key={index} className="data">
-                            {msisdn}
-                            <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>MSISDN</span>
-                          </div>
-                        )}
-                        {imeisv && imeisv.length !== 0 &&
-                          <div className="data">
-                            {imeisv}
-                            <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>IMEISV</span>
-                          </div>
-                        }
-                      </div>
-                    </div>
-                  }
-                  <div className="body">
-                    <div className="left">
-                      <SecurityIcon/>
-                    </div>
-                    <div className="right">
-                      <div className="data">
-                        {security.k}
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>K</span>
-                      </div>
-                      {security.opc &&
-                        <div className="data">
-                          {security.opc}
-                          <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>OPc</span>
-                        </div>
-                      }
-                      {security.op &&
-                        <div className="data">
-                          {security.op}
-                          <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>OP</span>
-                        </div>
-                      }
-                      <div className="data">
-                        {security.amf}
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>AMF</span>
-                      </div>
-                      {security.sqn &&
-                        <div className="data">
-                          {security.sqn}
-                          <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>SQN</span>
-                        </div>
-                      }
-                    </div>
-                  </div>
-                </div>
-                <div className="sectioncolumn">
-                  <div className="body">
-                    <div className="left">
-                      <SecurityIcon/>
-                    </div>
-                    <div className="right">
-                      <div className="data">
-                        {subscriber_status == 0 ? ( "SERVICE_GRANTED (0)" ) : ( "OPERATOR_DETERMINED_BARRING (1)" )}
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>Subscriber Status (TS 29.272 7.3.29)</span>
-                      </div>
-                      <div className="data">
-                        {operator_determined_barring}
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>Operator Determined Barring (TS 29.272 7.3.30)</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div className="sectioncolumn">
-                  <div className="body">
-                    <div className="left">
-                      <PdnIcon/>
-                    </div>
-                    <div className="right">
-                      <div className="data">
-                        {ambr['downlink'] === undefined ? "unlimited" :
-                          ambr.downlink['value'] === undefined ? "unlimited" :
-                            ambr.downlink.value
-                        } {ambr['downlink'] === undefined ? "unlimited" :
-                             ambr.downlink['value'] === undefined ? "" :
-                             ambr.downlink['unit'] === undefined ? "bps" :
-                                ambr.downlink.unit === 0 ? "bps" :
-                                ambr.downlink.unit === 1 ? "Kbps" :
-                                ambr.downlink.unit === 2 ? "Mbps" :
-                                ambr.downlink.unit === 3 ? "Gbps" :
-                                ambr.downlink.unit === 4 ? "Tbps" :
-                                  "Unknown Unit" }
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>UL</span>
-                      </div>
-                      <div className="data">
-                        {ambr['uplink'] === undefined ? "unlimited" :
-                          ambr.uplink['value'] === undefined ? "unlimited" :
-                            ambr.uplink.value
-                        } {ambr['uplink'] === undefined ? "unlimited" :
-                             ambr.uplink['value'] === undefined ? "" :
-                             ambr.uplink['unit'] === undefined ? "bps" :
-                                ambr.uplink.unit === 0 ? "bps" :
-                                ambr.uplink.unit === 1 ? "Kbps" :
-                                ambr.uplink.unit === 2 ? "Mbps" :
-                                ambr.uplink.unit === 3 ? "Gbps" :
-                                ambr.uplink.unit === 4 ? "Tbps" :
-                                  "Unknown Unit" }
-                        <span style={{color:oc.gray[5]}}><KeyboardControlIcon/>DL</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>K</div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>OPc/OP</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>AMF</div>
               </div>
-            </Profile>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.k || ''}</div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.opc || security.op || ''}</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>{security.amf || ''}</div>
+              </div>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Subscriber Status</div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>ODB</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+              </div>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px'}}>
+                  {subscriber_status == 0 ? 'SERVICE_GRANTED' : 'BARRING'}
+                </div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px'}}>{operator_determined_barring}</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+              </div>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR DL</div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR UL</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+              </div>
+              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
+                <div style={{flex:'5',fontSize:'16px',margin:'6px'}}>
+                  {ambr['downlink'] === undefined ? "unlimited" :
+                    ambr.downlink['value'] === undefined ? "unlimited" :
+                      ambr.downlink.value
+                  } {ambr['downlink'] === undefined ? "" :
+                      ambr.downlink['value'] === undefined ? "" :
+                      ambr.downlink['unit'] === undefined ? "bps" :
+                          ambr.downlink.unit === 0 ? "bps" :
+                          ambr.downlink.unit === 1 ? "Kbps" :
+                          ambr.downlink.unit === 2 ? "Mbps" :
+                          ambr.downlink.unit === 3 ? "Gbps" :
+                          ambr.downlink.unit === 4 ? "Tbps" : ""
+                  }
+                </div>
+                <div style={{flex:'6',fontSize:'16px',margin:'6px'}}>
+                  {ambr['uplink'] === undefined ? "unlimited" :
+                    ambr.uplink['value'] === undefined ? "unlimited" :
+                      ambr.uplink.value
+                  } {ambr['uplink'] === undefined ? "" :
+                      ambr.uplink['value'] === undefined ? "" :
+                      ambr.uplink['unit'] === undefined ? "bps" :
+                          ambr.uplink.unit === 0 ? "bps" :
+                          ambr.uplink.unit === 1 ? "Kbps" :
+                          ambr.uplink.unit === 2 ? "Mbps" :
+                          ambr.uplink.unit === 3 ? "Gbps" :
+                          ambr.uplink.unit === 4 ? "Tbps" : ""
+                  }
+                </div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+              </div>
+            </div>
             <Pdn>
               {slice_list.map((slice, index) =>
                 <div key={index}>

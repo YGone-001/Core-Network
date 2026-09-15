@@ -5,7 +5,7 @@ import withWidth, { SMALL } from 'helpers/with-width';
 import { Form } from 'components';
 
 const schema = {
-  "title": "OCS Balance",
+  "title": "Tariff Balance",
   "type": "object",
   "properties": {
     "imsi": {

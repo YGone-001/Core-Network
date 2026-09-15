@@ -59,10 +59,10 @@ class Document extends Component {
       NProgress.configure({ parent: 'body', trickleSpeed: 5 });
       NProgress.done(true);
 
-      const message = action === 'create' ? "New OCS subscriber created" : `${status.id} OCS subscriber updated`;
+      const message = action === 'create' ? "New Tariff subscriber created" : `${status.id} Tariff subscriber updated`;
 
       dispatch(Notification.success({
-        title: 'OCS Subscriber',
+        title: 'Tariff Subscriber',
         message
       }));
 

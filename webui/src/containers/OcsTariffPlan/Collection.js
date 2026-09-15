@@ -57,7 +57,7 @@ class Collection extends Component {
 
     if (status.response) {
       dispatch(Notification.success({
-        title: 'OCS Tariff Plan',
+        title: 'Tariff Plan',
         message: `${status.id} has been deleted`
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
@@ -210,7 +210,7 @@ class Collection extends Component {
         <Blank
           visible={!isLoading && !(Object.keys(data).length > 0)}
           title="ADD A TARIFF PLAN"
-          body="You have no OCS tariff plans... yet!"
+          body="You have no Tariff Plans... yet!"
           onTitle={documentHandler.actions.create}
         />
         <RefreshButton onClick={this.handleRefresh}/>

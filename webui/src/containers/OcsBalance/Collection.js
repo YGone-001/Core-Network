@@ -57,7 +57,7 @@ class Collection extends Component {
 
     if (status.response) {
       dispatch(Notification.success({
-        title: 'OCS Balance',
+        title: 'Tariff Balance',
         message: `${status.id} has been deleted`
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
@@ -191,7 +191,7 @@ class Collection extends Component {
         <Blank
           visible={!isLoading && !(Object.keys(data).length > 0)}
           title="ADD A BALANCE"
-          body="You have no OCS balances... yet!"
+          body="You have no Tariff balances... yet!"
           onTitle={documentHandler.actions.create}
         />
         <RefreshButton onClick={this.handleRefresh}/>

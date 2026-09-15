@@ -57,7 +57,7 @@ class Document extends Component {
       const message = action === 'create' ? "New balance created" : `${status.id} balance updated`;
 
       dispatch(Notification.success({
-        title: 'OCS Balance',
+        title: 'Tariff Balance',
         message
       }));
 

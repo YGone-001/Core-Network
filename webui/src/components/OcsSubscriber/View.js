@@ -176,7 +176,7 @@ const View = ({ visible, disableOnClickOutside, subscriber, onEdit, onDelete, on
           <Body>
             <Subscriber>
               <div className="header">
-                OCS Subscriber Information
+                Tariff Subscriber Information
               </div>
               <div className="sectionbody">
                 <div className="sectioncolumn">
