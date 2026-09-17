@@ -7,9 +7,9 @@ import oc from 'open-color';
 import SubscriberIcon from 'react-icons/lib/md/person-add';
 import ProfileIcon from 'react-icons/lib/md/content-copy';
 import AccountIcon from 'react-icons/lib/md/vpn-key';
-import OcsTariffIcon from 'react-icons/lib/md/attach-money';
-import OcsSubscriberIcon from 'react-icons/lib/md/person';
-import OcsBalanceIcon from 'react-icons/lib/md/account-balance';
+import TariffIcon from 'react-icons/lib/md/attach-money';
+import TariffSubscriberIcon from 'react-icons/lib/md/person';
+import TariffBalanceIcon from 'react-icons/lib/md/account-balance';
 
 const Menu = styled.div`
   display: block;
@@ -93,15 +93,15 @@ const Sidebar = ({ isOpen, width, selectedView, onSelectView }) => (
       <Title>Profile</Title>
     </Item>
     <Item name="ocs_tariff" selected={selectedView} onSelect={onSelectView}>
-      <Icon><OcsTariffIcon/></Icon>
+      <Icon><TariffIcon/></Icon>
       <Title>Tariff Plan</Title>
     </Item>
     <Item name="ocs_subscriber" selected={selectedView} onSelect={onSelectView}>
-      <Icon><OcsSubscriberIcon/></Icon>
+      <Icon><TariffSubscriberIcon/></Icon>
       <Title>Tariff Subscriber</Title>
     </Item>
     <Item name="ocs_balance" selected={selectedView} onSelect={onSelectView}>
-      <Icon><OcsBalanceIcon/></Icon>
+      <Icon><TariffBalanceIcon/></Icon>
       <Title>Tariff Balance</Title>
     </Item>
     <Item name="account" selected={selectedView} onSelect={onSelectView}>

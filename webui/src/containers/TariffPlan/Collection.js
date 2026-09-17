@@ -2,14 +2,14 @@ import { Component } from 'react';
 import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
 
-import { MODEL, fetchOcsSubscribers, deleteOcsSubscriber } from 'modules/crud/ocs-subscriber';
+import { MODEL, fetchTariffPlans, deleteTariffPlan } from 'modules/crud/tariff-plan';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
 import {
   Layout,
-  OcsSubscriber,
+  TariffPlan,
   Spinner,
   FloatingButton,
   RefreshButton,
@@ -23,7 +23,6 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
-    status: 'all',
     document: {
       action: '',
       visible: false,
@@ -31,34 +30,34 @@ class Collection extends Component {
     },
     confirm: {
       visible: false,
-      imsi: ''
+      planId: ''
     },
     view: {
       visible: false,
       disableOnClickOutside: false,
-      imsi: ''
+      planId: ''
     }
   };
 
   componentWillMount() {
-    const { subscribers, dispatch } = this.props
+    const { plans, dispatch } = this.props
 
-    if (subscribers.needsFetch) {
-      dispatch(subscribers.fetch)
+    if (plans.needsFetch) {
+      dispatch(plans.fetch)
     }
   }
 
   componentWillReceiveProps(nextProps) {
-    const { subscribers, status } = nextProps
+    const { plans, status } = nextProps
     const { dispatch } = this.props
 
-    if (subscribers.needsFetch) {
-      dispatch(subscribers.fetch)
+    if (plans.needsFetch) {
+      dispatch(plans.fetch)
     }
 
     if (status.response) {
       dispatch(Notification.success({
-        title: 'Tariff Subscriber',
+        title: 'Tariff Plan',
         message: `${status.id} has been deleted`
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
@@ -90,17 +89,13 @@ class Collection extends Component {
     this.setState({ search: e.target.value });
   }
 
-  handleStatusChange = (e) => {
-    this.setState({ status: e.target.value });
-  }
-
   handleSearchClear = (e) => {
-    this.setState({ search: '', status: 'all' });
+    this.setState({ search: '' });
   }
 
   handleRefresh = () => {
     const { dispatch } = this.props;
-    dispatch(fetchOcsSubscribers({ _refresh: Date.now() }));
+    dispatch(fetchTariffPlans({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -112,29 +107,39 @@ class Collection extends Component {
           dimmed: true,
           ...payload
         },
-        view: { ...this.state.view, disableOnClickOutside: true }
+        view: {
+          ...this.state.view,
+          disableOnClickOutside: true
+        }
       })
     },
     hide: () => {
       this.setState({
-        document: { action: '', visible: false, dimmed: false },
-        view: { ...this.state.view, disableOnClickOutside: false }
+        document: {
+          action: '',
+          visible: false,
+          dimmed: false
+        },
+        view: {
+          ...this.state.view,
+          disableOnClickOutside: false
+        }
       })
     },
     actions: {
       create: () => {
         this.documentHandler.show('create');
       },
-      update: (imsi) => {
-        this.documentHandler.show('update', { imsi });
+      update: (planId) => {
+        this.documentHandler.show('update', { planId });
       }
     }
   }
 
   confirmHandler = {
-    show: (imsi) => {
+    show: (planId) => {
       this.setState({
-        confirm: { visible: true, imsi },
+        confirm: { visible: true, planId },
         view: { ...this.state.view, disableOnClickOutside: true }
       })
     },
@@ -151,16 +156,20 @@ class Collection extends Component {
           this.confirmHandler.hide();
           this.documentHandler.hide();
           this.viewHandler.hide();
-          dispatch(deleteOcsSubscriber(this.state.confirm.imsi));
+          dispatch(deleteTariffPlan(this.state.confirm.planId));
         }
       }
     }
   }
 
   viewHandler = {
-    show: (imsi) => {
+    show: (planId) => {
       this.setState({
-        view: { imsi, visible: true, disableOnClickOutside: false }
+        view: {
+          planId,
+          visible: true,
+          disableOnClickOutside: false
+        }
       });
     },
     hide: () => {
@@ -173,46 +182,42 @@ class Collection extends Component {
   render() {
     const {
       handleSearchChange,
-      handleStatusChange,
       handleSearchClear,
       documentHandler,
       viewHandler,
       confirmHandler
     } = this;
 
-    const { search, status: statusFilter, document } = this.state;
-    const { subscribers, status } = this.props
-    const { isLoading, data } = subscribers;
+    const { search, document } = this.state;
+    const { plans, status } = this.props
+    const { isLoading, data } = plans;
 
     return (
       <Layout.Content>
-        {Object.keys(data).length > 0 && <OcsSubscriber.Search
+        {Object.keys(data).length > 0 && <TariffPlan.Search
           onChange={handleSearchChange}
-          onStatusChange={handleStatusChange}
           value={search}
-          status={statusFilter}
           onClear={handleSearchClear} />}
-        <OcsSubscriber.List
-          subscribers={data}
-          deletedImsi={status.id}
+        <TariffPlan.List
+          plans={data}
+          deletedPlanId={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           search={search}
-          status={statusFilter}
         />
         {isLoading && <Spinner md />}
         <Blank
           visible={!isLoading && !(Object.keys(data).length > 0)}
-          title="ADD AN TARIFF SUBSCRIBER"
-          body="You have no Tariff subscribers... yet!"
+          title="ADD A TARIFF PLAN"
+          body="You have no Tariff Plans... yet!"
           onTitle={documentHandler.actions.create}
         />
         <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
-        <OcsSubscriber.View
+        <TariffPlan.View
           visible={this.state.view.visible}
-          subscriber={data.filter(sub => sub.imsi === this.state.view.imsi)[0]}
+          tariffPlan={data.filter(plan => plan.plan_id === this.state.view.planId)[0]}
           disableOnClickOutside={this.state.view.disableOnClickOutside}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
@@ -225,7 +230,7 @@ class Collection extends Component {
         <Dimmed visible={document.dimmed} />
         <Confirm
           visible={this.state.confirm.visible}
-          message="Delete this Tariff subscriber?"
+          message="Delete this tariff plan?"
           onOutside={confirmHandler.hide}
           buttons={[
             { text: "CANCEL", action: confirmHandler.hide, info:true },
@@ -238,7 +243,7 @@ class Collection extends Component {
 
 Collection = connect(
   (state) => ({
-    subscribers: select(fetchOcsSubscribers(), state.crud),
+    plans: select(fetchTariffPlans(), state.crud),
     status: selectActionStatus(MODEL, state.crud, 'delete')
   })
 )(Collection);

@@ -123,14 +123,14 @@ const schema = {
     "subscriber_status": {
       "type": "number",
       "title": "Subscriber Status (TS 29.272 7.3.29)",
-      "enum": [ 0, 1 ],
+      "enum": [ 1, 2 ],
       "enumNames": ["SERVICE_GRANTED", "OPERATOR_DETERMINED_BARRING"],
-      "default": 0,
+      "default": 1,
     },
     "operator_determined_barring": {
       "type": "number",
       "title": "Operator Determined Barring (TS 29.272 7.3.30)",
-      "enum": [ 0, 1, 2, 3, 4, 5, 6, 7, 8 ],
+      "enum": [ 1, 2, 3, 4, 5, 6, 7, 8, 9 ],
       "enumNames": [
         "(0) All Packet Oriented Services Barred",
         "(1) Roamer Access HPLMN-AP Barred",
@@ -142,7 +142,7 @@ const schema = {
         "(7) Barring of all outgoing inter-zonal calls except those directed to the home PLMN country",
         "(8) Barring of all outgoing international calls except those directed to the home PLMN country and Barring of all outgoing inter-zonal calls"
       ],
-      "default": 0,
+      "default": 1,
     },
     "ocs": {
       "type": "object",

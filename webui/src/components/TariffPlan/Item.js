@@ -86,30 +86,30 @@ const CircleButton = styled.div`
   }
 `
 
-const Imsi = styled.div`
+const PlanId = styled.div`
   padding-left: 1rem;
   color: ${oc.gray[8]};
   font-size: 1.25rem;
   line-height : 3rem;
 `;
 
-const Details = styled.div`
-  display: flex;
+const Info = styled.div`
   padding: 0 1rem 0.5rem 1rem;
-  color: ${oc.gray[6]};
-  font-size: 0.85rem;
-
-  .detail {
-    margin-right: 1rem;
-  }
+  display: flex;
+  gap: 1rem;
 
   .status {
-    &.active {
-      color: ${oc.green[6]};
-    }
-    &.suspended {
-      color: ${oc.red[6]};
-    }
+    font-size: 0.75rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 0.25rem;
+    color: white;
+    background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
+  }
+
+  .rules-count {
+    font-size: 0.75rem;
+    color: ${oc.gray[5]};
+    line-height: 1.5rem;
   }
 `;
 
@@ -124,13 +124,23 @@ const SpinnerWrapper = styled.div`
   justify-content: center;
 `
 
+const propTypes = {
+  tariffPlan: PropTypes.shape({
+    plan_id: PropTypes.string,
+    status: PropTypes.string,
+    rules: PropTypes.array
+  }),
+  onView: PropTypes.func,
+  onEdit: PropTypes.func,
+  onDelete: PropTypes.func
+}
+
 class Item extends Component {
   static propTypes = {
-    subscriber: PropTypes.shape({
-      imsi: PropTypes.string,
-      msisdn: PropTypes.string,
-      status: PropTypes.string,
+    tariffPlan: PropTypes.shape({
       plan_id: PropTypes.string,
+      status: PropTypes.string,
+      rules: PropTypes.array
     }),
     onView: PropTypes.func,
     onEdit: PropTypes.func,
@@ -141,30 +151,30 @@ class Item extends Component {
     e.stopPropagation();
 
     const {
-      subscriber,
+      tariffPlan,
       onEdit,
     } = this.props;
 
     const {
-      imsi
-    } = subscriber;
+      plan_id
+    } = tariffPlan;
 
-    onEdit(imsi)
+    onEdit(plan_id)
   }
 
   handleDelete = e => {
     e.stopPropagation();
 
     const {
-      subscriber,
+      tariffPlan,
       onDelete
     } = this.props;
 
     const {
-      imsi
-    } = subscriber;
+      plan_id
+    } = tariffPlan;
 
-    onDelete(imsi)
+    onDelete(plan_id)
   }
 
   render() {
@@ -175,32 +185,26 @@ class Item extends Component {
 
     const {
       disabled,
-      subscriber,
+      tariffPlan,
       onView,
+      onEdit,
+      onDelete
     } = this.props;
 
     const {
-      imsi,
-      msisdn,
-      status,
       plan_id,
-    } = subscriber;
+      status,
+      rules
+    } = tariffPlan;
 
     return (
       <Sizer disabled={disabled}>
-        <Card disabled={disabled} onClick={() => onView(imsi)}>
-          <Imsi>{imsi}</Imsi>
-          <Details>
-            {msisdn &&
-              <div className="detail">MSISDN: {msisdn}</div>
-            }
-            <div className={`detail status ${status || 'active'}`}>
-              {status || 'active'}
-            </div>
-            {plan_id &&
-              <div className="detail">Plan: {plan_id}</div>
-            }
-          </Details>
+        <Card disabled={disabled} onClick={() => onView(plan_id)}>
+          <PlanId>{plan_id}</PlanId>
+          <Info status={status}>
+            <span className="status">{status}</span>
+            <span className="rules-count">{(rules || []).length} rule(s)</span>
+          </Info>
           <div className="actions">
             <Tooltip content='Edit' width="60px">
               <CircleButton onClick={handleEdit}><EditIcon/></CircleButton>

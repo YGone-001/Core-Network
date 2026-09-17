@@ -110,6 +110,10 @@ class Document extends Component {
           profile.data.security.op_value = profile.data.security.op;
         }
       }
+      // Shift enum values +1 (react-jsonschema-form treats 0 as empty)
+      profile.data.subscriber_status = (profile.data.subscriber_status != null ? profile.data.subscriber_status : 0) + 1;
+      profile.data.operator_determined_barring = (profile.data.operator_determined_barring != null ? profile.data.operator_determined_barring : 0) + 1;
+
       this.setState({ formData: profile.data })
     } else {
       this.setState({ formData });
@@ -234,6 +238,10 @@ class Document extends Component {
   handleSubmit = (formData) => {
     const { dispatch, action } = this.props;
 
+    // Shift enum values back -1 (form uses 1-based to avoid 0-as-empty issue)
+    formData.subscriber_status = (formData.subscriber_status || 1) - 1;
+    formData.operator_determined_barring = (formData.operator_determined_barring || 1) - 1;
+
     if (formData.security) {
       if (formData.security.op_type === 1) {
         formData.security.op = formData.security.op_value;
@@ -251,9 +259,10 @@ class Document extends Component {
     NProgress.start();
 
     if (action === 'create') {
-      dispatch(createProfile({}, formData));
+      const now = new Date().toISOString();
+      dispatch(createProfile({}, { ...formData, created_at: now, updated_at: now }));
     } else if (action === 'update') {
-      dispatch(updateProfile(formData._id, {}, formData));
+      dispatch(updateProfile(formData._id, {}, { ...formData, updated_at: new Date().toISOString() }));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
     }

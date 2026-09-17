@@ -2,14 +2,14 @@ import { Component } from 'react';
 import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
 
-import { MODEL, fetchOcsBalances, deleteOcsBalance } from 'modules/crud/ocs-balance';
+import { MODEL, fetchTariffSubscribers, deleteTariffSubscriber } from 'modules/crud/tariff-subscriber';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
 import {
   Layout,
-  OcsBalance,
+  TariffSubscriber,
   Spinner,
   FloatingButton,
   RefreshButton,
@@ -23,6 +23,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    status: 'all',
     document: {
       action: '',
       visible: false,
@@ -40,24 +41,24 @@ class Collection extends Component {
   };
 
   componentWillMount() {
-    const { balances, dispatch } = this.props
+    const { subscribers, dispatch } = this.props
 
-    if (balances.needsFetch) {
-      dispatch(balances.fetch)
+    if (subscribers.needsFetch) {
+      dispatch(subscribers.fetch)
     }
   }
 
   componentWillReceiveProps(nextProps) {
-    const { balances, status } = nextProps
+    const { subscribers, status } = nextProps
     const { dispatch } = this.props
 
-    if (balances.needsFetch) {
-      dispatch(balances.fetch)
+    if (subscribers.needsFetch) {
+      dispatch(subscribers.fetch)
     }
 
     if (status.response) {
       dispatch(Notification.success({
-        title: 'Tariff Balance',
+        title: 'Tariff Subscriber',
         message: `${status.id} has been deleted`
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
@@ -89,19 +90,28 @@ class Collection extends Component {
     this.setState({ search: e.target.value });
   }
 
+  handleStatusChange = (e) => {
+    this.setState({ status: e.target.value });
+  }
+
   handleSearchClear = (e) => {
-    this.setState({ search: '' });
+    this.setState({ search: '', status: 'all' });
   }
 
   handleRefresh = () => {
     const { dispatch } = this.props;
-    dispatch(fetchOcsBalances({ _refresh: Date.now() }));
+    dispatch(fetchTariffSubscribers({ _refresh: Date.now() }));
   }
 
   documentHandler = {
     show: (action, payload) => {
       this.setState({
-        document: { action, visible: true, dimmed: true, ...payload },
+        document: {
+          action,
+          visible: true,
+          dimmed: true,
+          ...payload
+        },
         view: { ...this.state.view, disableOnClickOutside: true }
       })
     },
@@ -141,7 +151,7 @@ class Collection extends Component {
           this.confirmHandler.hide();
           this.documentHandler.hide();
           this.viewHandler.hide();
-          dispatch(deleteOcsBalance(this.state.confirm.imsi));
+          dispatch(deleteTariffSubscriber(this.state.confirm.imsi));
         }
       }
     }
@@ -163,42 +173,46 @@ class Collection extends Component {
   render() {
     const {
       handleSearchChange,
+      handleStatusChange,
       handleSearchClear,
       documentHandler,
       viewHandler,
       confirmHandler
     } = this;
 
-    const { search, document } = this.state;
-    const { balances, status } = this.props
-    const { isLoading, data } = balances;
+    const { search, status: statusFilter, document } = this.state;
+    const { subscribers, status } = this.props
+    const { isLoading, data } = subscribers;
 
     return (
       <Layout.Content>
-        {Object.keys(data).length > 0 && <OcsBalance.Search
+        {Object.keys(data).length > 0 && <TariffSubscriber.Search
           onChange={handleSearchChange}
+          onStatusChange={handleStatusChange}
           value={search}
+          status={statusFilter}
           onClear={handleSearchClear} />}
-        <OcsBalance.List
-          balances={data}
+        <TariffSubscriber.List
+          subscribers={data}
           deletedImsi={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           search={search}
+          status={statusFilter}
         />
         {isLoading && <Spinner md />}
         <Blank
           visible={!isLoading && !(Object.keys(data).length > 0)}
-          title="ADD A BALANCE"
-          body="You have no Tariff balances... yet!"
+          title="ADD AN TARIFF SUBSCRIBER"
+          body="You have no Tariff subscribers... yet!"
           onTitle={documentHandler.actions.create}
         />
         <RefreshButton onClick={this.handleRefresh}/>
         <FloatingButton onClick={documentHandler.actions.create}/>
-        <OcsBalance.View
+        <TariffSubscriber.View
           visible={this.state.view.visible}
-          balance={data.filter(b => b.imsi === this.state.view.imsi)[0]}
+          subscriber={data.filter(sub => sub.imsi === this.state.view.imsi)[0]}
           disableOnClickOutside={this.state.view.disableOnClickOutside}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
@@ -211,7 +225,7 @@ class Collection extends Component {
         <Dimmed visible={document.dimmed} />
         <Confirm
           visible={this.state.confirm.visible}
-          message="Delete this balance?"
+          message="Delete this Tariff subscriber?"
           onOutside={confirmHandler.hide}
           buttons={[
             { text: "CANCEL", action: confirmHandler.hide, info:true },
@@ -224,7 +238,7 @@ class Collection extends Component {
 
 Collection = connect(
   (state) => ({
-    balances: select(fetchOcsBalances(), state.crud),
+    subscribers: select(fetchTariffSubscribers(), state.crud),
     status: selectActionStatus(MODEL, state.crud, 'delete')
   })
 )(Collection);

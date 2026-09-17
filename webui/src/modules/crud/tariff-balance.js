@@ -7,24 +7,24 @@ import {
 } from './actions'
 
 export const MODEL = 'ocs_balances';
-export const URL = '/OcsBalance';
+export const URL = '/TariffBalance';
 
-export const fetchOcsBalances = (params = {}) => {
+export const fetchTariffBalances = (params = {}) => {
   return fetchCollection(MODEL, URL, params, { idProperty: 'imsi' });
 }
 
-export const fetchOcsBalance = (imsi, params = {}) => {
+export const fetchTariffBalance = (imsi, params = {}) => {
   return fetchDocument(MODEL, imsi, `${URL}/${imsi}`, params, { idProperty: 'imsi' });
 }
 
-export const createOcsBalance = (params = {}, data = {}) => {
+export const createTariffBalance = (params = {}, data = {}) => {
   return createDocument(MODEL, URL, params, data, { idProperty: 'imsi' });
 }
 
-export const updateOcsBalance = (imsi, params = {}, data = {}) => {
+export const updateTariffBalance = (imsi, params = {}, data = {}) => {
   return updateDocument(MODEL, imsi, `${URL}/${imsi}`, params, data, { idProperty: 'imsi' });
 }
 
-export const deleteOcsBalance = (imsi, params = {}) => {
+export const deleteTariffBalance = (imsi, params = {}) => {
   return deleteDocument(MODEL, imsi, `${URL}/${imsi}`, params, { idProperty: 'imsi' });
 }

@@ -4,18 +4,39 @@ import { connect } from 'react-redux';
 
 import NProgress from 'nprogress';
 
-import { MODEL, fetchOcsTariffPlans, fetchOcsTariffPlan, createOcsTariffPlan, updateOcsTariffPlan } from 'modules/crud/ocs-tariff-plan';
+import { MODEL, fetchTariffPlans, fetchTariffPlan, createTariffPlan, updateTariffPlan } from 'modules/crud/tariff-plan';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
-import { OcsTariffPlan } from 'components';
+import { TariffPlan } from 'components';
+
+const BYTES_UNITS = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+const BYTES_MULT  = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
+const TIME_UNITS  = ['s', 'min', 'h'];
+const TIME_MULT   = [1, 60, 3600];
+
+function bestFit(n, units, mults) {
+  for (let i = mults.length - 1; i >= 0; i--) {
+    if (n >= mults[i] && n % mults[i] === 0) return { value: n / mults[i], unit: units[i] };
+  }
+  return { value: n, unit: units[0] };
+}
+
+function toRaw(value, unit, units, mults) {
+  if (value == null) return 0;
+  const idx = units.indexOf(unit);
+  return Number(value) * (idx >= 0 ? mults[idx] : 1);
+}
 
 const defaultFormData = {
   "status": "active",
-  "quota_per_grant": 10485760,
-  "validity_time": 300,
-  "volume_threshold": 8388608,
+  "quota_per_grant_value": 10,
+  "quota_per_grant_unit": "MB",
+  "validity_time_value": 1,
+  "validity_time_unit": "min",
+  "volume_threshold_value": 5,
+  "volume_threshold_unit": "MB",
   "rules": []
 }
 
@@ -47,7 +68,30 @@ class Document extends Component {
     }
 
     if (plan.data) {
-      this.setState({ formData: plan.data })
+      const d = plan.data;
+      const q = bestFit(Number(d.quota_per_grant) || 0, BYTES_UNITS, BYTES_MULT);
+      const v = bestFit(Number(d.validity_time) || 0, TIME_UNITS, TIME_MULT);
+      const t = bestFit(Number(d.volume_threshold) || 0, BYTES_UNITS, BYTES_MULT);
+      const rules = (d.rules || []).map(r => {
+        const rq = bestFit(Number(r.quota_per_grant) || 0, BYTES_UNITS, BYTES_MULT);
+        const rv = bestFit(Number(r.validity_time) || 0, TIME_UNITS, TIME_MULT);
+        const rt = bestFit(Number(r.volume_threshold) || 0, BYTES_UNITS, BYTES_MULT);
+        return {
+          ...r,
+          quota_per_grant_value: rq.value, quota_per_grant_unit: rq.unit,
+          validity_time_value: rv.value, validity_time_unit: rv.unit,
+          volume_threshold_value: rt.value, volume_threshold_unit: rt.unit,
+        };
+      });
+      this.setState({
+        formData: {
+          ...d,
+          quota_per_grant_value: q.value, quota_per_grant_unit: q.unit,
+          validity_time_value: v.value, validity_time_unit: v.unit,
+          volume_threshold_value: t.value, volume_threshold_unit: t.unit,
+          rules,
+        }
+      });
     } else {
       this.setState({ formData: defaultFormData });
     }
@@ -139,10 +183,25 @@ class Document extends Component {
     });
     NProgress.start();
 
+    const rules = (formData.rules || []).map(r => ({
+      ...r,
+      quota_per_grant: toRaw(r.quota_per_grant_value, r.quota_per_grant_unit, BYTES_UNITS, BYTES_MULT),
+      validity_time: toRaw(r.validity_time_value, r.validity_time_unit, TIME_UNITS, TIME_MULT),
+      volume_threshold: toRaw(r.volume_threshold_value, r.volume_threshold_unit, BYTES_UNITS, BYTES_MULT),
+    }));
+    const submitData = {
+      ...formData,
+      quota_per_grant: toRaw(formData.quota_per_grant_value, formData.quota_per_grant_unit, BYTES_UNITS, BYTES_MULT),
+      validity_time: toRaw(formData.validity_time_value, formData.validity_time_unit, TIME_UNITS, TIME_MULT),
+      volume_threshold: toRaw(formData.volume_threshold_value, formData.volume_threshold_unit, BYTES_UNITS, BYTES_MULT),
+      rules,
+    };
+
     if (action === 'create') {
-      dispatch(createOcsTariffPlan({}, formData));
+      const now = new Date().toISOString();
+      dispatch(createTariffPlan({}, { ...submitData, created_at: now, updated_at: now }));
     } else if (action === 'update') {
-      dispatch(updateOcsTariffPlan(formData.plan_id, {}, formData));
+      dispatch(updateTariffPlan(submitData.plan_id, {}, { ...submitData, updated_at: new Date().toISOString() }));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
     }
@@ -174,7 +233,7 @@ class Document extends Component {
     } = this.props
 
     return (
-      <OcsTariffPlan.Edit
+      <TariffPlan.Edit
         visible={visible}
         action={action}
         formData={this.state.formData}
@@ -189,8 +248,8 @@ class Document extends Component {
 
 Document = connect(
   (state, props) => ({
-    plans: select(fetchOcsTariffPlans(), state.crud),
-    plan: select(fetchOcsTariffPlan(props.planId), state.crud),
+    plans: select(fetchTariffPlans(), state.crud),
+    plan: select(fetchTariffPlan(props.planId), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);

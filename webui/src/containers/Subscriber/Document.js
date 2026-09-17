@@ -6,9 +6,9 @@ import NProgress from 'nprogress';
 
 import { MODEL, fetchSubscribers, fetchSubscriber, createSubscriber, updateSubscriber } from 'modules/crud/subscriber';
 import { fetchProfiles } from 'modules/crud/profile';
-import { fetchOcsSubscriber, createOcsSubscriber, updateOcsSubscriber } from 'modules/crud/ocs-subscriber';
-import { fetchOcsTariffPlans } from 'modules/crud/ocs-tariff-plan';
-import { fetchOcsBalance, createOcsBalance, updateOcsBalance } from 'modules/crud/ocs-balance';
+import { fetchTariffSubscriber, createTariffSubscriber, updateTariffSubscriber } from 'modules/crud/tariff-subscriber';
+import { fetchTariffPlans } from 'modules/crud/tariff-plan';
+import { fetchTariffBalance, createTariffBalance, updateTariffBalance } from 'modules/crud/tariff-balance';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -73,7 +73,7 @@ class Document extends Component {
   }
 
   componentWillMount() {
-    const { subscriber, profiles, ocsSubscriber, ocsBalance, dispatch } = this.props
+    const { subscriber, profiles, tariffSubscriber, tariffBalance, dispatch } = this.props
 
     if (subscriber.needsFetch) {
       dispatch(subscriber.fetch)
@@ -81,17 +81,17 @@ class Document extends Component {
     if (profiles.needsFetch) {
       dispatch(profiles.fetch)
     }
-    if (ocsSubscriber.needsFetch) {
-      dispatch(ocsSubscriber.fetch)
+    if (tariffSubscriber.needsFetch) {
+      dispatch(tariffSubscriber.fetch)
     }
-    if (ocsBalance.needsFetch) {
-      dispatch(ocsBalance.fetch)
+    if (tariffBalance.needsFetch) {
+      dispatch(tariffBalance.fetch)
     }
-    dispatch(fetchOcsTariffPlans());
+    dispatch(fetchTariffPlans());
   }
 
   componentWillReceiveProps(nextProps) {
-    const { subscriber, profiles, ocsSubscriber, ocsBalance, status } = nextProps
+    const { subscriber, profiles, tariffSubscriber, tariffBalance, status } = nextProps
     const { dispatch, action, onHide } = this.props
 
     if (subscriber.needsFetch) {
@@ -100,11 +100,11 @@ class Document extends Component {
     if (profiles.needsFetch) {
       dispatch(profiles.fetch)
     }
-    if (ocsSubscriber.needsFetch) {
-      dispatch(ocsSubscriber.fetch)
+    if (tariffSubscriber.needsFetch) {
+      dispatch(tariffSubscriber.fetch)
     }
-    if (ocsBalance.needsFetch) {
-      dispatch(ocsBalance.fetch)
+    if (tariffBalance.needsFetch) {
+      dispatch(tariffBalance.fetch)
     }
 
     if (subscriber.data) {
@@ -143,16 +143,16 @@ class Document extends Component {
         voice_total: { value: 0, unit: 1 },
         sms_total: 0,
       };
-      if (ocsSubscriber && ocsSubscriber.data) {
-        ocs.plan_id = ocsSubscriber.data.plan_id || '';
-        ocs.status = ocsSubscriber.data.status || 'active';
-        this.setState({ hasOcsSubscriber: true });
+      if (tariffSubscriber && tariffSubscriber.data) {
+        ocs.plan_id = tariffSubscriber.data.plan_id || '';
+        ocs.status = tariffSubscriber.data.status || 'active';
+        this.setState({ hasTariffSubscriber: true });
       } else {
-        this.setState({ hasOcsSubscriber: false });
+        this.setState({ hasTariffSubscriber: false });
       }
-      if (ocsBalance && ocsBalance.data) {
+      if (tariffBalance && tariffBalance.data) {
         // Convert bytes to best-fit value+unit
-        const bytes = ocsBalance.data.data_total || 0;
+        const bytes = tariffBalance.data.data_total || 0;
         const dataUnits = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
         let bestDataUnit = 0;
         for (let i = dataUnits.length - 1; i >= 0; i--) {
@@ -164,7 +164,7 @@ class Document extends Component {
         ocs.data_total = { value: bytes / dataUnits[bestDataUnit], unit: bestDataUnit };
 
         // Convert seconds to smallest matching unit (prefer min/s over h)
-        const seconds = ocsBalance.data.voice_total || 0;
+        const seconds = tariffBalance.data.voice_total || 0;
         const voiceUnits = { 0: 1, 1: 60, 2: 3600 };
         let bestVoiceUnit = 0;
         // Try from smallest unit first, stop at first match
@@ -176,11 +176,15 @@ class Document extends Component {
         }
         ocs.voice_total = { value: seconds / voiceUnits[bestVoiceUnit], unit: bestVoiceUnit };
 
-        ocs.sms_total = Number(ocsBalance.data.sms_total) || 0;
-        this.setState({ hasOcsBalance: true });
+        ocs.sms_total = Number(tariffBalance.data.sms_total) || 0;
+        this.setState({ hasTariffBalance: true });
       } else {
-        this.setState({ hasOcsBalance: false });
+        this.setState({ hasTariffBalance: false });
       }
+      // Shift enum values +1 (react-jsonschema-form treats 0 as empty)
+      mergedData.subscriber_status = (mergedData.subscriber_status != null ? mergedData.subscriber_status : 0) + 1;
+      mergedData.operator_determined_barring = (mergedData.operator_determined_barring != null ? mergedData.operator_determined_barring : 0) + 1;
+
       mergedData.ocs = ocs;
       this.setState({ formData: mergedData })
     } else {
@@ -310,10 +314,14 @@ class Document extends Component {
 
   handleSubmit = (formData) => {
     const { dispatch, action } = this.props;
-    const { hasOcsSubscriber, hasOcsBalance } = this.state;
+    const { hasTariffSubscriber, hasTariffBalance } = this.state;
 
     // Extract OCS fields before sending subscriber data
     const { ocs, ...subscriberData } = formData;
+
+    // Shift enum values back -1 (form uses 1-based to avoid 0-as-empty issue)
+    subscriberData.subscriber_status = (subscriberData.subscriber_status || 1) - 1;
+    subscriberData.operator_determined_barring = (subscriberData.operator_determined_barring || 1) - 1;
 
     if (subscriberData.security) {
       if (subscriberData.security.op_type === 1) {
@@ -333,9 +341,10 @@ class Document extends Component {
 
     // Dispatch subscriber CRUD
     if (action === 'create') {
-      dispatch(createSubscriber({}, subscriberData));
+      const now = new Date().toISOString();
+      dispatch(createSubscriber({}, { ...subscriberData, created_at: now, updated_at: now }));
     } else if (action === 'update') {
-      dispatch(updateSubscriber(subscriberData.imsi, {}, subscriberData));
+      dispatch(updateSubscriber(subscriberData.imsi, {}, { ...subscriberData, updated_at: new Date().toISOString() }));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
     }
@@ -346,10 +355,10 @@ class Document extends Component {
       plan_id: (ocs && ocs.plan_id) || '',
       status: (ocs && ocs.status) || 'active',
     };
-    if (action === 'update' && hasOcsSubscriber) {
-      dispatch(updateOcsSubscriber(subscriberData.imsi, {}, ocsData));
+    if (action === 'update' && hasTariffSubscriber) {
+      dispatch(updateTariffSubscriber(subscriberData.imsi, {}, ocsData));
     } else {
-      dispatch(createOcsSubscriber({}, ocsData));
+      dispatch(createTariffSubscriber({}, ocsData));
     }
 
     // Dispatch OCS balance CRUD
@@ -362,8 +371,8 @@ class Document extends Component {
     const newSmsTotal = (ocs && ocs.sms_total) || 0;
 
     // Get current balance to calculate available
-    const { ocsBalance } = this.props;
-    const cur = (ocsBalance && ocsBalance.data) || {};
+    const { tariffBalance } = this.props;
+    const cur = (tariffBalance && tariffBalance.data) || {};
     const dataUsed = Number(cur.data_used) || 0;
     const dataReserved = Number(cur.data_reserved) || 0;
     const voiceUsed = Number(cur.voice_used) || 0;
@@ -379,10 +388,11 @@ class Document extends Component {
       sms_total: newSmsTotal,
       sms_available: Math.max(0, newSmsTotal - smsUsed),
     };
-    if (action === 'update' && hasOcsBalance) {
-      dispatch(updateOcsBalance(subscriberData.imsi, {}, balanceData));
+    if (action === 'update' && hasTariffBalance) {
+      dispatch(updateTariffBalance(subscriberData.imsi, {}, { ...balanceData, updated_at: new Date().toISOString() }));
     } else {
-      dispatch(createOcsBalance({}, balanceData));
+      const now = new Date().toISOString();
+      dispatch(createTariffBalance({}, { ...balanceData, created_at: now, updated_at: now }));
     }
   }
 
@@ -434,9 +444,9 @@ Document = connect(
     subscribers: select(fetchSubscribers(), state.crud),
     subscriber: select(fetchSubscriber(props.imsi), state.crud),
     profiles: select(fetchProfiles(), state.crud),
-    ocsSubscriber: select(fetchOcsSubscriber(props.imsi), state.crud),
-    ocsBalance: select(fetchOcsBalance(props.imsi), state.crud),
-    tariffPlans: select(fetchOcsTariffPlans(), state.crud),
+    tariffSubscriber: select(fetchTariffSubscriber(props.imsi), state.crud),
+    tariffBalance: select(fetchTariffBalance(props.imsi), state.crud),
+    tariffPlans: select(fetchTariffPlans(), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);

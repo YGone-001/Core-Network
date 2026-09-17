@@ -23,22 +23,22 @@ restify.serve(router, Account, {
   idProperty: 'username'
 });
 
-const OcsTariffPlan = require('../models/ocs-tariff-plan');
-restify.serve(router, OcsTariffPlan, {
+const TariffPlan = require('../models/tariff-plan');
+restify.serve(router, TariffPlan, {
   prefix: '',
   version: '',
   idProperty: 'plan_id'
 });
 
-const OcsSubscriber = require('../models/ocs-subscriber');
-restify.serve(router, OcsSubscriber, {
+const TariffSubscriber = require('../models/tariff-subscriber');
+restify.serve(router, TariffSubscriber, {
   prefix: '',
   version: '',
   idProperty: 'imsi'
 });
 
-const OcsBalance = require('../models/ocs-balance');
-restify.serve(router, OcsBalance, {
+const TariffBalance = require('../models/tariff-balance');
+restify.serve(router, TariffBalance, {
   prefix: '',
   version: '',
   idProperty: 'imsi'

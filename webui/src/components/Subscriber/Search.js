@@ -59,13 +59,35 @@ const ClearIconWrapper = styled.div`
   cursor: pointer;
 `
 
-const Search = ({ value, onChange, onClear }) => (
+const StatusSelect = styled.select`
+  padding: 0.8rem;
+  margin-right: 0.5rem;
+  font-size: 1rem;
+  border: 1px solid ${oc.gray[3]};
+  border-radius: 4px;
+  background: white;
+  color: ${oc.gray[7]};
+  cursor: pointer;
+  outline: none;
+
+  &:focus {
+    border-color: ${oc.indigo[5]};
+  }
+`
+
+const Search = ({ value, status, onChange, onStatusChange, onClear }) => (
   <Wrapper>
     <SearchIconWrapper><SearchIcon/></SearchIconWrapper>
-    <Input 
+    <Input
+      placeholder="Search by IMSI..."
       value={value}
       onChange={onChange}/>
-    {value !== '' && 
+    <StatusSelect value={status} onChange={onStatusChange}>
+      <option value="all">All Status</option>
+      <option value="active">Active</option>
+      <option value="suspended">Suspended</option>
+    </StatusSelect>
+    {value !== '' &&
       <ClearIconWrapper onClick={onClear}>
         <ClearIcon/>
       </ClearIconWrapper>
@@ -76,7 +98,9 @@ const Search = ({ value, onChange, onClear }) => (
 
 Search.propTypes = {
   value: PropTypes.string,
+  status: PropTypes.string,
   onChange: PropTypes.func,
+  onStatusChange: PropTypes.func,
   onClear: PropTypes.func
 };
 

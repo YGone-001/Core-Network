@@ -7,24 +7,24 @@ import {
 } from './actions'
 
 export const MODEL = 'ocs_subscribers';
-export const URL = '/OcsSubscriber';
+export const URL = '/TariffSubscriber';
 
-export const fetchOcsSubscribers = (params = {}) => {
+export const fetchTariffSubscribers = (params = {}) => {
   return fetchCollection(MODEL, URL, params, { idProperty: 'imsi' });
 }
 
-export const fetchOcsSubscriber = (imsi, params = {}) => {
+export const fetchTariffSubscriber = (imsi, params = {}) => {
   return fetchDocument(MODEL, imsi, `${URL}/${imsi}`, params, { idProperty: 'imsi' });
 }
 
-export const createOcsSubscriber = (params = {}, data = {}) => {
+export const createTariffSubscriber = (params = {}, data = {}) => {
   return createDocument(MODEL, URL, params, data, { idProperty: 'imsi' });
 }
 
-export const updateOcsSubscriber = (imsi, params = {}, data = {}) => {
+export const updateTariffSubscriber = (imsi, params = {}, data = {}) => {
   return updateDocument(MODEL, imsi, `${URL}/${imsi}`, params, data, { idProperty: 'imsi' });
 }
 
-export const deleteOcsSubscriber = (imsi, params = {}) => {
+export const deleteTariffSubscriber = (imsi, params = {}) => {
   return deleteDocument(MODEL, imsi, `${URL}/${imsi}`, params, { idProperty: 'imsi' });
 }

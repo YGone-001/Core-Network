@@ -393,6 +393,16 @@ const View = ({ visible, disableOnClickOutside, balance, onEdit, onDelete, onHid
             </BalanceSection>
             <VersionInfo>
               version: {version !== undefined ? version : 'N/A'}
+              {(balance || {}).created_at &&
+                <span style={{marginLeft: '2rem'}}>
+                  Created Time: {new Date(balance.created_at).toLocaleString()}
+                </span>
+              }
+              {(balance || {}).updated_at &&
+                <span style={{marginLeft: '2rem'}}>
+                  Updated Time: {new Date(balance.updated_at).toLocaleString()}
+                </span>
+              }
             </VersionInfo>
           </Body>
         </Wrapper>

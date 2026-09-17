@@ -105,7 +105,10 @@ const Subscriber = new Schema({
   subscribed_rau_tau_timer: {
     $type: Number,
     default: 12 // minites
-  }
+  },
+
+  created_at: Date,
+  updated_at: Date,
 
 }, { typeKey: '$type' });
 

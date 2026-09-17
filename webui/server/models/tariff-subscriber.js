@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const Schema = mongoose.Schema;
 
-const OcsSubscriber = new Schema({
+const TariffSubscriber = new Schema({
   imsi: { $type: String, unique: true, required: true },
   msisdn: String,
   status: { $type: String, default: 'active' },
@@ -10,4 +10,4 @@ const OcsSubscriber = new Schema({
   updated_at: Date
 }, { typeKey: '$type' });
 
-module.exports = mongoose.model('OcsSubscriber', OcsSubscriber, 'ocs_subscribers');
+module.exports = mongoose.model('TariffSubscriber', TariffSubscriber, 'ocs_subscribers');

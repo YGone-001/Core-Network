@@ -78,6 +78,20 @@ const CircleButton = styled.div`
   }
 `
 
+const StatusBadge = styled.span`
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.25rem;
+  font-size: 12px;
+  color: white;
+  background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
+`;
+
+const formatDate = (dateStr) => {
+  if (!dateStr) return '';
+  return new Date(dateStr).toLocaleString();
+}
+
 const Body = styled.div`
   display: block;
   margin: 0.5rem;
@@ -156,6 +170,10 @@ const Pdn = styled.div`
   .header {
     margin: 12px;
     font-size: 20px;
+    font-weight: bold;
+    color: ${oc.gray[7]};
+    border-bottom: 2px solid ${oc.gray[3]};
+    padding-bottom: 8px;
   }
   .body {
     display: flex;
@@ -182,7 +200,7 @@ const Pdn = styled.div`
     }
   }
 `
-const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBalance, onEdit, onDelete, onHide }) => {
+const View = ({ visible, disableOnClickOutside, subscriber, tariffSubscriber, tariffBalance, onEdit, onDelete, onHide }) => {
   const imsi = (subscriber || {}).imsi;
   const msisdn_list = ((subscriber || {}).msisdn || []);
   const imeisv = (subscriber || {}).imeisv;
@@ -194,6 +212,8 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
   const subscriber_status = (subscriber || {}).subscriber_status;
   const operator_determined_barring = (subscriber || {}).operator_determined_barring;
   const slice_list = ((subscriber || {}).slice || []);
+  const created_at = (subscriber || {}).created_at;
+  const updated_at = (subscriber || {}).updated_at;
 
   return (
     <div>
@@ -238,12 +258,12 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
                 <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Subscriber Status</div>
                 <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR DL/UL</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
-                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}></div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Created Time</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Updated Time</div>
               </div>
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
                 <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>
-                  {subscriber_status == 0 ? 'SERVICE_GRANTED' : 'BARRING'}
+                  <StatusBadge status={subscriber_status == 0 ? 'active' : 'suspended'}>{subscriber_status == 0 ? 'SERVICE_GRANTED' : 'BARRING'}</StatusBadge>
                 </div>
                 <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>
                   {ambr['downlink'] === undefined ? "unlimited" :
@@ -270,8 +290,8 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
                             ambr.uplink.unit === 4 ? "Tbps" : ""
                     }
                 </div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
-                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}></div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>{formatDate(created_at)}</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{formatDate(updated_at)}</div>
               </div>
             </Pdn>
             <Pdn>
@@ -286,11 +306,11 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
                 <div className="medium_data" style={{color:oc.gray[6]}}>SMS Total</div>
               </div>
               <div className="body">
-                <div className="medium_data">{ocsSubscriber ? (ocsSubscriber.plan_id || 'N/A') : 'N/A'}</div>
-                <div className="medium_data">{ocsSubscriber ? (ocsSubscriber.status || 'active') : 'N/A'}</div>
+                <div className="medium_data">{tariffSubscriber ? (tariffSubscriber.plan_id || 'N/A') : 'N/A'}</div>
+                <div className="medium_data"><StatusBadge status={(tariffSubscriber || {}).status || 'active'}>{tariffSubscriber ? (tariffSubscriber.status || 'active') : 'N/A'}</StatusBadge></div>
                 <div className="medium_data">
                   {(() => {
-                    const s = ocsBalance ? (ocsBalance.voice_total || 0) : 0;
+                    const s = tariffBalance ? (tariffBalance.voice_total || 0) : 0;
                     if (s >= 3600 && s % 3600 === 0) return (s / 3600) + ' h';
                     if (s >= 60 && s % 60 === 0) return (s / 60) + ' min';
                     return s + ' s';
@@ -298,7 +318,7 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
                 </div>
                 <div className="medium_data">
                   {(() => {
-                    const b = ocsBalance ? (ocsBalance.data_total || 0) : 0;
+                    const b = tariffBalance ? (tariffBalance.data_total || 0) : 0;
                     const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
                     const multipliers = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
                     for (let i = multipliers.length - 1; i >= 0; i--) {
@@ -307,7 +327,7 @@ const View = ({ visible, disableOnClickOutside, subscriber, ocsSubscriber, ocsBa
                     return b + ' bytes';
                   })()}
                 </div>
-                <div className="medium_data">{ocsBalance ? (ocsBalance.sms_total || 0) : 0}</div>
+                <div className="medium_data">{tariffBalance ? (tariffBalance.sms_total || 0) : 0}</div>
               </div>
             </Pdn>
             <Pdn>

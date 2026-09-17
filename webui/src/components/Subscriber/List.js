@@ -37,23 +37,31 @@ const EmptyMessage = styled.div`
 
 const propTypes = {
   subscribers: PropTypes.arrayOf(PropTypes.object),
-  ocsSubscribers: PropTypes.arrayOf(PropTypes.object),
+  tariffSubscribers: PropTypes.arrayOf(PropTypes.object),
   onView: PropTypes.func,
   onEdit: PropTypes.func,
   onDelete: PropTypes.func,
-  search: PropTypes.string
+  search: PropTypes.string,
+  status: PropTypes.string
 }
 
-const List = ({ subscribers, ocsSubscribers, deletedImsi, onView, onEdit, onDelete, search }) => {
+const List = ({ subscribers, tariffSubscribers, deletedImsi, onView, onEdit, onDelete, search, status }) => {
   function pred(s){
-    if ((s.msisdn && s.msisdn[0] && s.msisdn[0].indexOf(search) !== -1) ||
-      (s.msisdn && s.msisdn[1] && s.msisdn[1].indexOf(search) !== -1) ||
-      (s.imsi.indexOf(search) !== -1)){
-      return true;
-    }
+    // Filter by IMSI or MSISDN
+    const matchesSearch = !search ||
+      (s.imsi && s.imsi.indexOf(search) !== -1) ||
+      (s.msisdn && s.msisdn[0] && s.msisdn[0].indexOf(search) !== -1) ||
+      (s.msisdn && s.msisdn[1] && s.msisdn[1].indexOf(search) !== -1);
+
+    // Filter by OCS subscriber status
+    const ocs = (tariffSubscribers || []).find(o => o.imsi === s.imsi);
+    const subStatus = (ocs && ocs.status) || 'active';
+    const matchesStatus = !status || status === 'all' || subStatus === status;
+
+    return matchesSearch && matchesStatus;
   }
 
-  const hasFilter = search && search.length > 0;
+  const hasFilter = search || (status && status !== 'all');
   const filteredList = subscribers.filter(pred);
 
   const subscriberList = filteredList
@@ -68,7 +76,7 @@ const List = ({ subscribers, ocsSubscribers, deletedImsi, onView, onEdit, onDele
       <Item
         key={subscriber.imsi}
         subscriber={subscriber}
-        ocsSubscriber={(ocsSubscribers || []).find(s => s.imsi === subscriber.imsi)}
+        tariffSubscriber={(tariffSubscribers || []).find(s => s.imsi === subscriber.imsi)}
         disabled={deletedImsi === subscriber.imsi}
         onView={onView}
         onEdit={onEdit}

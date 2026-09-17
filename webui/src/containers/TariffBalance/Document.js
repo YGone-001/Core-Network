@@ -4,12 +4,12 @@ import { connect } from 'react-redux';
 
 import NProgress from 'nprogress';
 
-import { MODEL, fetchOcsBalances, fetchOcsBalance, createOcsBalance, updateOcsBalance } from 'modules/crud/ocs-balance';
+import { MODEL, fetchTariffBalances, fetchTariffBalance, createTariffBalance, updateTariffBalance } from 'modules/crud/tariff-balance';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
-import { OcsBalance } from 'components';
+import { TariffBalance } from 'components';
 
 const defaultFormData = {
   "data_total": 10737418240,
@@ -125,14 +125,15 @@ class Document extends Component {
         sms_available: formData.sms_total,
         version: 1
       };
-      dispatch(createOcsBalance({}, data));
+      const now = new Date().toISOString();
+      dispatch(createTariffBalance({}, { ...data, created_at: now, updated_at: now }));
     } else if (action === 'update') {
       // For update, recalculate available
       const data = { ...formData };
       data.data_available = data.data_total - data.data_used - data.data_reserved;
       data.voice_available = data.voice_total - data.voice_used - data.voice_reserved;
       data.sms_available = data.sms_total - data.sms_used;
-      dispatch(updateOcsBalance(formData.imsi, {}, data));
+      dispatch(updateTariffBalance(formData.imsi, {}, { ...data, updated_at: new Date().toISOString() }));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
     }
@@ -153,7 +154,7 @@ class Document extends Component {
     const { visible, action, status, balance, onHide } = this.props
 
     return (
-      <OcsBalance.Edit
+      <TariffBalance.Edit
         visible={visible}
         action={action}
         formData={this.state.formData}
@@ -168,8 +169,8 @@ class Document extends Component {
 
 Document = connect(
   (state, props) => ({
-    balances: select(fetchOcsBalances(), state.crud),
-    balance: select(fetchOcsBalance(props.imsi), state.crud),
+    balances: select(fetchTariffBalances(), state.crud),
+    balance: select(fetchTariffBalance(props.imsi), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);

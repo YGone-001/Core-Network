@@ -11,9 +11,9 @@ import Notification from 'containers/Notification';
 import * as Subscriber from 'containers/Subscriber';
 import * as Profile from 'containers/Profile';
 import * as Account from 'containers/Account';
-import * as OcsTariffPlan from 'containers/OcsTariffPlan';
-import * as OcsSubscriber from 'containers/OcsSubscriber';
-import * as OcsBalance from 'containers/OcsBalance';
+import * as TariffPlan from 'containers/TariffPlan';
+import * as TariffSubscriber from 'containers/TariffSubscriber';
+import * as TariffBalance from 'containers/TariffBalance';
 
 class App extends Component {
   static propTypes = {
@@ -57,13 +57,13 @@ class App extends Component {
           <Account.Collection session={session}/>
         </Layout.Container>
         <Layout.Container visible={view === "ocs_tariff"}>
-          <OcsTariffPlan.Collection/>
+          <TariffPlan.Collection/>
         </Layout.Container>
         <Layout.Container visible={view === "ocs_subscriber"}>
-          <OcsSubscriber.Collection/>
+          <TariffSubscriber.Collection/>
         </Layout.Container>
         <Layout.Container visible={view === "ocs_balance"}>
-          <OcsBalance.Collection/>
+          <TariffBalance.Collection/>
         </Layout.Container>
         <Notification/>
       </Layout>

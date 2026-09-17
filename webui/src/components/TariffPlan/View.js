@@ -87,40 +87,16 @@ const Body = styled.div`
 const PlanSection = styled.div`
   display: flex;
   flex-direction: column;
-  margin: 0.5rem auto;
+  margin: 0 auto;
   color: ${oc.gray[9]};
 
   .header {
-    margin: 16px;
+    margin: 12px;
     font-size: 20px;
-    font-weight: 600;
-  }
-
-  .body {
-    display: flex;
-    flex-direction: row;
-    flex: 1;
-    margin: 10px;
-
-    .left {
-      width: 180px;
-      text-align: right;
-      font-size: 16px;
-      color: ${oc.gray[6]};
-      padding-right: 16px;
-    }
-
-    .right {
-      display: flex;
-      flex-direction: column;
-      flex: 1;
-
-      .data {
-        flex: 1;
-        font-size: 16px;
-        margin: 6px;
-      }
-    }
+    font-weight: bold;
+    color: ${oc.gray[7]};
+    border-bottom: 2px solid ${oc.gray[3]};
+    padding-bottom: 8px;
   }
 `
 
@@ -161,7 +137,7 @@ const StatusBadge = styled.span`
   border-radius: 0.25rem;
   font-size: 12px;
   color: white;
-  background: ${p => p.status === 'active' ? oc.green[5] : oc.gray[5]};
+  background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
 `;
 
 const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, onHide }) => {
@@ -171,6 +147,27 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
   const validity_time = (tariffPlan || {}).validity_time;
   const volume_threshold = (tariffPlan || {}).volume_threshold;
   const rules = ((tariffPlan || {}).rules || []);
+
+  const BYTES_UNITS = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  const BYTES_MULT  = [1, 1024, 1024*1024, 1024*1024*1024, 1024*1024*1024*1024];
+  const TIME_UNITS  = ['s', 'min', 'h'];
+  const TIME_MULT   = [1, 60, 3600];
+
+  function fmtBytes(n) {
+    const v = Number(n) || 0;
+    for (let i = BYTES_MULT.length - 1; i >= 0; i--) {
+      if (v >= BYTES_MULT[i] && v % BYTES_MULT[i] === 0) return (v / BYTES_MULT[i]) + ' ' + BYTES_UNITS[i];
+    }
+    return v + ' bytes';
+  }
+
+  function fmtTime(n) {
+    const v = Number(n) || 0;
+    for (let i = TIME_MULT.length - 1; i >= 0; i--) {
+      if (v >= TIME_MULT[i] && v % TIME_MULT[i] === 0) return (v / TIME_MULT[i]) + ' ' + TIME_UNITS[i];
+    }
+    return v + ' s';
+  }
 
   return (
     <div>
@@ -198,18 +195,14 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
               <div className="header">
                 Plan Information
               </div>
-              <div className="body">
-                <div className="left">Plan ID</div>
-                <div className="right">
-                  <div className="data">{plan_id}</div>
-                </div>
+              <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Plan ID</div>
+                <div style={{width:'120px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Status</div>
               </div>
-              <div className="body">
-                <div className="left">Status</div>
-                <div className="right">
-                  <div className="data">
-                    <StatusBadge status={status}>{status}</StatusBadge>
-                  </div>
+              <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{plan_id}</div>
+                <div style={{width:'120px',fontSize:'16px',margin:'6px'}}>
+                  <StatusBadge status={status}>{status}</StatusBadge>
                 </div>
               </div>
             </PlanSection>
@@ -217,23 +210,15 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
               <div className="header">
                 Plan Defaults
               </div>
-              <div className="body">
-                <div className="left">Quota per Grant</div>
-                <div className="right">
-                  <div className="data">{quota_per_grant != null ? quota_per_grant : 'N/A'} bytes</div>
-                </div>
+              <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Quota per Grant</div>
+                <div style={{width:'160px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Validity Time</div>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Volume Threshold</div>
               </div>
-              <div className="body">
-                <div className="left">Validity Time</div>
-                <div className="right">
-                  <div className="data">{validity_time != null ? validity_time : 'N/A'} seconds</div>
-                </div>
-              </div>
-              <div className="body">
-                <div className="left">Volume Threshold</div>
-                <div className="right">
-                  <div className="data">{volume_threshold != null ? volume_threshold : 'N/A'} bytes</div>
-                </div>
+              <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{quota_per_grant != null ? fmtBytes(quota_per_grant) : 'N/A'}</div>
+                <div style={{width:'160px',fontSize:'16px',margin:'6px'}}>{validity_time != null ? fmtTime(validity_time) : 'N/A'}</div>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{volume_threshold != null ? fmtBytes(volume_threshold) : 'N/A'}</div>
               </div>
             </PlanSection>
             <PlanSection>
@@ -266,9 +251,9 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
                         <td>{rule.service_identifier != null ? rule.service_identifier : ''}</td>
                         <td>{rule.charging_type || ''}</td>
                         <td>{rule.unit || ''}</td>
-                        <td>{rule.quota_per_grant != null ? rule.quota_per_grant : ''}</td>
-                        <td>{rule.validity_time != null ? rule.validity_time : ''}</td>
-                        <td>{rule.volume_threshold != null ? rule.volume_threshold : ''}</td>
+                        <td>{rule.quota_per_grant != null ? fmtBytes(rule.quota_per_grant) : ''}</td>
+                        <td>{rule.validity_time != null ? fmtTime(rule.validity_time) : ''}</td>
+                        <td>{rule.volume_threshold != null ? fmtBytes(rule.volume_threshold) : ''}</td>
                         <td>{rule.priority != null ? rule.priority : ''}</td>
                         <td>{rule.status || ''}</td>
                       </tr>

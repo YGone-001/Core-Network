@@ -72,6 +72,20 @@ const CircleButton = styled.div`
   }
 `
 
+const StatusBadge = styled.span`
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.25rem;
+  font-size: 12px;
+  color: white;
+  background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
+`;
+
+const formatDate = (dateStr) => {
+  if (!dateStr) return '';
+  return new Date(dateStr).toLocaleString();
+}
+
 const Body = styled.div`
   display: block;
   margin: 0.5rem;
@@ -93,6 +107,10 @@ const Pdn = styled.div`
   .header {
     margin: 12px;
     font-size: 20px;
+    font-weight: bold;
+    color: ${oc.gray[7]};
+    border-bottom: 2px solid ${oc.gray[3]};
+    padding-bottom: 8px;
   }
   .body {
     display: flex;
@@ -127,6 +145,8 @@ const View = ({ visible, disableOnClickOutside, profile, onEdit, onDelete, onHid
   const subscriber_status = (profile || {}).subscriber_status;
   const operator_determined_barring = (profile || {}).operator_determined_barring;
   const slice_list = ((profile || {}).slice || []);
+  const created_at = (profile || {}).created_at;
+  const updated_at = (profile || {}).updated_at;
 
   return (
     <div>
@@ -150,39 +170,33 @@ const View = ({ visible, disableOnClickOutside, profile, onEdit, onDelete, onHid
             </div>
           </Header>
           <Body>
-            <div style={{margin:'0 auto'}}>
-              <div style={{margin:'12px',fontSize:'20px',fontWeight:'bold',color:oc.gray[7],borderBottom:`2px solid ${oc.gray[3]}`,paddingBottom:'8px'}}>
+            <Pdn>
+              <div className="header">
                 Profile Configuration
               </div>
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>K</div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>OPc/OP</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>AMF</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>K</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>OPc/OP</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>AMF</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>ODB</div>
               </div>
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.k || ''}</div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.opc || security.op || ''}</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>{security.amf || ''}</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.k || ''}</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',wordBreak:'break-all'}}>{security.opc || security.op || ''}</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{security.amf || ''}</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{operator_determined_barring}</div>
               </div>
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Subscriber Status</div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>ODB</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Subscriber Status</div>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR DL/UL</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Created Time</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Updated Time</div>
               </div>
               <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px'}}>
-                  {subscriber_status == 0 ? 'SERVICE_GRANTED' : 'BARRING'}
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>
+                  <StatusBadge status={subscriber_status == 0 ? 'active' : 'suspended'}>{subscriber_status == 0 ? 'SERVICE_GRANTED' : 'BARRING'}</StatusBadge>
                 </div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px'}}>{operator_determined_barring}</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
-              </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR DL</div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>UE-AMBR UL</div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
-              </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'space-evenly'}}>
-                <div style={{flex:'5',fontSize:'16px',margin:'6px'}}>
+                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}>
                   {ambr['downlink'] === undefined ? "unlimited" :
                     ambr.downlink['value'] === undefined ? "unlimited" :
                       ambr.downlink.value
@@ -194,25 +208,23 @@ const View = ({ visible, disableOnClickOutside, profile, onEdit, onDelete, onHid
                           ambr.downlink.unit === 2 ? "Mbps" :
                           ambr.downlink.unit === 3 ? "Gbps" :
                           ambr.downlink.unit === 4 ? "Tbps" : ""
-                  }
+                  } / {ambr['uplink'] === undefined ? "unlimited" :
+                      ambr.uplink['value'] === undefined ? "unlimited" :
+                        ambr.uplink.value
+                    } {ambr['uplink'] === undefined ? "" :
+                        ambr.uplink['value'] === undefined ? "" :
+                        ambr.uplink['unit'] === undefined ? "bps" :
+                            ambr.uplink.unit === 0 ? "bps" :
+                            ambr.uplink.unit === 1 ? "Kbps" :
+                            ambr.uplink.unit === 2 ? "Mbps" :
+                            ambr.uplink.unit === 3 ? "Gbps" :
+                            ambr.uplink.unit === 4 ? "Tbps" : ""
+                    }
                 </div>
-                <div style={{flex:'6',fontSize:'16px',margin:'6px'}}>
-                  {ambr['uplink'] === undefined ? "unlimited" :
-                    ambr.uplink['value'] === undefined ? "unlimited" :
-                      ambr.uplink.value
-                  } {ambr['uplink'] === undefined ? "" :
-                      ambr.uplink['value'] === undefined ? "" :
-                      ambr.uplink['unit'] === undefined ? "bps" :
-                          ambr.uplink.unit === 0 ? "bps" :
-                          ambr.uplink.unit === 1 ? "Kbps" :
-                          ambr.uplink.unit === 2 ? "Mbps" :
-                          ambr.uplink.unit === 3 ? "Gbps" :
-                          ambr.uplink.unit === 4 ? "Tbps" : ""
-                  }
-                </div>
-                <div style={{flex:'2',fontSize:'16px',margin:'6px'}}></div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{formatDate(created_at)}</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{formatDate(updated_at)}</div>
               </div>
-            </div>
+            </Pdn>
             <Pdn>
               {slice_list.map((slice, index) =>
                 <div key={index}>

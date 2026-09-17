@@ -4,13 +4,13 @@ import { connect } from 'react-redux';
 
 import NProgress from 'nprogress';
 
-import { MODEL, fetchOcsSubscribers, fetchOcsSubscriber, createOcsSubscriber, updateOcsSubscriber } from 'modules/crud/ocs-subscriber';
-import { fetchOcsTariffPlans } from 'modules/crud/ocs-tariff-plan';
+import { MODEL, fetchTariffSubscribers, fetchTariffSubscriber, createTariffSubscriber, updateTariffSubscriber } from 'modules/crud/tariff-subscriber';
+import { fetchTariffPlans } from 'modules/crud/tariff-plan';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
 
-import { OcsSubscriber } from 'components';
+import { TariffSubscriber } from 'components';
 
 const defaultFormData = {
   "status": "active"
@@ -114,9 +114,10 @@ class Document extends Component {
     NProgress.start();
 
     if (action === 'create') {
-      dispatch(createOcsSubscriber({}, formData));
+      const now = new Date().toISOString();
+      dispatch(createTariffSubscriber({}, { ...formData, created_at: now, updated_at: now }));
     } else if (action === 'update') {
-      dispatch(updateOcsSubscriber(formData.imsi, {}, formData));
+      dispatch(updateTariffSubscriber(formData.imsi, {}, { ...formData, updated_at: new Date().toISOString() }));
     } else {
       throw new Error(`Action type '${action}' is invalid.`);
     }
@@ -137,7 +138,7 @@ class Document extends Component {
     const { visible, action, status, subscriber, plans, onHide } = this.props
 
     return (
-      <OcsSubscriber.Edit
+      <TariffSubscriber.Edit
         visible={visible}
         action={action}
         formData={this.state.formData}
@@ -153,9 +154,9 @@ class Document extends Component {
 
 Document = connect(
   (state, props) => ({
-    subscribers: select(fetchOcsSubscribers(), state.crud),
-    subscriber: select(fetchOcsSubscriber(props.imsi), state.crud),
-    plans: select(fetchOcsTariffPlans(), state.crud),
+    subscribers: select(fetchTariffSubscribers(), state.crud),
+    subscriber: select(fetchTariffSubscriber(props.imsi), state.crud),
+    plans: select(fetchTariffPlans(), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);

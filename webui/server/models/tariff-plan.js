@@ -16,7 +16,7 @@ const Rule = new Schema({
   status: { $type: String, default: 'active' }
 }, { _id: false, typeKey: '$type' });
 
-const OcsTariffPlan = new Schema({
+const TariffPlan = new Schema({
   plan_id: { $type: String, unique: true, required: true },
   status: { $type: String, default: 'active' },
   quota_per_grant: Schema.Types.Long,
@@ -27,4 +27,4 @@ const OcsTariffPlan = new Schema({
   updated_at: Date
 }, { typeKey: '$type' });
 
-module.exports = mongoose.model('OcsTariffPlan', OcsTariffPlan, 'ocs_tariff_plans');
+module.exports = mongoose.model('TariffPlan', TariffPlan, 'ocs_tariff_plans');

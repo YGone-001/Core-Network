@@ -24,20 +24,38 @@ const schema = {
       "enum": ["active", "disabled"],
       "default": "active"
     },
-    "quota_per_grant": {
-      "type": "integer",
-      "title": "Default Quota per Grant (bytes)",
-      "default": 10485760
+    "quota_per_grant_value": {
+      "type": "number",
+      "title": "Default Quota per Grant*",
+      "default": 10
     },
-    "validity_time": {
-      "type": "integer",
-      "title": "Default Validity Time (seconds)",
-      "default": 3600
+    "quota_per_grant_unit": {
+      "type": "string",
+      "title": "Unit",
+      "enum": ["bytes", "KB", "MB", "GB", "TB"],
+      "default": "MB"
     },
-    "volume_threshold": {
-      "type": "integer",
-      "title": "Default Volume Threshold (bytes)",
-      "default": 5242880
+    "validity_time_value": {
+      "type": "number",
+      "title": "Default Validity Time*",
+      "default": 1
+    },
+    "validity_time_unit": {
+      "type": "string",
+      "title": "Unit",
+      "enum": ["s", "min", "h"],
+      "default": "min"
+    },
+    "volume_threshold_value": {
+      "type": "number",
+      "title": "Default Volume Threshold*",
+      "default": 5
+    },
+    "volume_threshold_unit": {
+      "type": "string",
+      "title": "Unit",
+      "enum": ["bytes", "KB", "MB", "GB", "TB"],
+      "default": "MB"
     },
     "rules": {
       "type": "array",
@@ -63,11 +81,11 @@ const schema = {
             "title": "APN"
           },
           "rating_group": {
-            "type": "integer",
+            "type": "number",
             "title": "Rating Group"
           },
           "service_identifier": {
-            "type": "integer",
+            "type": "number",
             "title": "Service Identifier"
           },
           "charging_type": {
@@ -85,20 +103,38 @@ const schema = {
             "default": "octets",
             "required": true
           },
-          "quota_per_grant": {
-            "type": "integer",
+          "quota_per_grant_value": {
+            "type": "number",
             "title": "Quota per Grant"
           },
-          "validity_time": {
-            "type": "integer",
-            "title": "Validity Time (seconds)"
+          "quota_per_grant_unit": {
+            "type": "string",
+            "title": "Unit",
+            "enum": ["bytes", "KB", "MB", "GB", "TB"],
+            "default": "MB"
           },
-          "volume_threshold": {
-            "type": "integer",
+          "validity_time_value": {
+            "type": "number",
+            "title": "Validity Time"
+          },
+          "validity_time_unit": {
+            "type": "string",
+            "title": "Unit",
+            "enum": ["s", "min", "h"],
+            "default": "min"
+          },
+          "volume_threshold_value": {
+            "type": "number",
             "title": "Volume Threshold"
           },
+          "volume_threshold_unit": {
+            "type": "string",
+            "title": "Unit",
+            "enum": ["bytes", "KB", "MB", "GB", "TB"],
+            "default": "MB"
+          },
           "priority": {
-            "type": "integer",
+            "type": "number",
             "title": "Priority (1-255)",
             "minimum": 1,
             "maximum": 255
@@ -122,14 +158,23 @@ const uiSchema = {
   "status": {
     classNames: "col-xs-6",
   },
-  "quota_per_grant": {
-    classNames: "col-xs-6",
+  "quota_per_grant_value": {
+    classNames: "col-xs-3",
   },
-  "validity_time": {
-    classNames: "col-xs-6",
+  "quota_per_grant_unit": {
+    classNames: "col-xs-3",
   },
-  "volume_threshold": {
-    classNames: "col-xs-6",
+  "validity_time_value": {
+    classNames: "col-xs-3",
+  },
+  "validity_time_unit": {
+    classNames: "col-xs-3",
+  },
+  "volume_threshold_value": {
+    classNames: "col-xs-3",
+  },
+  "volume_threshold_unit": {
+    classNames: "col-xs-3",
   },
   "rules": {
     classNames: "col-xs-12",
@@ -152,14 +197,23 @@ const uiSchema = {
       "unit": {
         classNames: "col-xs-6",
       },
-      "quota_per_grant": {
-        classNames: "col-xs-4",
+      "quota_per_grant_value": {
+        classNames: "col-xs-6",
       },
-      "validity_time": {
-        classNames: "col-xs-4",
+      "quota_per_grant_unit": {
+        classNames: "col-xs-6",
       },
-      "volume_threshold": {
-        classNames: "col-xs-4",
+      "validity_time_value": {
+        classNames: "col-xs-6",
+      },
+      "validity_time_unit": {
+        classNames: "col-xs-6",
+      },
+      "volume_threshold_value": {
+        classNames: "col-xs-6",
+      },
+      "volume_threshold_unit": {
+        classNames: "col-xs-6",
       },
       "priority": {
         classNames: "col-xs-6",

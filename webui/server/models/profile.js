@@ -88,7 +88,10 @@ const Profile = new Schema({
   operator_determined_barring: {
     $type: Number,
     default: 0 // No barring
-  }
+  },
+
+  created_at: Date,
+  updated_at: Date,
 
 }, { typeKey: '$type' });
 

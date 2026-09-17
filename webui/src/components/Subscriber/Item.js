@@ -104,12 +104,11 @@ const Details = styled.div`
   }
 
   .status {
-    &.active {
-      color: ${oc.green[6]};
-    }
-    &.suspended {
-      color: ${oc.red[6]};
-    }
+    font-size: 0.75rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 0.25rem;
+    color: white;
+    background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
   }
 `;
 
@@ -182,7 +181,7 @@ class Item extends Component {
     const {
       disabled,
       subscriber,
-      ocsSubscriber,
+      tariffSubscriber,
       onView,
       onEdit,
       onDelete
@@ -197,15 +196,15 @@ class Item extends Component {
       <Sizer disabled={disabled}>
         <Card disabled={disabled} onClick={() => onView(imsi)}>
           <Imsi>{imsi}</Imsi>
-          <Details>
+          <Details status={(tariffSubscriber && tariffSubscriber.status) || 'active'}>
             {msisdn && msisdn[0] &&
               <div className="detail">MSISDN: {msisdn[0]}</div>
             }
-            {ocsSubscriber && ocsSubscriber.plan_id &&
-              <div className="detail">Tariff Plan: {ocsSubscriber.plan_id}</div>
+            {tariffSubscriber && tariffSubscriber.plan_id &&
+              <div className="detail">Tariff Plan: {tariffSubscriber.plan_id}</div>
             }
-            <div className={`detail status ${(ocsSubscriber && ocsSubscriber.status) || 'active'}`}>
-              {(ocsSubscriber && ocsSubscriber.status) || 'active'}
+            <div className={`detail status ${(tariffSubscriber && tariffSubscriber.status) || 'active'}`}>
+              {(tariffSubscriber && tariffSubscriber.status) || 'active'}
             </div>
           </Details>
           <div className="actions">

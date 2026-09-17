@@ -10,20 +10,40 @@ import DeleteIcon from 'react-icons/lib/md/delete';
 
 import { Tooltip, Spinner } from 'components';
 
+const Sizer = styled.div`
+  display: inline-block;
+  width: 33.3%;
+  padding: 0.5rem;
+
+  ${p => p.disabled && 'opacity: 0.5; cursor: not-allowed;'};
+
+  ${media.desktop`
+    width: 50%;
+  `}
+
+  ${media.tablet`
+    width: 100%;
+  `}
+`;
+
 const Card = styled.div`
   position: relative;
   display: flex;
-  padding: 0.5rem;
+  flex-direction: column;
 
+  background: white;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+
+  transition: all 0.3s cubic-bezier(.25,.8,.25,1);
   cursor: pointer;
 
-  ${p => p.disabled && 'opacity: 0.5; cursor: not-allowed; pointer-events: none;'};
+  ${p => p.disabled && 'pointer-events: none;'}
 
   .actions {
     position: absolute;
     top: 0;
     right: 0;
-    width: 8rem;
+    width: 6rem;
     height: 100%;
     display: flex;
     align-items: center;
@@ -33,7 +53,7 @@ const Card = styled.div`
   }
 
   &:hover {
-    background: ${oc.gray[1]};
+    box-shadow: 0 3px 6px rgba(0,0,0,0.16), 0 3px 6px rgba(0,0,0,0.23);
 
     .actions {
       ${p => p.disabled ? 'opacity: 0;' : 'opacity: 1;'};
@@ -49,6 +69,7 @@ const CircleButton = styled.div`
   justify-content: center;
   margin: 1px;
 
+  background: white;
   color: ${oc.gray[6]};
 
   border-radius: 1rem;
@@ -65,22 +86,21 @@ const CircleButton = styled.div`
   }
 `
 
-const Account = styled.div`
-  display: flex;
-  flex-direction: row;
-  flex:1;
-  line-height: 2.5rem;
-  margin : 0 2rem;
+const Username = styled.div`
+  padding-left: 1rem;
+  color: ${oc.gray[8]};
+  font-size: 1.25rem;
+  line-height : 3rem;
+`;
 
-  .username {
-    font-size: 1.25rem;
-    color: ${oc.gray[8]};
-    width: 320px;
-  }
-  .role {
-    font-size: 1.1rem;
-    color: ${oc.gray[6]};
-    width: 240px;
+const Details = styled.div`
+  display: flex;
+  padding: 0 1rem 0.5rem 1rem;
+  color: ${oc.gray[6]};
+  font-size: 0.85rem;
+
+  .detail {
+    margin-right: 1rem;
   }
 `;
 
@@ -158,19 +178,21 @@ class Item extends Component {
     } = this.props;
 
     return (
-      <Card disabled={disabled} onClick={handleEdit}>
-        <Account>
-          <div className='username'>{account.username}</div>
-          <div className='role'>{account.roles[0]}</div>
-        </Account>
-        {session.user.username !== account.username &&
-          <div className="actions">
-            <Tooltip content='Delete' width="60px">
-              <CircleButton className="delete" onClick={handleDelete}><DeleteIcon/></CircleButton>
-            </Tooltip>
-          </div>}
-        {spinner && <SpinnerWrapper><Spinner sm/></SpinnerWrapper>}
-      </Card>
+      <Sizer disabled={disabled}>
+        <Card disabled={disabled} onClick={handleEdit}>
+          <Username>{account.username}</Username>
+          <Details>
+            <div className="detail">Role: {account.roles[0]}</div>
+          </Details>
+          {session.user.username !== account.username &&
+            <div className="actions">
+              <Tooltip content='Delete' width="60px">
+                <CircleButton className="delete" onClick={handleDelete}><DeleteIcon/></CircleButton>
+              </Tooltip>
+            </div>}
+          {spinner && <SpinnerWrapper><Spinner sm/></SpinnerWrapper>}
+        </Card>
+      </Sizer>
     )
   }
 }
