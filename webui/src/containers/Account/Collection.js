@@ -57,6 +57,7 @@ class Collection extends Component {
     } 
 
     if (status.error) {
+      const response = ((status || {}).error || {}).response || {};
       let title = 'Unknown Code';
       let message = 'Unknown Error';
       if (response.data && response.data.name && response.data.message) {
@@ -178,6 +179,12 @@ class Collection extends Component {
           onDelete={confirmHandler.show}
         />
         {isLoading && <Spinner md />}
+        <Blank
+          visible={!isLoading && data.length === 0}
+          title="ADD AN ACCOUNT"
+          body="You have no accounts... yet!"
+          onTitle={documentHandler.actions.create}
+        />
         {roles.indexOf('admin') !== -1 && <FloatingButton onClick={documentHandler.actions.create}/>}
         <Document 
           { ...document }

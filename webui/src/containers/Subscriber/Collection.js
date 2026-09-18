@@ -79,6 +79,7 @@ class Collection extends Component {
     } 
 
     if (status.error) {
+      const response = ((status || {}).error || {}).response || {};
       let title = 'Unknown Code';
       let message = 'Unknown Error';
       if (response.data && response.data.name && response.data.message) {
