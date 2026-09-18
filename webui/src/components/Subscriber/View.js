@@ -200,6 +200,53 @@ const Pdn = styled.div`
     }
   }
 `
+
+const SliceTable = styled.div`
+  margin: 16px;
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+
+    th, td {
+      border: 1px solid ${oc.gray[3]};
+      padding: 8px 10px;
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    th {
+      background: ${oc.gray[2]};
+      color: ${oc.gray[7]};
+      font-weight: 600;
+    }
+
+    td {
+      color: ${oc.gray[8]};
+    }
+
+    tr:nth-child(even) {
+      background: ${oc.gray[0]};
+    }
+
+    .sub-label {
+      color: ${oc.gray[5]};
+    }
+
+    .sub-row td {
+      background: ${oc.gray[0]};
+      font-size: 13px;
+      border-top: none;
+    }
+
+    .flow-desc {
+      white-space: normal;
+      max-width: 480px;
+    }
+  }
+`
+
 const View = ({ visible, disableOnClickOutside, subscriber, tariffSubscriber, tariffBalance, onEdit, onDelete, onHide }) => {
   const imsi = (subscriber || {}).imsi;
   const msisdn_list = ((subscriber || {}).msisdn || []);
@@ -330,258 +377,101 @@ const View = ({ visible, disableOnClickOutside, subscriber, tariffSubscriber, ta
                 <div className="medium_data">{tariffBalance ? (tariffBalance.sms_total || 0) : 0}</div>
               </div>
             </Pdn>
-            <Pdn>
-              {slice_list.map((slice, index) =>
-                <div key={index}>
+            {slice_list.map((slice, index) =>
+              <SliceTable key={index}>
+                <div style={{margin:'12px',fontSize:'20px',fontWeight:'bold',color:oc.gray[7],borderBottom:`2px solid ${oc.gray[3]}`,paddingBottom:'8px'}}>
                   {slice.sd === undefined ?
-                    <div className="header">
-                      SST:{slice.sst} {slice.default_indicator ==
-                              true ? "(Default S-NSSAI)" : ""}
-                    </div> :
-                    <div className="header">
-                      SST:{slice.sst} SD:{slice.sd} {slice.default_indicator ==
-                              true ? "(Default S-NSSAI)" : ""}
-                    </div>
-                  }
-                  <div className="body" style={{color:oc.gray[5]}}>
-                    <div className="large_data">DNN/APN</div>
-                    <div className="medium_data">Type</div>
-                    <div className="medium_data">LBO</div>
-                    <div className="small_data">5QI/QCI</div>
-                    <div className="small_data">ARP</div>
-                    <div className="medium_data">Capability</div>
-                    <div className="medium_data">Vulnerablility</div>
-                    <div className="large_data">MBR DL/UL</div>
-                    <div className="large_data">GBR DL/UL</div>
-                  </div>
-                  {slice['session'] !== undefined &&
-                      slice.session.map(session =>
-                    <div key={session.name}>
-                      <div className="body">
-                        <div className="large_data">{session.name}</div>
-                        <div className="medium_data">{
-                            session.type === 1 ? "IPv4" :
-                            session.type === 2 ? "IPv6" :
-                            session.type === 3 ? "IPv4v6" :
-                            "Unknown"
-                        }</div>
-                        <div className="medium_data">{
-                            session.lbo_roaming_allowed == true ? "Allowed" :
-                            "Not allowed"
-                        }</div>
-                        <div className="small_data">{session.qos.index}</div>
-                        <div className="small_data">{session.qos.arp.priority_level}</div>
-                        <div className="medium_data">
-                          {session.qos.arp.pre_emption_capability ===
-                              2 ? "Enabled" :
-                           session.qos.arp.pre_emption_capability ===
-                              1 ? "Disabled" : "Unknown"}
-                        </div>
-                        <div className="medium_data">
-                          {session.qos.arp.pre_emption_vulnerability ===
-                              2 ? "Enabled" :
-                           session.qos.arp.pre_emption_vulnerability ===
-                              1 ? "Disabled" : "Unknown"}
-                        </div>
-                        {session['ambr'] === undefined ?
-                          <div className="large_data">
-                            unlimited/unlimited
-                          </div> :
-                          <div className="large_data">
-                            {session.ambr['downlink'] === undefined ? "unlimited" :
-                              session.ambr.downlink['value'] === undefined ?
-                                "unlimited" : session.ambr.downlink.value
-                            } {session.ambr['downlink'] === undefined ?
-                                "unlimited" :
-                                  session.ambr.downlink['value'] ===
-                                    undefined ?  "" :
-                                  session.ambr.downlink['unit'] ===
-                                    undefined ?  "bps" :
-                                    session.ambr.downlink.unit === 0 ? "bps" :
-                                    session.ambr.downlink.unit === 1 ? "Kbps" :
-                                    session.ambr.downlink.unit === 2 ? "Mbps" :
-                                    session.ambr.downlink.unit === 3 ? "Gbps" :
-                                    session.ambr.downlink.unit === 4 ? "Tbps" :
-                                        "Unknown Unit"
-                            } / {session.ambr['uplink'] ===
-                                    undefined ? "unlimited" :
-                              session.ambr.uplink['value'] === undefined ?
-                                "unlimited" : session.ambr.uplink.value
-                            } {session.ambr['uplink'] === undefined ?
-                                "unlimited" :
-                                  session.ambr.uplink['value'] ===
-                                    undefined ?  "" :
-                                  session.ambr.uplink['unit'] ===
-                                    undefined ?  "bps" :
-                                    session.ambr.uplink.unit === 0 ? "bps" :
-                                    session.ambr.uplink.unit === 1 ? "Kbps" :
-                                    session.ambr.uplink.unit === 2 ? "Mbps" :
-                                    session.ambr.uplink.unit === 3 ? "Gbps" :
-                                    session.ambr.uplink.unit === 4 ? "Tbps" :
-                                        "Unknown Unit"
-                            }
-                          </div>
-                        }
-                        <div className="large_data"></div>
-                      </div>
-                      {session['ue'] !== undefined &&
-                        <div className="body">
-                          <div className="medium_data"></div>
-                          <div className="medium_data" style={{color:oc.gray[5]}}>{"UE IPv4"} </div>
-                          <div className="large_data">{(session.ue || {}).ipv4}</div>
-                          <div className="medium_data" style={{color:oc.gray[5]}}>{"UE IPv6"} </div>
-                          <div className="large_data">{(session.ue || {}).ipv6}</div>
-                        </div>
-                      }
-                      {session['smf'] !== undefined &&
-                        <div className="body">
-                          <div className="medium_data"></div>
-                          <div className="medium_data" style={{color:oc.gray[5]}}>{"SMF IPv4"} </div>
-                          <div className="large_data">{(session.smf || {}).ipv4}</div>
-                          <div className="medium_data" style={{color:oc.gray[5]}}>{"SMF IPv6"} </div>
-                          <div className="large_data">{(session.smf || {}).ipv6}</div>
-                        </div>
-                      }
-                      {session['pcc_rule'] !== undefined &&
-                        session.pcc_rule.map((pcc_rule, index) =>
-                          <div key={index}>
-                            <div className="body">
-                              <div className="large_data"></div>
-                              <div className="medium_data"></div>
-                              <div className="medium_data"></div>
-                              <div className="small_data">{pcc_rule.qos.index}</div>
-                              <div className="small_data">{pcc_rule.qos.arp.priority_level}</div>
-                              <div className="medium_data">
-                                {pcc_rule.qos.arp.pre_emption_capability ===
-                                    2 ? "Enabled" :
-                                 pcc_rule.qos.arp.pre_emption_capability ===
-                                    1 ? "Disabled" : "Unknown"}
-                              </div>
-                              <div className="medium_data">
-                                {pcc_rule.qos.arp.pre_emption_vulnerability ===
-                                    2 ? "Enabled" :
-                                 pcc_rule.qos.arp.pre_emption_vulnerability ===
-                                    1 ? "Disabled" : "Unknown"}
-                              </div>
-                              {pcc_rule.qos['mbr'] === undefined ?
-                                <div className="large_data">
-                                  unlimited/unlimited
-                                </div> :
-                                <div className="large_data">
-                                  {pcc_rule.qos.mbr['downlink'] ===
-                                      undefined ? "unlimited" :
-                                    pcc_rule.qos.mbr.downlink['value'] ===
-                                      undefined ? "unlimited" :
-                                      pcc_rule.qos.mbr.downlink.value
-                                  } {pcc_rule.qos.mbr['downlink'] ===
-                                       undefined ? "unlimited" :
-                                       pcc_rule.qos.mbr.downlink['value'] ===
-                                          undefined ? "" :
-                                       pcc_rule.qos.mbr.downlink['unit'] ===
-                                          undefined ?  "bps" :
-                                       pcc_rule.qos.mbr.downlink.unit === 0 ?
-                                          "bps" :
-                                       pcc_rule.qos.mbr.downlink.unit === 1 ?
-                                          "Kbps" :
-                                       pcc_rule.qos.mbr.downlink.unit === 2 ?
-                                          "Mbps" :
-                                       pcc_rule.qos.mbr.downlink.unit === 3 ?
-                                          "Gbps" :
-                                       pcc_rule.qos.mbr.downlink.unit === 4 ?
-                                          "Tbps" : "Unknown Unit"
-                                  } / {pcc_rule.qos.mbr['uplink'] ===
-                                      undefined ? "unlimited" :
-                                    pcc_rule.qos.mbr.uplink['value'] ===
-                                      undefined ? "unlimited" :
-                                      pcc_rule.qos.mbr.uplink.value
-                                  } {pcc_rule.qos.mbr['uplink'] ===
-                                       undefined ? "unlimited" :
-                                       pcc_rule.qos.mbr.uplink['value'] ===
-                                          undefined ?  "" :
-                                       pcc_rule.qos.mbr.uplink['unit'] ===
-                                          undefined ?  "bps" :
-                                       pcc_rule.qos.mbr.uplink.unit === 0 ?
-                                          "bps" :
-                                       pcc_rule.qos.mbr.uplink.unit === 1 ?
-                                          "Kbps" :
-                                       pcc_rule.qos.mbr.uplink.unit === 2 ?
-                                          "Mbps" :
-                                       pcc_rule.qos.mbr.uplink.unit === 3 ?
-                                          "Gbps" :
-                                       pcc_rule.qos.mbr.uplink.unit === 4 ?
-                                          "Tbps" : "Unknown Unit"
-                                  }
-                                </div>
-                              }
-                              {pcc_rule.qos['gbr'] === undefined ?
-                                <div className="large_data">
-                                  unlimited/unlimited
-                                </div> :
-                                <div className="large_data">
-                                  {pcc_rule.qos.gbr['downlink'] ===
-                                      undefined ? "unlimited" :
-                                    pcc_rule.qos.gbr.downlink['value'] ===
-                                      undefined ? "unlimited" :
-                                      pcc_rule.qos.gbr.downlink.value
-                                  } {pcc_rule.qos.gbr['downlink'] ===
-                                       undefined ? "unlimited" :
-                                       pcc_rule.qos.gbr.downlink['value'] ===
-                                          undefined ?  "" :
-                                       pcc_rule.qos.gbr.downlink['unit'] ===
-                                          undefined ?  "bps" :
-                                       pcc_rule.qos.gbr.downlink.unit === 0 ?
-                                          "bps" :
-                                       pcc_rule.qos.gbr.downlink.unit === 1 ?
-                                          "Kbps" :
-                                       pcc_rule.qos.gbr.downlink.unit === 2 ?
-                                          "Mbps" :
-                                       pcc_rule.qos.gbr.downlink.unit === 3 ?
-                                          "Gbps" :
-                                       pcc_rule.qos.gbr.downlink.unit === 4 ?
-                                          "Tbps" : "Unknown Unit"
-                                  } / {pcc_rule.qos.gbr['uplink'] ===
-                                      undefined ? "unlimited" :
-                                    pcc_rule.qos.gbr.uplink['value'] ===
-                                      undefined ? "unlimited" :
-                                      pcc_rule.qos.gbr.uplink.value
-                                  } {pcc_rule.qos.gbr['uplink'] ===
-                                       undefined ? "unlimited" :
-                                       pcc_rule.qos.gbr.uplink['value'] ===
-                                          undefined ?  "" :
-                                       pcc_rule.qos.gbr.uplink['unit'] ===
-                                          undefined ?  "bps" :
-                                       pcc_rule.qos.gbr.uplink.unit === 0 ?
-                                          "bps" :
-                                       pcc_rule.qos.gbr.uplink.unit === 1 ?
-                                          "Kbps" :
-                                       pcc_rule.qos.gbr.uplink.unit === 2 ?
-                                          "Mbps" :
-                                       pcc_rule.qos.gbr.uplink.unit === 3 ?
-                                          "Gbps" :
-                                       pcc_rule.qos.gbr.uplink.unit === 4 ?
-                                          "Tbps" : "Unknown Unit"
-                                  }
-                                </div>
-                              }
-                            </div>
-                            {pcc_rule['flow'] !== undefined &&
-                              pcc_rule.flow.map((flow, index) =>
-                                <div className="body" key={index}>
-                                  <div className="medium_data"></div>
-                                  <div className="small_data" style={{color:oc.gray[5]}}>
-                                    {flow.direction == 1 && "Downlink"}
-                                    {flow.direction == 2 && "Uplink"}
-                                  </div>
-                                  <div className="large_data" style={{width:"480px"}}>{flow.description}</div>
-                                </div>
-                            )}
-                          </div>
-                      )}
-                    </div>
-                  )}
+                    `SST:${slice.sst}` :
+                    `SST:${slice.sst} SD:${slice.sd}`
+                  } {slice.default_indicator == true ? "(Default S-NSSAI)" : ""}
                 </div>
-              )}
-            </Pdn>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>DNN/APN</th>
+                      <th>Type</th>
+                      <th>LBO</th>
+                      <th>5QI/QCI</th>
+                      <th>ARP</th>
+                      <th>Capability</th>
+                      <th>Vulnerability</th>
+                      <th>MBR DL/UL</th>
+                      <th>GBR DL/UL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {slice['session'] !== undefined &&
+                      slice.session.map(session => {
+                        const fmtUnit = (obj) => {
+                          if (!obj || obj.value === undefined) return 'unlimited';
+                          const units = ['bps','Kbps','Mbps','Gbps','Tbps'];
+                          return obj.value + ' ' + (units[obj.unit] || 'bps');
+                        };
+                        const fmtAmbr = (ambr) => {
+                          if (!ambr) return 'unlimited/unlimited';
+                          return fmtUnit(ambr.downlink) + ' / ' + fmtUnit(ambr.uplink);
+                        };
+                        return [
+                          <tr key={session.name}>
+                            <td>{session.name}</td>
+                            <td>{session.type === 1 ? "IPv4" : session.type === 2 ? "IPv6" : session.type === 3 ? "IPv4v6" : "Unknown"}</td>
+                            <td>{session.lbo_roaming_allowed == true ? "Allowed" : "Not allowed"}</td>
+                            <td>{session.qos.index}</td>
+                            <td>{session.qos.arp.priority_level}</td>
+                            <td>{session.qos.arp.pre_emption_capability === 2 ? "Enabled" : session.qos.arp.pre_emption_capability === 1 ? "Disabled" : "Unknown"}</td>
+                            <td>{session.qos.arp.pre_emption_vulnerability === 2 ? "Enabled" : session.qos.arp.pre_emption_vulnerability === 1 ? "Disabled" : "Unknown"}</td>
+                            <td>{fmtAmbr(session.ambr)}</td>
+                            <td></td>
+                          </tr>,
+                          (session['ue'] !== undefined || session['smf'] !== undefined) &&
+                            <tr key={session.name + '-ip'} className="sub-row">
+                              <td colSpan="9">
+                                {session.ue && <span className="sub-label">UE IPv4: </span>}{session.ue && session.ue.ipv4}
+                                {session.ue && <span className="sub-label" style={{marginLeft:'1.5rem'}}>UE IPv6: </span>}{session.ue && session.ue.ipv6}
+                                {session.smf && <span className="sub-label" style={{marginLeft:'1.5rem'}}>SMF IPv4: </span>}{session.smf && session.smf.ipv4}
+                                {session.smf && <span className="sub-label" style={{marginLeft:'1.5rem'}}>SMF IPv6: </span>}{session.smf && session.smf.ipv6}
+                              </td>
+                            </tr>,
+                          session['pcc_rule'] !== undefined &&
+                            session.pcc_rule.map((pcc_rule, ri) => {
+                              const fmtPccAmbr = (mbr) => {
+                                if (!mbr) return 'unlimited/unlimited';
+                                return fmtUnit(mbr.downlink) + ' / ' + fmtUnit(mbr.uplink);
+                              };
+                              return [
+                                <tr key={session.name + '-pcc-' + ri}>
+                                  <td></td>
+                                  <td></td>
+                                  <td></td>
+                                  <td>{pcc_rule.qos.index}</td>
+                                  <td>{pcc_rule.qos.arp.priority_level}</td>
+                                  <td>{pcc_rule.qos.arp.pre_emption_capability === 2 ? "Enabled" : pcc_rule.qos.arp.pre_emption_capability === 1 ? "Disabled" : "Unknown"}</td>
+                                  <td>{pcc_rule.qos.arp.pre_emption_vulnerability === 2 ? "Enabled" : pcc_rule.qos.arp.pre_emption_vulnerability === 1 ? "Disabled" : "Unknown"}</td>
+                                  <td>{fmtPccAmbr(pcc_rule.qos.mbr)}</td>
+                                  <td>{fmtPccAmbr(pcc_rule.qos.gbr)}</td>
+                                </tr>,
+                                pcc_rule['flow'] !== undefined &&
+                                  pcc_rule.flow.map((flow, fi) =>
+                                    <tr key={session.name + '-flow-' + ri + '-' + fi} className="sub-row">
+                                      <td colSpan="9">
+                                        <span className="sub-label">{flow.direction == 1 ? "Downlink" : flow.direction == 2 ? "Uplink" : ""}: </span>
+                                        <span className="flow-desc">{flow.description}</span>
+                                      </td>
+                                    </tr>
+                                  )
+                              ];
+                            })
+                        ];
+                      })}
+                    {(!slice['session'] || slice.session.length === 0) &&
+                      <tr>
+                        <td colSpan="9" style={{textAlign:'center',color:oc.gray[5]}}>No sessions defined</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </SliceTable>
+            )}
           </Body>
         </Wrapper>
       </Modal>
