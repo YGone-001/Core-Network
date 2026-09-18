@@ -84,7 +84,7 @@ const Body = styled.div`
   overflow: scroll;
 `
 
-const PlanSection = styled.div`
+const Pdn = styled.div`
   display: flex;
   flex-direction: column;
   margin: 0 auto;
@@ -100,8 +100,9 @@ const PlanSection = styled.div`
   }
 `
 
-const RulesTable = styled.div`
+const SliceTable = styled.div`
   margin: 16px;
+  overflow-x: auto;
 
   table {
     width: 100%;
@@ -191,7 +192,7 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
             </div>
           </Header>
           <Body>
-            <PlanSection>
+            <Pdn>
               <div className="header">
                 Plan Information
               </div>
@@ -205,8 +206,8 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
                   <StatusBadge status={status}>{status}</StatusBadge>
                 </div>
               </div>
-            </PlanSection>
-            <PlanSection>
+            </Pdn>
+            <Pdn>
               <div className="header">
                 Plan Defaults
               </div>
@@ -220,12 +221,12 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
                 <div style={{width:'160px',fontSize:'16px',margin:'6px'}}>{validity_time != null ? fmtTime(validity_time) : 'N/A'}</div>
                 <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{volume_threshold != null ? fmtBytes(volume_threshold) : 'N/A'}</div>
               </div>
-            </PlanSection>
-            <PlanSection>
+            </Pdn>
+            <Pdn>
               <div className="header">
                 Rules ({rules.length})
               </div>
-              <RulesTable>
+              <SliceTable>
                 <table>
                   <thead>
                     <tr>
@@ -265,8 +266,8 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
                     }
                   </tbody>
                 </table>
-              </RulesTable>
-            </PlanSection>
+              </SliceTable>
+            </Pdn>
           </Body>
         </Wrapper>
       </Modal>
