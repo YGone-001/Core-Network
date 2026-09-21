@@ -25,6 +25,6 @@ const TariffPlan = new Schema({
   rules: [Rule],
   created_at: Date,
   updated_at: Date
-}, { typeKey: '$type' });
+}, { typeKey: '$type', versionKey: false });
 
 module.exports = mongoose.model('TariffPlan', TariffPlan, 'ocs_tariff_plans');

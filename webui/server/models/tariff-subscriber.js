@@ -8,6 +8,6 @@ const TariffSubscriber = new Schema({
   plan_id: { $type: String, required: true },
   created_at: Date,
   updated_at: Date
-}, { typeKey: '$type' });
+}, { typeKey: '$type', versionKey: false });
 
 module.exports = mongoose.model('TariffSubscriber', TariffSubscriber, 'ocs_subscribers');

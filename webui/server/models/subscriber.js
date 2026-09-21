@@ -110,6 +110,6 @@ const Subscriber = new Schema({
   created_at: Date,
   updated_at: Date,
 
-}, { typeKey: '$type' });
+}, { typeKey: '$type', versionKey: false });
 
 module.exports = mongoose.model('Subscriber', Subscriber);

@@ -25,6 +25,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    refreshing: false,
     status: 'all',
     document: {
       action: '',
@@ -59,6 +60,10 @@ class Collection extends Component {
   componentWillReceiveProps(nextProps) {
     const { subscribers, tariffSubscribers, tariffBalances, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.subscribers.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (subscribers.needsFetch) {
       dispatch(subscribers.fetch)
@@ -121,6 +126,7 @@ class Collection extends Component {
 
   handleRefresh = () => {
     const { dispatch } = this.props;
+    this.setState({ refreshing: true });
     dispatch(fetchSubscribers({ _refresh: Date.now() }));
     dispatch(fetchTariffSubscribers({ _refresh: Date.now() }));
     dispatch(fetchTariffBalances({ _refresh: Date.now() }));
@@ -239,6 +245,7 @@ class Collection extends Component {
 
     const {
       search,
+      refreshing,
       status: statusFilter,
       document
     } = this.state;
@@ -254,6 +261,7 @@ class Collection extends Component {
       isLoading,
       data
     } = subscribers;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
@@ -263,7 +271,7 @@ class Collection extends Component {
           value={search}
           status={statusFilter}
           onClear={handleSearchClear} />}
-        <Subscriber.List
+        {!refreshing && <Subscriber.List
           subscribers={data}
           tariffSubscribers={tariffSubscribers.data || []}
           deletedImsi={status.id}
@@ -272,10 +280,10 @@ class Collection extends Component {
           onDelete={confirmHandler.show}
           search={search}
           status={statusFilter}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && !(Object.keys(data).length > 0)}
+          visible={!showSpinner && !(Object.keys(data).length > 0)}
           title="ADD A SUBSCRIBER"
           body="You have no subscribers... yet!"
           onTitle={documentHandler.actions.create}

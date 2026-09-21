@@ -105,6 +105,7 @@ class Edit extends Component {
               ...schema.properties.plan_id,
               "enum": plans.map(plan => plan.plan_id || plan._id),
               "enumNames": plans.map(plan => plan.plan_id || plan._id),
+              "default": plans.length > 0 ? (plans[0].plan_id || plans[0]._id) : undefined,
             }
           }
         }
@@ -129,6 +130,7 @@ class Edit extends Component {
                 ...state.schema.properties.plan_id,
                 "enum": plans.map(plan => plan.plan_id || plan._id),
                 "enumNames": plans.map(plan => plan.plan_id || plan._id),
+                "default": plans.length > 0 ? (plans[0].plan_id || plans[0]._id) : undefined,
               }
             }
           }

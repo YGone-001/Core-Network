@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
 
 import { MODEL, fetchTariffBalances, deleteTariffBalance } from 'modules/crud/tariff-balance';
+import { fetchTariffSubscribers } from 'modules/crud/tariff-subscriber';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -23,6 +24,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    refreshing: false,
     document: {
       action: '',
       visible: false,
@@ -40,19 +42,32 @@ class Collection extends Component {
   };
 
   componentWillMount() {
-    const { balances, dispatch } = this.props
+    const { balances, tariffSubscribers, dispatch } = this.props
+
+    // Clear stale create status from background create (e.g. from Subscriber edit)
+    dispatch(clearActionStatus(MODEL, 'create'));
 
     if (balances.needsFetch) {
       dispatch(balances.fetch)
     }
+    if (tariffSubscribers.needsFetch) {
+      dispatch(tariffSubscribers.fetch)
+    }
   }
 
   componentWillReceiveProps(nextProps) {
-    const { balances, status } = nextProps
+    const { balances, tariffSubscribers, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.balances.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (balances.needsFetch) {
       dispatch(balances.fetch)
+    }
+    if (tariffSubscribers.needsFetch) {
+      dispatch(tariffSubscribers.fetch)
     }
 
     if (status.response) {
@@ -95,6 +110,7 @@ class Collection extends Component {
 
   handleRefresh = () => {
     const { dispatch } = this.props;
+    this.setState({ refreshing: true });
     dispatch(fetchTariffBalances({ _refresh: Date.now() }));
   }
 
@@ -169,9 +185,10 @@ class Collection extends Component {
       confirmHandler
     } = this;
 
-    const { search, document } = this.state;
-    const { balances, status } = this.props
+    const { search, refreshing, document } = this.state;
+    const { balances, tariffSubscribers, status } = this.props
     const { isLoading, data } = balances;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
@@ -179,17 +196,17 @@ class Collection extends Component {
           onChange={handleSearchChange}
           value={search}
           onClear={handleSearchClear} />}
-        <TariffBalance.List
+        {!refreshing && <TariffBalance.List
           balances={data}
           deletedImsi={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           search={search}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && !(Object.keys(data).length > 0)}
+          visible={!showSpinner && !(Object.keys(data).length > 0)}
           title="ADD A BALANCE"
           body="You have no Tariff balances... yet!"
           onTitle={documentHandler.actions.create}
@@ -205,6 +222,7 @@ class Collection extends Component {
           onHide={viewHandler.hide}/>
         <Document
           { ...document }
+          tariffSubscribers={tariffSubscribers}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           onHide={documentHandler.hide} />
@@ -225,6 +243,7 @@ class Collection extends Component {
 Collection = connect(
   (state) => ({
     balances: select(fetchTariffBalances(), state.crud),
+    tariffSubscribers: select(fetchTariffSubscribers(), state.crud),
     status: selectActionStatus(MODEL, state.crud, 'delete')
   })
 )(Collection);

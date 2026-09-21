@@ -112,6 +112,7 @@ function collectionsReducer(state = collectionsInitialState, action) {
       const idProperty = action.meta ? action.meta.idProperty : '_id';
       /* At this point, the ID is stored in the 0-index collection.
          Later you will need to find the collection to which you want to add the ID. */
+      if (state.size === 0) return state;
       return state.update(0, item => (
         item.set('ids', item.get('ids').push(action.payload.data[idProperty]))
       ))

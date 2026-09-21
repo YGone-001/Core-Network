@@ -33,6 +33,7 @@ const Card = styled.div`
 
   background: white;
   box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+  border-left: 4px solid ${oc.green[5]};
 
   transition: all 0.3s cubic-bezier(.25,.8,.25,1);
   cursor: pointer;
@@ -196,16 +197,16 @@ class Item extends Component {
       <Sizer disabled={disabled}>
         <Card disabled={disabled} onClick={() => onView(imsi)}>
           <Imsi>{imsi}</Imsi>
-          <Details status={(tariffSubscriber && tariffSubscriber.status) || 'active'}>
+          <Details>
             {msisdn && msisdn[0] &&
               <div className="detail">MSISDN: {msisdn[0]}</div>
             }
-            {tariffSubscriber && tariffSubscriber.plan_id &&
-              <div className="detail">Tariff Plan: {tariffSubscriber.plan_id}</div>
+            {subscriber.security &&
+              <div className="detail">Security: {subscriber.security.opc ? 'OPc' : subscriber.security.op ? 'OP' : 'N/A'}</div>
             }
-            <div className={`detail status ${(tariffSubscriber && tariffSubscriber.status) || 'active'}`}>
-              {(tariffSubscriber && tariffSubscriber.status) || 'active'}
-            </div>
+            {subscriber.slice &&
+              <div className="detail">Slices: {subscriber.slice.length}</div>
+            }
           </Details>
           <div className="actions">
             <Tooltip content='Edit' width="60px">

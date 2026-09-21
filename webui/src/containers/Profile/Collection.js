@@ -22,6 +22,7 @@ import Document from './Document';
 
 class Collection extends Component {
   state = {
+    refreshing: false,
     document: {
       action: '',
       visible: false,
@@ -49,6 +50,10 @@ class Collection extends Component {
   componentWillReceiveProps(nextProps) {
     const { profiles, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.profiles.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (profiles.needsFetch) {
       dispatch(profiles.fetch)
@@ -88,6 +93,7 @@ class Collection extends Component {
 
   handleRefresh = () => {
     const { dispatch } = this.props;
+    this.setState({ refreshing: true });
     dispatch(fetchProfiles({ _refresh: Date.now() }));
   }
 
@@ -197,11 +203,12 @@ class Collection extends Component {
       confirmHandler
     } = this;
 
-    const { 
+    const {
+      refreshing,
       document
     } = this.state;
 
-    const { 
+    const {
       profiles,
       status
     } = this.props
@@ -210,19 +217,20 @@ class Collection extends Component {
       isLoading,
       data
     } = profiles;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
-        <Profile.List
+        {!refreshing && <Profile.List
           profiles={data}
           deletedId={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && !(Object.keys(data).length > 0)}
+          visible={!showSpinner && !(Object.keys(data).length > 0)}
           title="ADD A PROFILE"
           body="You have no profiles... yet!"
           onTitle={documentHandler.actions.create}

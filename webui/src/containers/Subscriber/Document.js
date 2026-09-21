@@ -350,15 +350,18 @@ class Document extends Component {
     }
 
     // Dispatch OCS subscriber CRUD
+    const msisdnList = subscriberData.msisdn || [];
     const ocsData = {
       imsi: subscriberData.imsi,
+      msisdn: msisdnList.length > 0 ? msisdnList[0] : '',
       plan_id: (ocs && ocs.plan_id) || '',
       status: (ocs && ocs.status) || 'active',
     };
     if (action === 'update' && hasTariffSubscriber) {
-      dispatch(updateTariffSubscriber(subscriberData.imsi, {}, ocsData));
+      dispatch(updateTariffSubscriber(subscriberData.imsi, {}, { ...ocsData, updated_at: new Date().toISOString() }));
     } else {
-      dispatch(createTariffSubscriber({}, ocsData));
+      const now = new Date().toISOString();
+      dispatch(createTariffSubscriber({}, { ...ocsData, created_at: now, updated_at: now }));
     }
 
     // Dispatch OCS balance CRUD
@@ -382,11 +385,17 @@ class Document extends Component {
     const balanceData = {
       imsi: subscriberData.imsi,
       data_total: newDataTotal,
+      data_used: dataUsed,
+      data_reserved: dataReserved,
       data_available: Math.max(0, newDataTotal - dataUsed - dataReserved),
       voice_total: newVoiceTotal,
+      voice_used: voiceUsed,
+      voice_reserved: voiceReserved,
       voice_available: Math.max(0, newVoiceTotal - voiceUsed - voiceReserved),
       sms_total: newSmsTotal,
+      sms_used: smsUsed,
       sms_available: Math.max(0, newSmsTotal - smsUsed),
+      version: 1,
     };
     if (action === 'update' && hasTariffBalance) {
       dispatch(updateTariffBalance(subscriberData.imsi, {}, { ...balanceData, updated_at: new Date().toISOString() }));

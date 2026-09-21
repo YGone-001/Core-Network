@@ -606,19 +606,19 @@ const uiSchema = {
     "voice_total" : {
       classNames: "col-xs-4",
       "value": {
-        classNames: "col-xs-6",
+        classNames: "col-xs-7",
       },
       "unit": {
-        classNames: "col-xs-6",
+        classNames: "col-xs-5",
       },
     },
     "data_total" : {
       classNames: "col-xs-4",
       "value": {
-        classNames: "col-xs-8",
+        classNames: "col-xs-7",
       },
       "unit": {
-        classNames: "col-xs-4",
+        classNames: "col-xs-5",
       },
     },
     "sms_total" : {
@@ -813,6 +813,9 @@ class Edit extends Component {
 
     // Populate tariff plan dropdown if plans are available
     if (plans && plans.length > 0) {
+      const planIds = plans.map(plan => plan.plan_id || plan._id);
+      const defaultPlanId = planIds[0];
+
       state = {
         ...state,
         "schema" : {
@@ -825,13 +828,26 @@ class Edit extends Component {
                 ...schema.properties.ocs.properties,
                 "plan_id": {
                   ...schema.properties.ocs.properties.plan_id,
-                  "enum": plans.map(plan => plan.plan_id || plan._id),
-                  "enumNames": plans.map(plan => plan.plan_id || plan._id),
+                  "enum": planIds,
+                  "enumNames": planIds,
+                  "default": defaultPlanId,
                 }
               }
             }
           }
         }
+      }
+
+      // Fix formData: if plan_id is empty/not-in-enum, set to default
+      const ocs = (state.formData && state.formData.ocs) || {};
+      if (!ocs.plan_id || planIds.indexOf(ocs.plan_id) === -1) {
+        state = {
+          ...state,
+          formData: {
+            ...state.formData,
+            ocs: { ...ocs, plan_id: defaultPlanId }
+          }
+        };
       }
     }
 

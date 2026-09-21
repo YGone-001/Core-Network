@@ -150,6 +150,7 @@ class Edit extends Component {
       action,
       width,
       formData,
+      availableImsiList,
     } = props;
 
     let state = {
@@ -164,6 +165,22 @@ class Edit extends Component {
           "ui:disabled": true
         }
       });
+    } else if (availableImsiList && availableImsiList.length > 0) {
+      state = {
+        ...state,
+        schema: {
+          ...state.schema,
+          properties: {
+            ...state.schema.properties,
+            imsi: {
+              ...state.schema.properties.imsi,
+              enum: availableImsiList,
+              enumNames: availableImsiList,
+              default: availableImsiList[0],
+            }
+          }
+        }
+      };
     } else if (width !== SMALL) {
       state.uiSchema = Object.assign({}, state.uiSchema, {
         "imsi": {

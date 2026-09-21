@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import { connect } from 'react-redux';
 
 import { MODEL, fetchTariffSubscribers, deleteTariffSubscriber } from 'modules/crud/tariff-subscriber';
+import { deleteTariffBalance } from 'modules/crud/tariff-balance';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -23,6 +24,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    refreshing: false,
     status: 'all',
     document: {
       action: '',
@@ -51,6 +53,10 @@ class Collection extends Component {
   componentWillReceiveProps(nextProps) {
     const { subscribers, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.subscribers.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (subscribers.needsFetch) {
       dispatch(subscribers.fetch)
@@ -100,6 +106,7 @@ class Collection extends Component {
 
   handleRefresh = () => {
     const { dispatch } = this.props;
+    this.setState({ refreshing: true });
     dispatch(fetchTariffSubscribers({ _refresh: Date.now() }));
   }
 
@@ -152,6 +159,7 @@ class Collection extends Component {
           this.documentHandler.hide();
           this.viewHandler.hide();
           dispatch(deleteTariffSubscriber(this.state.confirm.imsi));
+          dispatch(deleteTariffBalance(this.state.confirm.imsi));
         }
       }
     }
@@ -180,9 +188,10 @@ class Collection extends Component {
       confirmHandler
     } = this;
 
-    const { search, status: statusFilter, document } = this.state;
+    const { search, refreshing, status: statusFilter, document } = this.state;
     const { subscribers, status } = this.props
     const { isLoading, data } = subscribers;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
@@ -192,7 +201,7 @@ class Collection extends Component {
           value={search}
           status={statusFilter}
           onClear={handleSearchClear} />}
-        <TariffSubscriber.List
+        {!refreshing && <TariffSubscriber.List
           subscribers={data}
           deletedImsi={status.id}
           onView={viewHandler.show}
@@ -200,10 +209,10 @@ class Collection extends Component {
           onDelete={confirmHandler.show}
           search={search}
           status={statusFilter}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && !(Object.keys(data).length > 0)}
+          visible={!showSpinner && !(Object.keys(data).length > 0)}
           title="ADD AN TARIFF SUBSCRIBER"
           body="You have no Tariff subscribers... yet!"
           onTitle={documentHandler.actions.create}

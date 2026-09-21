@@ -23,6 +23,7 @@ import Document from './Document';
 class Collection extends Component {
   state = {
     search: '',
+    refreshing: false,
     document: {
       action: '',
       visible: false,
@@ -50,6 +51,10 @@ class Collection extends Component {
   componentWillReceiveProps(nextProps) {
     const { plans, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.plans.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (plans.needsFetch) {
       dispatch(plans.fetch)
@@ -95,6 +100,7 @@ class Collection extends Component {
 
   handleRefresh = () => {
     const { dispatch } = this.props;
+    this.setState({ refreshing: true });
     dispatch(fetchTariffPlans({ _refresh: Date.now() }));
   }
 
@@ -188,9 +194,10 @@ class Collection extends Component {
       confirmHandler
     } = this;
 
-    const { search, document } = this.state;
+    const { search, refreshing, document } = this.state;
     const { plans, status } = this.props
     const { isLoading, data } = plans;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
@@ -198,17 +205,17 @@ class Collection extends Component {
           onChange={handleSearchChange}
           value={search}
           onClear={handleSearchClear} />}
-        <TariffPlan.List
+        {!refreshing && <TariffPlan.List
           plans={data}
           deletedPlanId={status.id}
           onView={viewHandler.show}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
           search={search}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && !(Object.keys(data).length > 0)}
+          visible={!showSpinner && !(Object.keys(data).length > 0)}
           title="ADD A TARIFF PLAN"
           body="You have no Tariff Plans... yet!"
           onTitle={documentHandler.actions.create}

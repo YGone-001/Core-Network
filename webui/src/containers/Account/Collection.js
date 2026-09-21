@@ -11,7 +11,8 @@ import {
   Layout, 
   Account, 
   Spinner, 
-  FloatingButton, 
+  FloatingButton,
+  RefreshButton,
   Blank,
   Dimmed,
   Confirm
@@ -21,6 +22,7 @@ import Document from './Document';
 
 class Collection extends Component {
   state = {
+    refreshing: false,
     document: {
       action: '',
       visible: false,
@@ -43,6 +45,10 @@ class Collection extends Component {
   componentWillReceiveProps(nextProps) {
     const { accounts, status } = nextProps
     const { dispatch } = this.props
+
+    if (this.state.refreshing && !nextProps.accounts.isLoading) {
+      this.setState({ refreshing: false });
+    }
 
     if (accounts.needsFetch) {
       dispatch(accounts.fetch)
@@ -78,6 +84,12 @@ class Collection extends Component {
       }));
       dispatch(clearActionStatus(MODEL, 'delete'));
     }
+  }
+
+  handleRefresh = () => {
+    const { dispatch } = this.props;
+    this.setState({ refreshing: true });
+    dispatch(fetchAccounts({ _refresh: Date.now() }));
   }
 
   documentHandler = {
@@ -149,11 +161,12 @@ class Collection extends Component {
       confirmHandler
     } = this;
 
-    const { 
+    const {
+      refreshing,
       document
     } = this.state;
 
-    const { 
+    const {
       session,
       accounts,
       status
@@ -168,23 +181,25 @@ class Collection extends Component {
       isLoading,
       data
     } = accounts;
+    const showSpinner = isLoading || refreshing;
 
     return (
       <Layout.Content>
-        <Account.List
+        {!refreshing && <Account.List
           session={session}
           accounts={data}
           deletedId={status.id}
           onEdit={documentHandler.actions.update}
           onDelete={confirmHandler.show}
-        />
-        {isLoading && <Spinner md />}
+        />}
+        {showSpinner && <Spinner md />}
         <Blank
-          visible={!isLoading && data.length === 0}
+          visible={!showSpinner && data.length === 0}
           title="ADD AN ACCOUNT"
           body="You have no accounts... yet!"
           onTitle={documentHandler.actions.create}
         />
+        <RefreshButton onClick={this.handleRefresh}/>
         {roles.indexOf('admin') !== -1 && <FloatingButton onClick={documentHandler.actions.create}/>}
         <Document 
           { ...document }

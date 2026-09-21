@@ -5,6 +5,7 @@ import { connect } from 'react-redux';
 import NProgress from 'nprogress';
 
 import { MODEL, fetchTariffBalances, fetchTariffBalance, createTariffBalance, updateTariffBalance } from 'modules/crud/tariff-balance';
+import { fetchTariffSubscribers } from 'modules/crud/tariff-subscriber';
 import { clearActionStatus } from 'modules/crud/actions';
 import { select, selectActionStatus } from 'modules/crud/selectors';
 import * as Notification from 'modules/notification/actions';
@@ -91,12 +92,21 @@ class Document extends Component {
   }
 
   validate = (formData, errors) => {
-    const { balances, action } = this.props;
+    const { balances, tariffSubscribers, action } = this.props;
     const { imsi } = formData;
 
-    if (action === 'create' && balances && balances.data &&
-      balances.data.filter(b => b.imsi === imsi).length > 0) {
-      errors.imsi.addError(`'${imsi}' already has a balance`);
+    if (action === 'create') {
+      const hasBalance = balances && balances.data &&
+        balances.data.filter(b => b.imsi === imsi).length > 0;
+      if (hasBalance) {
+        errors.imsi.addError(`'${imsi}' already has a balance`);
+      }
+
+      const isSubscriber = tariffSubscribers && tariffSubscribers.data &&
+        tariffSubscribers.data.filter(s => s.imsi === imsi).length > 0;
+      if (!isSubscriber) {
+        errors.imsi.addError(`'${imsi}' does not exist in Tariff Subscribers`);
+      }
     }
 
     return errors;
@@ -151,7 +161,11 @@ class Document extends Component {
 
   render() {
     const { validate, handleSubmit, handleError } = this;
-    const { visible, action, status, balance, onHide } = this.props
+    const { visible, action, status, balance, balances, tariffSubscribers, onHide } = this.props
+
+    const existingImsis = (balances.data || []).map(b => b.imsi);
+    const allSubscriberImsis = (tariffSubscribers.data || []).map(s => s.imsi);
+    const availableImsiList = allSubscriberImsis.filter(imsi => existingImsis.indexOf(imsi) === -1);
 
     return (
       <TariffBalance.Edit
@@ -159,6 +173,7 @@ class Document extends Component {
         action={action}
         formData={this.state.formData}
         isLoading={balance.isLoading && !status.pending}
+        availableImsiList={availableImsiList}
         validate={validate}
         onHide={onHide}
         onSubmit={handleSubmit}
@@ -171,6 +186,7 @@ Document = connect(
   (state, props) => ({
     balances: select(fetchTariffBalances(), state.crud),
     balance: select(fetchTariffBalance(props.imsi), state.crud),
+    tariffSubscribers: props.tariffSubscribers || select(fetchTariffSubscribers(), state.crud),
     status: selectActionStatus(MODEL, state.crud, props.action)
   })
 )(Document);
