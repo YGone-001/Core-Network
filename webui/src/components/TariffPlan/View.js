@@ -141,9 +141,16 @@ const StatusBadge = styled.span`
   background: ${p => p.status === 'active' ? oc.green[5] : oc.red[5]};
 `;
 
+const formatDate = (dateStr) => {
+  if (!dateStr) return '';
+  return new Date(dateStr).toLocaleString();
+}
+
 const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, onHide }) => {
   const plan_id = (tariffPlan || {}).plan_id;
   const status = (tariffPlan || {}).status;
+  const created_at = (tariffPlan || {}).created_at;
+  const updated_at = (tariffPlan || {}).updated_at;
   const quota_per_grant = (tariffPlan || {}).quota_per_grant;
   const validity_time = (tariffPlan || {}).validity_time;
   const volume_threshold = (tariffPlan || {}).volume_threshold;
@@ -198,13 +205,17 @@ const View = ({ visible, disableOnClickOutside, tariffPlan, onEdit, onDelete, on
               </div>
               <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
                 <div style={{width:'200px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Plan ID</div>
-                <div style={{width:'120px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Status</div>
+                <div style={{width:'160px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Status</div>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Created Time</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Updated Time</div>
               </div>
               <div style={{display:'flex',margin:'0px 32px',gap:'24px'}}>
                 <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{plan_id}</div>
-                <div style={{width:'120px',fontSize:'16px',margin:'6px'}}>
+                <div style={{width:'160px',fontSize:'16px',margin:'6px'}}>
                   <StatusBadge status={status}>{status}</StatusBadge>
                 </div>
+                <div style={{width:'200px',fontSize:'16px',margin:'6px'}}>{formatDate(created_at)}</div>
+                <div style={{flex:'1',fontSize:'16px',margin:'6px'}}>{formatDate(updated_at)}</div>
               </div>
             </Pdn>
             <Pdn>
