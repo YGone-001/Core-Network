@@ -78,6 +78,8 @@ class Document extends Component {
         const rt = bestFit(Number(r.volume_threshold) || 0, BYTES_UNITS, BYTES_MULT);
         return {
           ...r,
+          rating_group: r.rating_group != null ? Number(r.rating_group) : undefined,
+          service_identifier: r.service_identifier != null ? Number(r.service_identifier) : undefined,
           quota_per_grant_value: rq.value, quota_per_grant_unit: rq.unit,
           validity_time_value: rv.value, validity_time_unit: rv.unit,
           volume_threshold_value: rt.value, volume_threshold_unit: rt.unit,
