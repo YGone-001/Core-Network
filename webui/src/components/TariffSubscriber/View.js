@@ -176,27 +176,31 @@ const View = ({ visible, disableOnClickOutside, subscriber, onEdit, onDelete, on
               <div className="header">
                 Tariff Subscriber Information
               </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'flex-start',gap:'24px'}}>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>IMSI</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>MSISDN</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Tariff Plan</div>
-                <div style={{width:'120px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Status</div>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'24px',margin:'0px 32px'}}>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>IMSI</div>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>MSISDN</div>
+                <div></div>
+                <div></div>
               </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'flex-start',gap:'24px'}}>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px'}}>{imsi || ''}</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px'}}>{msisdn || '-'}</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px'}}>{plan_id || '-'}</div>
-                <div style={{width:'120px',fontSize:'16px',margin:'6px'}}>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'24px',margin:'0px 32px'}}>
+                <div style={{fontSize:'16px',margin:'6px'}}>{imsi || ''}</div>
+                <div style={{fontSize:'16px',margin:'6px'}}>{msisdn || '-'}</div>
+                <div></div>
+                <div></div>
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'24px',margin:'12px 32px 0'}}>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Tariff Plan</div>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Status</div>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Created Time</div>
+                <div style={{fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Updated Time</div>
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'24px',margin:'0px 32px'}}>
+                <div style={{fontSize:'16px',margin:'6px'}}>{plan_id || '-'}</div>
+                <div style={{fontSize:'16px',margin:'6px'}}>
                   <StatusBadge status={status}>{status}</StatusBadge>
                 </div>
-              </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'flex-start',gap:'24px'}}>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Created Time</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px',color:oc.gray[6]}}>Updated Time</div>
-              </div>
-              <div style={{display:'flex',margin:'0px 32px',justifyContent:'flex-start',gap:'24px'}}>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px'}}>{formatDate(created_at)}</div>
-                <div style={{width:'180px',fontSize:'16px',margin:'6px'}}>{formatDate(updated_at)}</div>
+                <div style={{fontSize:'16px',margin:'6px'}}>{formatDate(created_at)}</div>
+                <div style={{fontSize:'16px',margin:'6px'}}>{formatDate(updated_at)}</div>
               </div>
             </Pdn>
           </Body>
