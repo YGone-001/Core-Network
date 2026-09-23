@@ -1468,8 +1468,21 @@ void ngap_handle_initial_context_setup_failure(
         ogs_assert(r != OGS_ERROR);
         return;
     }
-    ogs_debug("    Cause[Group:%d Cause:%d]",
-            Cause->present, (int)Cause->choice.radioNetwork);
+    ogs_warn("InitialContextSetupFailure Cause[Group:%d Cause:%d] "
+            "RAN_UE[%lld] AMF_UE[%lld]",
+            Cause->present,
+            Cause->present == NGAP_Cause_PR_radioNetwork ?
+                (int)Cause->choice.radioNetwork :
+            Cause->present == NGAP_Cause_PR_nas ?
+                (int)Cause->choice.nas :
+            Cause->present == NGAP_Cause_PR_transport ?
+                (int)Cause->choice.transport :
+            Cause->present == NGAP_Cause_PR_protocol ?
+                (int)Cause->choice.protocol :
+            Cause->present == NGAP_Cause_PR_misc ?
+                (int)Cause->choice.misc : -1,
+            (long long)ran_ue->ran_ue_ngap_id,
+            (long long)ran_ue->amf_ue_ngap_id);
 
     /*
      * 19.2.2.3 in Spec 36.300
@@ -1774,8 +1787,21 @@ void ngap_handle_ue_context_release_request(
         return;
     }
 
-    ogs_debug("    Cause[Group:%d Cause:%d]",
-            Cause->present, (int)Cause->choice.radioNetwork);
+    ogs_info("UEContextReleaseRequest Cause[Group:%d Cause:%d] "
+            "RAN_UE[%lld] AMF_UE[%lld]",
+            Cause->present,
+            Cause->present == NGAP_Cause_PR_radioNetwork ?
+                (int)Cause->choice.radioNetwork :
+            Cause->present == NGAP_Cause_PR_nas ?
+                (int)Cause->choice.nas :
+            Cause->present == NGAP_Cause_PR_transport ?
+                (int)Cause->choice.transport :
+            Cause->present == NGAP_Cause_PR_protocol ?
+                (int)Cause->choice.protocol :
+            Cause->present == NGAP_Cause_PR_misc ?
+                (int)Cause->choice.misc : -1,
+            (long long)ran_ue->ran_ue_ngap_id,
+            (long long)ran_ue->amf_ue_ngap_id);
 
     switch (Cause->present) {
     case NGAP_Cause_PR_radioNetwork:
@@ -2232,6 +2258,11 @@ void ngap_handle_pdu_session_resource_setup_response(
                 return;
             }
 
+            ogs_info("PDUSessionResourceSetupResponse SUPI[%s] PSI[%d] "
+                    "RAN_UE[%lld] AMF_UE[%lld]",
+                    amf_ue->supi, sess->psi,
+                    (long long)ran_ue->ran_ue_ngap_id,
+                    (long long)ran_ue->amf_ue_ngap_id);
             ogs_debug("    SUPI[%s] PSI[%d] OLD ACTIVATED[0x%x]",
                     amf_ue->supi, sess->psi, ran_ue->psimask.activated);
             ran_ue->psimask.activated |= ((1 << sess->psi));
@@ -2360,6 +2391,11 @@ void ngap_handle_pdu_session_resource_setup_response(
              *   has failed and set the upCnxState attribute to DEACTIVATED"
              *   otherwise.
              */
+            ogs_warn("PDUSessionResourceSetupResponse FAILED "
+                    "SUPI[%s] PSI[%d] RAN_UE[%lld] AMF_UE[%lld]",
+                    amf_ue->supi, sess->psi,
+                    (long long)ran_ue->ran_ue_ngap_id,
+                    (long long)ran_ue->amf_ue_ngap_id);
             memset(&param, 0, sizeof(param));
             param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
             ogs_assert(param.n2smbuf);
@@ -2543,6 +2579,12 @@ void ngap_handle_pdu_session_resource_modify_response(
             return;
         }
 
+        ogs_info("PDUSessionResourceModifyResponse SUPI[%s] PSI[%d] "
+                "RAN_UE[%lld] AMF_UE[%lld]",
+                amf_ue->supi, sess->psi,
+                (long long)ran_ue->ran_ue_ngap_id,
+                (long long)ran_ue->amf_ue_ngap_id);
+
         memset(&param, 0, sizeof(param));
         param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
         ogs_assert(param.n2smbuf);
@@ -2599,8 +2641,11 @@ void ngap_handle_pdu_session_resource_modify_response(
             continue;
         }
 
-        ogs_warn("PDU Session Resource Modify FAILED for Session ID [%d]",
-                (int)PDUSessionFailedItem->pDUSessionID);
+        ogs_warn("PDUSessionResourceModifyResponse FAILED "
+                "SUPI[%s] PSI[%d] RAN_UE[%lld] AMF_UE[%lld]",
+                amf_ue->supi, sess->psi,
+                (long long)ran_ue->ran_ue_ngap_id,
+                (long long)ran_ue->amf_ue_ngap_id);
 
         memset(&param, 0, sizeof(param));
         param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
