@@ -1078,7 +1078,15 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OGS_DIAM_GY_CMD_CODE_CREDIT_CONTROL:
             switch (gy_message->cc_request_type) {
             case OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST:
-                ogs_assert(pfcp_xact);
+                if (!pfcp_xact) {
+                    ogs_error("[%s:%d] Gy CCA Update received but "
+                              "PFCP transaction already gone "
+                              "(xact_id=%d)",
+                              smf_ue ? smf_ue->supi : "unknown",
+                              sess ? sess->psi : -1,
+                              e->pfcp_xact_id);
+                    break;
+                }
                 diam_err = smf_gy_handle_cca_update_request(
                         sess, gy_message, pfcp_xact);
                 if (diam_err != ER_DIAMETER_SUCCESS) {
