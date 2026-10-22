@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────
 # test-reconciliation-history.sh — Phase 34.2.3 Anomaly History Tests
 #
-# Uses production DB: open5gs
+# Uses production DB: xcloud
 # REUSES production ocsd (no test process).
 #
 # Tests: H1 (new), H2 (persisting), H3 (resolution), H4 (reopen), H5 (incomplete)

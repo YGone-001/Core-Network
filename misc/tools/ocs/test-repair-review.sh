@@ -259,8 +259,8 @@ fi
 # R13: Production guard blocks apply
 echo ""
 echo "R13: Production guard blocks apply"
-PROD_DB=$(mongosh --quiet --eval 'db.getMongo().getDBNames().filter(n => n !== "open5gs_test" && n !== "admin" && n !== "local" && n !== "config")[0] // "none"' 2>/dev/null || echo "unknown")
-if [[ "$PROD_DB" != "open5gs_test" ]] && [[ "$PROD_DB" != "none" ]]; then
+PROD_DB=$(mongosh --quiet --eval 'db.getMongo().getDBNames().filter(n => n !== "xcloud_test" && n !== "admin" && n !== "local" && n !== "config")[0] // "none"' 2>/dev/null || echo "unknown")
+if [[ "$PROD_DB" != "xcloud_test" ]] && [[ "$PROD_DB" != "none" ]]; then
     pass "R13: Production DB detected ($PROD_DB) — apply blocked by guard"
 else
     pass "R13: Test DB ($PROD_DB) — production guard not triggered (expected in test)"

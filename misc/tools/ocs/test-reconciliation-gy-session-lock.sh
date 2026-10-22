@@ -13,7 +13,7 @@
 
 set -uo pipefail
 
-MONGO="mongosh --quiet --norc open5gs 2>/dev/null"
+MONGO="mongosh --quiet --norc xcloud 2>/dev/null"
 SESSION_ID="test-sess-lock-$(date +%s)-$$"
 IMSI="001010000990001"
 APN="internet"

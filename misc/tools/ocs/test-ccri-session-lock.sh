@@ -23,7 +23,7 @@
 set -uo pipefail
 
 MONGO="${MONGO:-mongosh}"
-DB="${DB:-open5gs}"
+DB="${DB:-xcloud}"
 EVIDENCE_DIR="/tmp/phase-34.3.5.2-evidence"
 mkdir -p "$EVIDENCE_DIR"
 

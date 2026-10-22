@@ -12,7 +12,7 @@
 set -uo pipefail
 
 MONGO="${MONGO:-mongosh}"
-DB="${DB:-open5gs}"
+DB="${DB:-xcloud}"
 PASS=0
 FAIL=0
 RESULTS=()

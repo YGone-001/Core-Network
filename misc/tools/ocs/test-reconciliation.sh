@@ -1,6 +1,6 @@
 #!/bin/bash
 # test-reconciliation.sh — Phase 34.1.2 Reconciliation Anomaly Detection Tests
-# Uses production DB: open5gs
+# Uses production DB: xcloud
 # REUSES production ocsd (no test process).
 
 set -euo pipefail

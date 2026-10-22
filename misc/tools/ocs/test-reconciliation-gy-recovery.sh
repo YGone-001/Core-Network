@@ -11,7 +11,7 @@
 
 set -uo pipefail
 
-MONGO="mongosh --quiet --norc open5gs"
+MONGO="mongosh --quiet --norc xcloud"
 SESSION_ID="test-recovery-$(date +%s)-$$"
 IMSI="001010000990002"
 APN="internet"

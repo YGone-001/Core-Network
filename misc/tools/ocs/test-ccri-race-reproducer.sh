@@ -10,7 +10,7 @@
 
 set -uo pipefail
 
-MONGO="mongosh --quiet --norc open5gs"
+MONGO="mongosh --quiet --norc xcloud"
 IMSI="001010000990003"
 APN="internet"
 NOW="2026-08-14T00:00:00Z"

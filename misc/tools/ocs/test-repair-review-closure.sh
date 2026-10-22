@@ -39,7 +39,7 @@ current() {
 synthetic_review() {
     local desc="$1"
     local params="$2"
-    LAST_JSON=$(curl -sf "${REPAIR_URL}?synthetic=1&test_db=open5gs_test&${params}" 2>/dev/null) || {
+    LAST_JSON=$(curl -sf "${REPAIR_URL}?synthetic=1&test_db=xcloud_test&${params}" 2>/dev/null) || {
         fail "$desc — HTTP request failed"
         return 1
     }

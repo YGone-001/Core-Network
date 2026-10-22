@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────
 # test-reconciliation-global.sh — Phase 34.2.1 Global Scanner Tests
 #
-# Uses production DB: open5gs
+# Uses production DB: xcloud
 # REUSES production ocsd (no test process).
 #
 # Tests: G1 (100 healthy), G2 (mixed severity), G3 (parity)

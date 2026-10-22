@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────
 # test-reconciliation-deferred.sh — Phase 34.2.2 Deferred Global Checks
 #
-# Uses production DB: open5gs
+# Uses production DB: xcloud
 # REUSES production ocsd (no test process).
 #
 # Tests: G11 (orphan reservation), G12 (orphan usage), G13 (orphan SMS)

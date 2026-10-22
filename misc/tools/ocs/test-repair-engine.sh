@@ -7,7 +7,7 @@
 #
 # Prerequisites:
 #   - OCS daemon running (or at least MongoDB accessible)
-#   - Test database "open5gs_test_repair" exists
+#   - Test database "xcloud_test_repair" exists
 #
 # Usage:
 #   bash misc/tools/test-repair-engine.sh
