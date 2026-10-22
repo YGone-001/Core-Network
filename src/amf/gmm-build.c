@@ -733,19 +733,7 @@ static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue)
     ogs_assert(amf_ue);
 
     ogs_list_for_each(&amf_ue->sess_list, sess) {
-        /*
-         * TS24.501 9.11.3.42 PDU session reactivation result
-         *
-         * Indicates PDU sessions for which user-plane resources have been
-         * successfully (re)established. AMF stores N2 SM Info
-         * (PDU RES SETUP REQ) on the session when SMF accepts the
-         * activation, and clears it after Service/Registration Accept
-         * is sent. So at build time, sessions carrying
-         * transfer.pdu_session_resource_setup_request are exactly those
-         * being reactivated in this procedure.
-         */
-        if (SESSION_CONTEXT_IN_SMF(sess) &&
-                sess->transfer.pdu_session_resource_setup_request)
+        if (!SESSION_CONTEXT_IN_SMF(sess))
             psimask |= (1 << sess->psi);
     }
 
