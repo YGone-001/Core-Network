@@ -58,7 +58,7 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 
 ```text
 运行目录：/usr/local/src/open5gs
-数据库：open5gs
+数据库：xcloud
 运行方式：mongosh xcloud misc/tools/ocs/<script>.js
 测试 IMSI：417010000000003
 默认套餐：plan_default_10gb
@@ -956,7 +956,7 @@ OCS_ACTION=check_rules OCS_PLAN_ID=plan_default_10gb mongosh xcloud misc/tools/o
 2. **真实执行前先 dry-run** — 所有工具默认 dry-run，确认无误再加 `OCS_CONFIRM_*=1`
 3. **真实执行后必须运行 `ocs-check-billing.js`** — 验证 invariant 未被破坏
 4. **不要手动改 `data_used`/`data_reserved`/`data_available` 或 `voice_used`/`voice_reserved`/`voice_available` 或 `sms_used`/`sms_available`** — 除非理解 invariant：`total = used + reserved + available`（SMS 无 reserved）
-5. **生产环境建议先备份 MongoDB** — `mongodump --db open5gs --out /backup/`
+5. **生产环境建议先备份 MongoDB** — `mongodump --db xcloud --out /backup/`
 6. **审计记录** — 所有真实调整都写入 `ocs_events`，可用于追溯
 7. **禁止直接 `mongosh $set` 修改余额** — 必须使用 `ocs-adjust-balance.js` 或 `ocs-reset-cycle.js`，确保审计 event 与余额变更原子一致。如已发生直接修改，使用 `ocs-record-manual-reconciliation-audit.js` 补录 retroactive 审计 event
 

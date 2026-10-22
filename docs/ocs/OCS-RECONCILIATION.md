@@ -384,13 +384,13 @@ WHERE charging_type = "sms_event" AND cc_request_type = "EVENT"
 ## Testing
 
 ```bash
-# Run full test suite (isolated test DB: open5gs_reconciliation_test)
+# Run full test suite (production DB xcloud, IMSI prefix 99999000000200*)
 bash misc/tools/ocs/test-reconciliation.sh
 
-# Ro Voice reconciliation (RV1-RV9)
+# Ro Voice reconciliation (RV1-RV9, IMSI prefix 99999000000700*)
 bash misc/tools/ocs/test-reconciliation-ro-voice.sh
 
-# SMS reconciliation (SR1-SR2)
+# SMS reconciliation (SR1-SR2, IMSI prefix 99999000000800*)
 bash misc/tools/ocs/test-reconciliation-sms.sh
 
 # Gy reconciliation (CCR-I/U/T anomaly detection)
@@ -401,18 +401,20 @@ bash misc/tools/ocs/test-reconciliation-gy-ccrt.sh
 # Per-subscriber (production)
 curl -s "http://127.0.0.17:9090/reconciliation?imsi=001" | jq .
 
-# Per-subscriber (test DB override)
-curl -s "http://127.0.0.17:9090/reconciliation?imsi=001&test_db=open5gs_reconciliation_test" | jq .
-
 # Global summary
 curl -s "http://127.0.0.17:9090/reconciliation" | jq .
 ```
 
-### Test Database Isolation
+### Test Data Isolation
 
-All destructive test fixtures use `open5gs_reconciliation_test` via `?test_db=` query parameter.
-The test script **refuses** to run if `DB=open5gs` (production guard: `REFUSED_PRODUCTION_DATABASE`).
-After tests complete, the test database is dropped via `db.dropDatabase()`.
+Reconciliation test scripts run against the production DB `xcloud` and isolate
+fixtures by dedicated test IMSI prefixes (e.g. `99999000000200*`) and session_id
+prefixes. Cleanup deletes only those prefixed documents via `deleteMany`
+(trap EXIT); no test database is created or dropped.
+
+`GET /reconciliation` does **not** accept `?test_db=` — it always queries the
+production DB. The `test_db` parameter is honored only by the repair-review
+endpoint (synthetic plan testing).
 
 ## Anomaly History Lifecycle
 

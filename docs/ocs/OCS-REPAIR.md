@@ -9,7 +9,7 @@ This document defines the safety model for repairing anomalies detected by the r
 **Repair engine:** `src/ocs/repair-engine.c` / `repair-engine.h`
 - CAS single-document apply only
 - Production apply: DISABLED by default
-- Test DB: `open5gs_test_repair` with synthetic IMSI `999000000000001`
+- Test DB: `xcloud_test_repair` with synthetic IMSI `999000000000001`
 
 ---
 

@@ -10,7 +10,7 @@ Open5GS OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流
 OCS Diameter: 10.10.0.139:3892
 OCS Metrics:  127.0.0.17:9090
 OCS 日志:     /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
-MongoDB:      open5gs
+MongoDB:      xcloud
 测试 IMSI:    417010000000003
 默认套餐:     plan_default_10gb
 ```
@@ -2322,22 +2322,18 @@ curl -s "http://127.0.0.17:9090/metrics" | grep ocs_reconciliation
 - `ocs_reconciliation_error_total`
 - `ocs_reconciliation_critical_total`
 
-### 22.7 Test Database Isolation
+### 22.7 测试数据隔离
 
-所有 Reconciliation fixture 测试使用隔离数据库 `open5gs_reconciliation_test`，通过 `?test_db=` HTTP 参数实现。
+所有 Reconciliation fixture 测试直接使用生产库 `xcloud`，通过专用测试 IMSI 前缀（`99999000000200*`）与生产用户隔离。测试不创建独立测试数据库，也没有 `RECON_TEST_DB` 之类的环境变量覆盖。
 
-**生产保护：** 测试脚本检测 `DB=open5gs` 时输出 `REFUSED_PRODUCTION_DATABASE` 并退出。
+`GET /reconciliation` 不支持 `?test_db=` 参数（始终查询生产库）；`test_db` 仅 repair-review 端点在 synthetic 测试时使用。
 
 **运行测试：**
 ```bash
-# 默认使用隔离 DB
 bash misc/tools/ocs/test-reconciliation.sh
-
-# 手动指定测试 DB
-RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/ocs/test-reconciliation.sh
 ```
 
-**清理：** 测试完成后自动 `db.dropDatabase()` 删除测试数据库。
+**清理：** 脚本 trap EXIT，用 `deleteMany` 删除测试前缀数据（`ocs_subscribers/balances/sessions/reservations/usage_records/events/reconciliation_anomalies`）。
 
 **Anomaly ID 稳定性：** 身份字段（type, imsi, session_id, reservation_id, extra_key）决定 ID；非身份字段（severity, expected, actual, explanation）变化不影响 ID。
 
@@ -2348,7 +2344,7 @@ RECON_TEST_DB=open5gs_reconciliation_test bash misc/tools/ocs/test-reconciliatio
 ## 23. SMS Safety Tests
 
 **脚本：** `misc/tools/ocs/test-sms-event-safety.sh`
-**Database:** `open5gs_sms_safety_test`（自动创建/清理）
+**Database:** 生产库 `xcloud`（IMSI 前缀 `99999000000500*`，退出时 `deleteMany` 清理）
 **SMS Balance:** 每个 test case 自动创建 `sms_total=100, sms_used=0, sms_available=100`
 
 验证 SMS Event-Report-Request/Answer (EVT) 路径的安全性：
@@ -2375,8 +2371,8 @@ bash misc/tools/ocs/test-sms-event-safety.sh
 ## 24. SMS Reconciliation Tests
 
 **脚本：** `misc/tools/ocs/test-reconciliation-sms.sh`
-**Database:** `open5gs_recon_sms_test`（IMSI 前缀 99999000000800）
-**隔离:** RECONCILIATION_SMS_DB 环境变量，默认 `open5gs_recon_sms_test`
+**Database:** 生产库 `xcloud`（IMSI 前缀 `99999000000800*`，session_id 前缀 `test-sms-re-*`）
+**隔离:** 专用测试 IMSI/session 前缀 + `deleteMany` 清理（无独立测试库、无环境变量覆盖）
 
 验证 SMS 对账规则 SR1 和 SR2：
 
@@ -2412,8 +2408,8 @@ bash misc/tools/ocs/test-reconciliation-sms.sh
 ## 25. Ro Voice Reconciliation Tests
 
 **脚本：** `misc/tools/ocs/test-reconciliation-ro-voice.sh`
-**Database:** `open5gs_recon_rv_test`（IMSI 前缀 99999000000500）
-**隔离:** RECONCILIATION_RV_DB 环境变量，默认 `open5gs_recon_rv_test`
+**Database:** 生产库 `xcloud`（IMSI 前缀 `99999000000700*`，session_id 前缀 `test-re-*`）
+**隔离:** 专用测试 IMSI/session 前缀 + `deleteMany` 清理（无独立测试库、无环境变量覆盖）
 
 验证 Ro Voice 对账规则 RV1-RV5, RV7-RV9：
 
