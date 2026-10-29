@@ -19,6 +19,10 @@
 
 #include "sbi-path.h"
 
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
+
 static ogs_thread_t *thread;
 static void nssf_main(void *data);
 static int initialized = 0;
@@ -49,6 +53,16 @@ int nssf_initialize(void)
 
     thread = ogs_thread_create(nssf_main, NULL);
     if (!thread) return OGS_ERROR;
+
+    #ifdef ENABLE_LIC
+    if (!nssf_self()->lic_service_ip || !nssf_self()->ne_type ||
+            !nssf_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(nssf_self()->lic_service_ip, nssf_self()->lic_service_port, "xCloud", "xCloud@123", nssf_self()->ne_type, nssf_self()->auth_plmn, nssf_self()->timeout);
+    #endif
 
     initialized = 1;
 

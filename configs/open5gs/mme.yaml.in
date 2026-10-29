@@ -3,6 +3,15 @@ logger:
     path: @localstatedir@/log/open5gs/mme.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
+# License authorization. Required when the binary is built with -Dlic=true;
+# ignored otherwise. Adjust lic_service_ip/auth_plmn to the deployment.
+license:
+  lic_service_ip: 127.0.0.1
+  lic_service_port: 21001
+  ne_type: mme
+  auth_plmn: 00101
+  timeout: 1000
+
 global:
   max:
     ue: 1024  # The number of UE can be increased depending on memory size.

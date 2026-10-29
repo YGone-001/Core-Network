@@ -39,6 +39,15 @@ extern int __sgwc_log_domain;
 typedef struct sgwc_tunnel_s sgwc_tunnel_t;
 
 typedef struct sgwc_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     ogs_list_t mme_s11_list;    /* MME GTPC Node List */
     ogs_list_t pgw_s5c_list;    /* PGW GTPC Node List */
 

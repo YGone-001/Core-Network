@@ -37,6 +37,15 @@ extern int __sgwu_log_domain;
 #define OGS_LOG_DOMAIN __sgwu_log_domain
 
 typedef struct sgwu_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     ogs_hash_t *sgwu_sxa_seid_hash;    /* hash table (SGWU-SXA-SEID) */
     ogs_hash_t *sgwc_sxa_seid_hash;    /* hash table (SGWC-SXA-SEID) */
     ogs_hash_t *sgwc_sxa_f_seid_hash;  /* hash table (SGWC-SXA-F-SEID) */

@@ -35,6 +35,15 @@ extern int __bsf_log_domain;
 #define OGS_LOG_DOMAIN __bsf_log_domain
 
 typedef struct bsf_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     ogs_hash_t          *ipv4addr_hash;
     ogs_hash_t          *ipv6prefix_hash;
 

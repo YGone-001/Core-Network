@@ -39,6 +39,15 @@ typedef struct fd_config_s fd_config_t;
 struct session;
 
 typedef struct pcrf_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     const char          *diam_conf_path;  /* PCRF Diameter conf path */
     ogs_diam_config_t   *diam_config;     /* PCRF Diameter config */
 

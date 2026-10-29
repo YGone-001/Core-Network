@@ -54,6 +54,15 @@ typedef enum {
 } amf_ue_context_transfer_state_t;
 
 typedef struct amf_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     /* Served GUAMI */
     int num_of_served_guami;
     ogs_guami_t served_guami[OGS_MAX_NUM_OF_SERVED_GUAMI];

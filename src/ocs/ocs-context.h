@@ -39,6 +39,15 @@ typedef struct fd_config_s fd_config_t;
 #define OCS_SESSION_LOCK_POOL_MASK (OCS_SESSION_LOCK_POOL_SIZE - 1)
 
 typedef struct ocs_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     const char          *diam_conf_path;  /* OCS Diameter conf path */
     ogs_diam_config_t   *diam_config;     /* OCS Diameter config */
     ogs_thread_mutex_t   db_lock;         /* MongoDB operation lock */

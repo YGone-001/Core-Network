@@ -14,6 +14,22 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+cc = meson.get_compiler('c')
+if get_option('lic')
+  liblic_access_dep = cc.find_library('lic_access', dirs:['/usr/xdev/lib'])
+  libmdtp_dep = cc.find_library('mdtp', dirs:['/usr/xdev/lib'])
+  libnetLib_net_dep = cc.find_library('netLib_net_cpp11', dirs:['/usr/xdev/lib'])
+  libnetLib_base_dep = cc.find_library('netLib_base_cpp11', dirs:['/usr/xdev/lib'])
+  libBaseLib_dep = cc.find_library('BaseLib', dirs:['/usr/xdev/lib'])
+  libstdcpp_dep = cc.find_library('stdc++')
+  lic_inc = include_directories('/usr/xdev/include')
+  lic_deps = [liblic_access_dep, libmdtp_dep, libBaseLib_dep, libnetLib_net_dep, libnetLib_base_dep, libstdcpp_dep]
+  lic_c_args = ['-DENABLE_LIC']
+else
+  lic_inc = []
+  lic_deps = []
+  lic_c_args = []
+endif
 
 upf_conf = configuration_data()
 
@@ -87,11 +103,14 @@ libarp_nd_dep = declare_dependency(
 
 libupf = static_library('upf',
     sources : libupf_sources,
+    include_directories : lic_inc,
+    c_args : lic_c_args,
     dependencies : [
         libmetrics_dep,
         libpfcp_dep,
         libtun_dep,
         libarp_nd_dep,
+        lic_deps,
     ],
     install : false)
 
@@ -102,6 +121,7 @@ libupf_dep = declare_dependency(
         libpfcp_dep,
         libtun_dep,
         libarp_nd_dep,
+        lic_deps,
     ])
 
 upf_sources = files('''
@@ -111,8 +131,8 @@ upf_sources = files('''
 
 executable('upfd',
     sources : upf_sources,
-    c_args : '-DDEFAULT_CONFIG_FILENAME="@0@/upf.yaml"'.format(open5gs_sysconfdir),
-    include_directories : srcinc,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/upf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    include_directories : [srcinc, lic_inc],
     dependencies : libupf_dep,
     install_rpath : libdir,
     install : true)

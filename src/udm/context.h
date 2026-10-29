@@ -36,6 +36,15 @@ extern int __udm_log_domain;
 #define OGS_LOG_DOMAIN __udm_log_domain
 
 typedef struct udm_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     ogs_list_t      udm_ue_list;
     ogs_list_t      sdm_subscription_list;
     ogs_hash_t      *suci_hash;

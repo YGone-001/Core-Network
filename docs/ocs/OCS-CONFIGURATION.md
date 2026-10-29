@@ -34,6 +34,13 @@ logger:
     path: /var/log/open5gs/ocs.log
   # level: info   # fatal|error|warn|info(default)|debug|trace
 
+license:
+  lic_service_ip: 127.0.0.1
+  lic_service_port: 21001
+  ne_type: ocs
+  auth_plmn: 00101
+  timeout: 1000
+
 global:
   max:
     ue: 1024
@@ -51,9 +58,41 @@ ocs:
 | `db_uri` | string | `mongodb://localhost/xcloud` | MongoDB 连接 URI |
 | `logger.file.path` | string | `/var/log/open5gs/ocs.log` | 日志文件路径 |
 | `logger.level` | string | `info` | 日志级别：fatal/error/warn/info/debug/trace |
+| `license.*` | — | — | License 授权配置，仅 `-Dlic=true` 构建生效，见下节 |
 | `global.max.ue` | int | `1024` | 最大 UE 数量（影响内存分配） |
 | `global.max.peer` | int | `64` | 最大 Diameter peer 数量 |
 | `ocs.freeDiameter` | string | — | freeDiameter 配置文件路径 |
+
+---
+
+### license
+
+License 授权（`-Dlic=true` 构建时启用）。默认构建（`-Dlic=false`）完全忽略该段。
+
+进程启动时用 `lic_service_ip:lic_service_port` 向 License 服务器做一次授权校验，
+携带 `ne_type` 与 `auth_plmn`，超时 `timeout` 毫秒。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `lic_service_ip` | string | — | License 授权服务器 IP，**必填** |
+| `lic_service_port` | int | `21001` | License 授权服务器端口 |
+| `ne_type` | string | — | 网元类型，OCS 填 `ocs`，**必填** |
+| `auth_plmn` | string | — | 授权 PLMN（如 `00101`），**必填** |
+| `timeout` | int | `1000` | 授权超时毫秒数；未配置或 ≤0 时告警并回退为 `1000` |
+
+行为约定：
+
+```text
+1. -Dlic=true 且三项必填齐全 → 调用 authorizationDefault() 做授权
+2. -Dlic=true 但 lic_service_ip/ne_type/auth_plmn 任一缺失
+   → ogs_fatal("license config incomplete: ...") 并返回 OGS_ERROR，进程拒绝启动
+3. timeout 缺失或 ≤0 → ogs_warn 并按 1000 ms 执行
+4. 授权失败或超时 → liblic_access 打印失败原因后调用 exit，进程终止
+   （实测不可达服务器输出：get-authorization-param timeout.. / authorization failed, exit...）
+5. -Dlic=false 构建完全不解析该段，配置里留着也不影响启动
+```
+
+> 凭据 `xCloud` / `xCloud@123` 目前为编译期固定值，与 xCloud License 服务器约定一致。
 
 ---
 

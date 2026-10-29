@@ -14,6 +14,22 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+if get_option('lic')
+  cc = meson.get_compiler('c')
+  liblic_access_dep = cc.find_library('lic_access', dirs:['/usr/xdev/lib'])
+  libmdtp_dep = cc.find_library('mdtp', dirs:['/usr/xdev/lib'])
+  libnetLib_net_dep = cc.find_library('netLib_net_cpp11', dirs:['/usr/xdev/lib'])
+  libnetLib_base_dep = cc.find_library('netLib_base_cpp11', dirs:['/usr/xdev/lib'])
+  libBaseLib_dep = cc.find_library('BaseLib', dirs:['/usr/xdev/lib'])
+  libstdcpp_dep = cc.find_library('stdc++')
+  lic_inc = include_directories('/usr/xdev/include')
+  lic_deps = [liblic_access_dep, libmdtp_dep, libBaseLib_dep, libnetLib_net_dep, libnetLib_base_dep, libstdcpp_dep]
+  lic_c_args = ['-DENABLE_LIC']
+else
+  lic_inc = []
+  lic_deps = []
+  lic_c_args = []
+endif
 
 libnrf_sources = files('''
     context.c
@@ -32,12 +48,16 @@ libnrf_sources = files('''
 
 libnrf = static_library('nrf',
     sources : libnrf_sources,
-    dependencies : libsbi_dep,
+    include_directories : lic_inc,
+    c_args : lic_c_args,
+    dependencies : [lic_deps,
+                    libsbi_dep],
     install : false)
 
 libnrf_dep = declare_dependency(
     link_with : libnrf,
-    dependencies : libsbi_dep)
+    dependencies : [lic_deps,
+                    libsbi_dep])
 
 nrf_sources = files('''
     app.c
@@ -46,8 +66,8 @@ nrf_sources = files('''
 
 executable('nrfd',
     sources : nrf_sources,
-    c_args : '-DDEFAULT_CONFIG_FILENAME="@0@/nrf.yaml"'.format(open5gs_sysconfdir),
-    include_directories : srcinc,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/nrf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    include_directories : [srcinc, lic_inc],
     dependencies : libnrf_dep,
     install_rpath : libdir,
     install : true)

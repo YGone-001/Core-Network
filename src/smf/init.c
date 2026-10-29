@@ -26,6 +26,9 @@
 #include "ogs-metrics.h"
 #include "metrics/prometheus/json_pager.h"
 #include "pdu-info.h"
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
 
 static ogs_thread_t *thread;
 static void smf_main(void *data);
@@ -95,6 +98,16 @@ int smf_initialize(void)
 
     /* dumper /pdu-info */
     ogs_metrics_register_custom_ep(smf_dump_pdu_info, "/pdu-info");
+
+    #ifdef ENABLE_LIC
+    if (!smf_self()->lic_service_ip || !smf_self()->ne_type ||
+            !smf_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(smf_self()->lic_service_ip, smf_self()->lic_service_port, "xCloud", "xCloud@123", smf_self()->ne_type, smf_self()->auth_plmn, smf_self()->timeout);
+    #endif
 
     initialized = 1;
 

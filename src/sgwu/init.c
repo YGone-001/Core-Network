@@ -20,6 +20,9 @@
 #include "context.h"
 #include "gtp-path.h"
 #include "pfcp-path.h"
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
 
 static ogs_thread_t *thread;
 static void sgwu_main(void *data);
@@ -65,6 +68,16 @@ int sgwu_initialize(void)
 
     thread = ogs_thread_create(sgwu_main, NULL);
     if (!thread) return OGS_ERROR;
+
+    #ifdef ENABLE_LIC
+    if (!sgwu_self()->lic_service_ip || !sgwu_self()->ne_type ||
+            !sgwu_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(sgwu_self()->lic_service_ip, sgwu_self()->lic_service_port, "xCloud", "xCloud@123", sgwu_self()->ne_type, sgwu_self()->auth_plmn, sgwu_self()->timeout);
+    #endif
 
     initialized = 1;
 

@@ -49,6 +49,15 @@ typedef struct pcf_qos_profile_s {
 typedef struct fd_config_s fd_config_t;
 
 typedef struct pcf_context_s {
+#ifdef ENABLE_LIC
+    //lic configure
+    const char *lic_service_ip;
+    int lic_service_port;
+    const char *ne_type;
+    const char *auth_plmn;
+    int timeout;
+#endif
+
     ogs_list_t      pcf_ue_am_list;
 #define PCF_UE_SM_IS_LAST_SESSION(__pCF) \
      ((__pCF) && (ogs_list_count(&(__pCF)->sess_list)) == 1)

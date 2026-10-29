@@ -45,6 +45,10 @@
 #include "repair-engine.h"
 #include "repair-review.h"
 
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
+
 /* Restore OCS log domain after ogs-metrics.h redefined it */
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __ocs_log_domain
@@ -152,6 +156,16 @@ int ocs_initialize(void)
 
     thread = ogs_thread_create(ocs_main, NULL);
     if (!thread) return OGS_ERROR;
+
+    #ifdef ENABLE_LIC
+    if (!ocs_self()->lic_service_ip || !ocs_self()->ne_type ||
+            !ocs_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(ocs_self()->lic_service_ip, ocs_self()->lic_service_port, "xCloud", "xCloud@123", ocs_self()->ne_type, ocs_self()->auth_plmn, ocs_self()->timeout);
+    #endif
 
     initialized = 1;
 

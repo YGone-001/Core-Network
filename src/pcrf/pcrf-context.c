@@ -377,6 +377,38 @@ int pcrf_context_parse_config(void)
                     ogs_warn("unknown key `%s`", pcrf_key);
             }
         }
+#ifdef ENABLE_LIC
+        else if (!strcmp(root_key, "license")) {
+            ogs_yaml_iter_t license_iter;
+            ogs_yaml_iter_recurse(&root_iter, &license_iter);
+            while (ogs_yaml_iter_next(&license_iter)) {
+                const char *license_key = ogs_yaml_iter_key(&license_iter);
+                ogs_assert(license_key);
+                if (!strcmp(license_key, "lic_service_ip")) {
+                    self.lic_service_ip = ogs_yaml_iter_value(&license_iter);
+                } else if (!strcmp(license_key, "lic_service_port")) {
+                        const char *v = ogs_yaml_iter_value(&license_iter);
+                        if (v) self.lic_service_port = atoi(v);
+                } else if (!strcmp(license_key, "ne_type")) {
+                    self.ne_type =
+                        ogs_yaml_iter_value(&license_iter);
+                } else if (!strcmp(license_key, "auth_plmn")) {
+                    self.auth_plmn =
+                        ogs_yaml_iter_value(&license_iter);
+                } else if (!strcmp(license_key, "timeout")) {
+                    const char *v = ogs_yaml_iter_value(&license_iter);
+                        if (v) self.timeout = atoi(v);
+                }
+            }
+
+            if (self.timeout <= 0) {
+                ogs_warn("license.timeout not set or invalid, "
+                        "defaulting to 1000 ms");
+                self.timeout = 1000;
+            }
+        }
+#endif
+
     }
 
     rv = pcrf_context_validation();

@@ -19,6 +19,9 @@
 
 #include "context.h"
 #include "sbi-path.h"
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
 
 static ogs_thread_t *thread;
 static void scp_main(void *data);
@@ -51,6 +54,16 @@ int scp_initialize(void)
 
     thread = ogs_thread_create(scp_main, NULL);
     if (!thread) return OGS_ERROR;
+
+    #ifdef ENABLE_LIC
+    if (!scp_self()->lic_service_ip || !scp_self()->ne_type ||
+            !scp_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(scp_self()->lic_service_ip, scp_self()->lic_service_port, "xCloud", "xCloud@123", scp_self()->ne_type, scp_self()->auth_plmn, scp_self()->timeout);
+    #endif
 
     initialized = 1;
 

@@ -25,6 +25,9 @@
 #include "metrics/prometheus/json_pager.h"
 #include "gnb-info.h"
 #include "ue-info.h"
+#ifdef ENABLE_LIC
+#include <lic_access/LicenseAccessInterface.h>
+#endif
 
 static ogs_thread_t *thread;
 static void amf_main(void *data);
@@ -73,6 +76,16 @@ int amf_initialize(void)
 
     thread = ogs_thread_create(amf_main, NULL);
     if (!thread) return OGS_ERROR;
+
+    #ifdef ENABLE_LIC
+    if (!amf_self()->lic_service_ip || !amf_self()->ne_type ||
+            !amf_self()->auth_plmn) {
+        ogs_fatal("license config incomplete: "
+                "lic_service_ip/ne_type/auth_plmn are required");
+        return OGS_ERROR;
+    }
+    authorizationDefault(amf_self()->lic_service_ip, amf_self()->lic_service_port, "xCloud", "xCloud@123", amf_self()->ne_type, amf_self()->auth_plmn, amf_self()->timeout);
+    #endif
 
     initialized = 1;
 
