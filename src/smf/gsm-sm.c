@@ -1051,7 +1051,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
 
         case OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE:
-            ogs_error("EPC Session Released by Error Indication");
+            ogs_error("Unexpected PFCP Session Deletion Response "
+                    "in operational state");
             OGS_FSM_TRAN(s, smf_gsm_state_session_will_release);
             break;
 

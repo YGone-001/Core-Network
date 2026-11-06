@@ -1857,11 +1857,21 @@ uint8_t smf_n4_handle_session_report_request(
     /* Error Indication is handled last */
     if (report_type.error_indication_report && far) {
         if (sess->epc == true) {
-            ogs_error("[%s:%s] Error Indication from SGW-C",
+            /*
+             * GTP-U Error Indication only means the peer does not
+             * recognise one TEID. It does NOT mean the PDN session is
+             * dead (it can be a mis-classified packet, a TEID race or
+             * a single lost bearer context).
+             *
+             * Releasing the whole EPC session here kills every bearer
+             * of the PDN (e.g. the IMS default + voice dedicated
+             * bearers) and an in-progress VoLTE call drops ~20s later
+             * with "RTP timeout". Just report and keep the session;
+             * bearer/packet loss is limited to the offending flow.
+             */
+            ogs_warn("[%s:%s] Error Indication from SGW-C "
+                    "(ignored: do not release EPC session)",
                 smf_ue->imsi_bcd, sess->session.name);
-            ogs_assert(OGS_OK ==
-                smf_epc_pfcp_send_session_deletion_request(
-                    sess, OGS_INVALID_POOL_ID));
         } else {
             ogs_warn("[%s:%s] Error Indication from gNB",
                 smf_ue->supi, sess->session.name);
