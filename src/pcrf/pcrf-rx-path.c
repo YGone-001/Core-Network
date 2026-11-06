@@ -735,8 +735,8 @@ int pcrf_rx_send_asr(uint8_t *rx_sid, uint32_t abort_cause)
     ret = fd_sess_fromsid_msg((os0_t)(rx_sid), sidlen, &session, &new);
     ogs_assert(ret == 0);
     if (new) {
-        ogs_error("Cannot find Rx Session [ID:%s Cause:%d]",
-                    rx_sid, abort_cause);
+        ogs_warn("Rx Session already terminated, skip ASR "
+                    "[ID:%s Cause:%d]", rx_sid, abort_cause);
         return OGS_ERROR;
     }
 
@@ -761,7 +761,8 @@ int pcrf_rx_send_asr(uint8_t *rx_sid, uint32_t abort_cause)
     ret = fd_sess_state_retrieve(pcrf_rx_reg, session, &sess_data);
     ogs_assert(ret == 0);
     if (!sess_data) {
-        ogs_error("No Session Data");
+        ogs_warn("Rx Session already cleaned up by STR, skip ASR [ID:%s]",
+                    rx_sid);
         ret = fd_msg_free(req);
         ogs_assert(ret == 0);
         return OGS_ERROR;
@@ -934,7 +935,10 @@ static void pcrf_rx_asa_cb(void *data, struct msg **msg)
         ogs_warn("No Origin-Realm found");
     }
 
-    if (result_code != ER_DIAMETER_SUCCESS) {
+    if (result_code == OGS_DIAM_UNABLE_TO_DELIVER ||
+            result_code == OGS_DIAM_UNKNOWN_SESSION_ID) {
+        ogs_warn("ASR not delivered to AF, Result Code(%d)", result_code);
+    } else if (result_code != ER_DIAMETER_SUCCESS) {
         ogs_error("ERROR DIAMETER Result Code(%d)", result_code);
     }
 
@@ -1067,9 +1071,14 @@ static int pcrf_rx_str_cb(struct msg **msg, struct avp *avp,
             sess_data->termination_cause = hdr->avp_value->i32;
             switch (sess_data->termination_cause) {
             case OGS_DIAM_TERMINATION_CAUSE_DIAMETER_LOGOUT:
+            case OGS_DIAM_TERMINATION_CAUSE_DIAMETER_DIAMETER_ADMINISTRATIVE:
+            case OGS_DIAM_TERMINATION_CAUSE_DIAMETER_USER_MOVED:
+            case OGS_DIAM_TERMINATION_CAUSE_DIAMETER_SESSION_TIMEOUT:
+                ogs_debug("Termination-Cause [%d]",
+                        sess_data->termination_cause);
                 break;
             default:
-                ogs_error("Termination-Cause Error : [%d]",
+                ogs_warn("Unexpected Termination-Cause : [%d]",
                         sess_data->termination_cause);
                 break;
             }
