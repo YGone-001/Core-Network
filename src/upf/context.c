@@ -29,8 +29,6 @@ static OGS_POOL(upf_n4_seid_pool, ogs_pool_id_t);
 
 static int context_initialized = 0;
 
-static void upf_sess_urr_acc_remove_all(upf_sess_t *sess);
-
 void upf_context_init(void)
 {
     ogs_assert(context_initialized == 0);
@@ -922,7 +920,30 @@ void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
         upf_sess_urr_acc_time_threshold_setup(sess, urr);
 }
 
-static void upf_sess_urr_acc_remove_all(upf_sess_t *sess)
+void upf_sess_urr_acc_remove(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
+{
+    upf_sess_urr_acc_t *urr_acc = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(urr);
+    ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
+    urr_acc = &sess->urr_acc[urr->id-1];
+
+    if (urr_acc->t_time_threshold) {
+        ogs_timer_delete(urr_acc->t_time_threshold);
+        urr_acc->t_time_threshold = NULL;
+    }
+    if (urr_acc->t_validity_time) {
+        ogs_timer_delete(urr_acc->t_validity_time);
+        urr_acc->t_validity_time = NULL;
+    }
+    if (urr_acc->t_time_quota) {
+        ogs_timer_delete(urr_acc->t_time_quota);
+        urr_acc->t_time_quota = NULL;
+    }
+}
+
+void upf_sess_urr_acc_remove_all(upf_sess_t *sess)
 {
     unsigned int i;
     for (i = 0; i < OGS_ARRAY_SIZE(sess->urr_acc); i++) {

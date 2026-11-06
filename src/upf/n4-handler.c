@@ -233,6 +233,9 @@ void upf_n4_handle_session_establishment_request(
 cleanup:
     upf_metrics_inst_by_cause_add(cause_value,
             UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
+    /* Delete URR accounting timers before the URR objects are freed,
+     * otherwise the timers fire on freed memory (ghost Session Reports) */
+    upf_sess_urr_acc_remove_all(sess);
     ogs_pfcp_sess_clear(&sess->pfcp);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
@@ -245,6 +248,7 @@ void upf_n4_handle_session_modification_request(
 {
     ogs_pfcp_pdr_t *pdr = NULL;
     ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_pdr_t *created_pdr[OGS_MAX_NUM_OF_PDR];
     int num_of_created_pdr = 0;
     uint8_t cause_value = 0;
@@ -349,6 +353,12 @@ void upf_n4_handle_session_modification_request(
         goto cleanup;
 
     for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        /* Stop the URR accounting timers before the URR object is freed */
+        if (req->remove_urr[i].presence && req->remove_urr[i].urr_id.presence) {
+            urr = ogs_pfcp_urr_find(&sess->pfcp, req->remove_urr[i].urr_id.u32);
+            if (urr)
+                upf_sess_urr_acc_remove(sess, urr);
+        }
         if (ogs_pfcp_handle_remove_urr(&sess->pfcp, &req->remove_urr[i],
                 &cause_value, &offending_ie_value) == false)
             break;
@@ -436,6 +446,9 @@ void upf_n4_handle_session_modification_request(
     return;
 
 cleanup:
+    /* Delete URR accounting timers before the URR objects are freed,
+     * otherwise the timers fire on freed memory (ghost Session Reports) */
+    upf_sess_urr_acc_remove_all(sess);
     ogs_pfcp_sess_clear(&sess->pfcp);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
@@ -474,9 +487,13 @@ void upf_n4_handle_session_report_response(
         ogs_pfcp_session_report_response_t *rsp)
 {
     uint8_t cause_value = 0;
+    ogs_pool_id_t sess_id = OGS_INVALID_POOL_ID;
 
     ogs_assert(xact);
     ogs_assert(rsp);
+
+    if (xact->data)
+        sess_id = OGS_POINTER_TO_UINT(xact->data);
 
     ogs_pfcp_xact_commit(xact);
 
@@ -501,6 +518,31 @@ void upf_n4_handle_session_report_response(
 
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_error("Cause request not accepted[%d]", cause_value);
+
+        /*
+         * Self-heal: the peer replied "Session context not found" (cause 65).
+         * It released/lost this session locally without sending a Session
+         * Deletion Request (e.g. SMF-side session clear after OLD session
+         * release or heartbeat loss), so the session is orphaned here and
+         * its URR accounting timers would keep firing ghost Session Reports
+         * every reporting period. Remove the session - upf_sess_remove()
+         * deletes the accounting timers - based on the session identity the
+         * report transaction was created with.
+         */
+        if (rsp->cause.presence &&
+            rsp->cause.u8 == OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND) {
+            upf_sess_t *orphan = sess;
+
+            if (!orphan && sess_id >= OGS_MIN_POOL_ID &&
+                    sess_id <= OGS_MAX_POOL_ID)
+                orphan = upf_sess_find_by_id(sess_id);
+            if (orphan) {
+                ogs_warn("Removing orphaned session F-SEID[UP:0x%lx CP:0x%lx]",
+                        (long)orphan->upf_n4_seid,
+                        (long)orphan->smf_n4_f_seid.seid);
+                upf_sess_remove(orphan);
+            }
+        }
         return;
     } else {
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
