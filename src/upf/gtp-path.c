@@ -475,29 +475,78 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             }
 
             if (!pdr) {
+                ogs_pfcp_pdr_t *catch_all = NULL;
+
                 /*
-                 * TS23.527 Restoration procedures
-                 * 4.3 UPF Restoration Procedures
-                 * 4.3.2 Restoration Procedure for PSA UPF Restart
+                 * The TEID is known but the packet did not match the
+                 * flow of the bearer it arrived on. This happens when
+                 * the UE/eNB sends a flow on the WRONG bearer: e.g.
+                 * SIP signaling carried on the RTP dedicated bearer's
+                 * TEID because of an uplink TFT/bearer-selection race
+                 * on the access side. The TFT installed by the network
+                 * is port-specific and correct, so such a packet still
+                 * belongs to an authorized flow of this session - only
+                 * the bearer it arrived on is wrong.
                  *
-                 * The UPF shall not send GTP-U Error indication message
-                 * for a configurable period after an UPF restart
-                 * when the UPF receives a G-PDU not matching any PDRs.
+                 * Reclassify the packet by its content (SDF rules)
+                 * across all uplink flows of the session and deliver
+                 * it through the matched flow's FAR. Discarding it (or
+                 * worse, sending an Error Indication that makes the
+                 * control plane kill the PDN session) drops VoLTE
+                 * signaling whenever the access side mis-maps a flow.
+                 *
+                 * Only PDRs owning a receive F-TEID whose FAR forwards
+                 * toward the data network are eligible. A PDR without
+                 * rules is a catch-all flow and is used as a last
+                 * resort.
                  */
-                if (ogs_time_ntp32_now() >
-                       (ogs_pfcp_self()->local_recovery +
-                        ogs_time_sec(ogs_local_conf()->time.message.pfcp.
-                            association_interval))) {
-                    ogs_error(
-                            "[%s] Send Error Indication [TEID:0x%x] to [%s]",
+                ogs_list_for_each(&pfcp_sess->pdr_list, pdr) {
+                    if (pdr->f_teid.teid == 0)
+                        continue;
+                    if (pdr->far == NULL)
+                        continue;
+                    if (pdr->far->dst_if != OGS_PFCP_INTERFACE_CORE &&
+                        pdr->far->dst_if != OGS_PFCP_INTERFACE_SGI_N6_LAN)
+                        continue;
+                    if (pdr->qfi &&
+                        pdr->qfi != header_desc.qos_flow_identifier)
+                        continue;
+                    if (ogs_list_first(&pdr->rule_list) == NULL) {
+                        if (!catch_all)
+                            catch_all = pdr;
+                        continue;
+                    }
+                    if (ogs_pfcp_pdr_rule_find_by_packet(pdr, pkbuf) == NULL)
+                        continue;
+
+                    break;
+                }
+
+                if (!pdr)
+                    pdr = catch_all;
+
+                if (pdr) {
+                    ogs_warn("[%s] RECLASSIFY G-PDU [TEID:0x%x] from [%s] "
+                            "to flow [TEID:0x%x] "
+                            "(packet arrived on the wrong bearer)",
+                            OGS_ADDR(&sock->local_addr, buf1),
+                            header_desc.teid,
+                            OGS_ADDR(&from, buf2),
+                            pdr->f_teid.teid);
+                } else {
+                    /*
+                     * TS 29.281 5.1:
+                     * GTP-U Error Indication is used only when the
+                     * receiving endpoint does NOT recognise the TEID.
+                     * Never send it here and never release the session.
+                     */
+                    ogs_warn("[%s] DROP G-PDU [TEID:0x%x] from [%s] "
+                            "(TEID found, but no PDR matched)",
                             OGS_ADDR(&sock->local_addr, buf1),
                             header_desc.teid,
                             OGS_ADDR(&from, buf2));
-                    ogs_gtp1_send_error_indication(
-                            sock, header_desc.teid,
-                            header_desc.qos_flow_identifier, &from);
+                    goto cleanup;
                 }
-                goto cleanup;
             }
 
             break;
