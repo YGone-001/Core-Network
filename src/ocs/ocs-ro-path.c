@@ -92,6 +92,19 @@ static void ocs_ro_strip_duplicate_origin(struct msg *m)
 
 /* Buffer sizes */
 #define OCS_MAX_SIP_URI_LEN     256
+#define OCS_RO_MAX_IMSI_LEN     16
+
+/*
+ * Ro charging party policy.
+ *
+ * Default business model: caller-pays (主叫付费).  Voice and SMS Ro
+ * sessions are charged to the Calling-Party-Address subscriber even when
+ * the CCR is terminating (Role-Of-Node=TERMINATING) and its Subscription-Id
+ * carries the called party.  Keeping this explicit avoids silently switching
+ * the billing target when an S-CSCF sends a terminating CCR with an IMSI
+ * Subscription-Id instead of a SIP URI.
+ */
+#define OCS_RO_CHARGING_PARTY   "calling"
 
 /* Local dict objects reused from Gy init (Granted-Service-Unit, etc.) */
 /* These are resolved in ocs_gy_init() and shared with Ro */
@@ -100,6 +113,7 @@ static void ocs_ro_strip_duplicate_origin(struct msg *m)
 static struct dict_object *IMS_Information = NULL;
 static struct dict_object *Calling_Party_Address = NULL;
 static struct dict_object *Called_Party_Address = NULL;
+static struct dict_object *Role_Of_Node = NULL;
 static int ro_dict_loaded = 0;
 
 /*
@@ -143,19 +157,33 @@ static int ocs_ro_load_dict(void)
         Called_Party_Address = NULL;
     }
 
+    /* Role-Of-Node (AVP 829, vendor 10415). Optional: used only to make
+     * caller-pays decisions and CDR/log annotations explicit. */
+    ret = fd_dict_search(fd_g_config->cnf_dict,
+            DICT_AVP, AVP_BY_NAME_ALL_VENDORS,
+            "Role-Of-Node", &Role_Of_Node, ENOENT);
+    if (ret != 0) {
+        ogs_warn("[ocs-ro] Role-Of-Node AVP not found in dictionary");
+        Role_Of_Node = NULL;
+    }
+
     ro_dict_loaded = 1;
 
     if (IMS_Information && Calling_Party_Address && Called_Party_Address) {
         ogs_info("[ocs-ro] Ro AVP dictionary loaded: "
-                 "IMS-Information, Calling-Party-Address, Called-Party-Address");
+                 "IMS-Information, Calling-Party-Address, Called-Party-Address, "
+                 "Role-Of-Node=%s",
+                 Role_Of_Node ? "ok" : "missing");
         return 0;
     }
 
     ogs_info("[ocs-ro] Ro AVP dictionary partially loaded: "
-             "IMS-Information=%s Calling-Party-Address=%s Called-Party-Address=%s",
+             "IMS-Information=%s Calling-Party-Address=%s Called-Party-Address=%s "
+             "Role-Of-Node=%s",
              IMS_Information ? "ok" : "missing",
              Calling_Party_Address ? "ok" : "missing",
-             Called_Party_Address ? "ok" : "missing");
+             Called_Party_Address ? "ok" : "missing",
+             Role_Of_Node ? "ok" : "missing");
     return -1;
 }
 
@@ -429,7 +457,8 @@ static int ocs_ro_send_error_cca(
 static int ocs_ro_parse_ims_info(struct msg *qry,
         char *calling_party, size_t calling_len,
         char *called_party, size_t called_len,
-        char *service_context_id, size_t ctx_len)
+        char *service_context_id, size_t ctx_len,
+        int *role_of_node)
 {
     struct avp *avpch1 = NULL;
     struct avp_hdr *hdr = NULL;
@@ -437,6 +466,8 @@ static int ocs_ro_parse_ims_info(struct msg *qry,
     memset(calling_party, 0, calling_len);
     memset(called_party, 0, called_len);
     memset(service_context_id, 0, ctx_len);
+    if (role_of_node)
+        *role_of_node = -1;
 
     /* Parse Service-Context-Id */
     if (fd_msg_search_avp(qry, ogs_diam_service_context_id, &avpch1) == 0
@@ -489,6 +520,16 @@ static int ocs_ro_parse_ims_info(struct msg *qry,
                 }
             }
         }
+
+        /* Role-Of-Node: 0=ORIGINATING, 1=TERMINATING */
+        if (role_of_node && Role_Of_Node) {
+            struct avp *role_avp = NULL;
+            if (fd_avp_search_avp(ims_info,
+                    Role_Of_Node, &role_avp) == 0 && role_avp) {
+                if (fd_msg_avp_hdr(role_avp, &hdr) == 0 && hdr)
+                    *role_of_node = hdr->avp_value->i32;
+            }
+        }
     }
 
     return 0;
@@ -522,6 +563,74 @@ static uint32_t ocs_ro_parse_cc_time_from_mscc(
     return hdr->avp_value->u32;
 }
 
+static const char *ocs_ro_role_name(int role_of_node)
+{
+    switch (role_of_node) {
+    case 0:
+        return "originating";
+    case 1:
+        return "terminating";
+    default:
+        return "unknown";
+    }
+}
+
+/*
+ * Extract the user part from a SIP/tel URI:
+ *   sip:639190000005@ims...  -> 639190000005
+ *   tel:+639190000005        -> +639190000005
+ * Returns 0 on success, -1 when the URI is empty/too long.
+ */
+static int ocs_ro_extract_user_part(const char *uri,
+        char *out, size_t out_len)
+{
+    const char *p;
+    const char *end;
+    size_t len;
+
+    if (!uri || !uri[0] || !out || out_len == 0)
+        return -1;
+
+    p = strchr(uri, ':');
+    p = p ? p + 1 : uri;
+    end = strchr(p, '@');
+    len = end ? (size_t)(end - p) : strlen(p);
+    if (len == 0 || len >= out_len)
+        return -1;
+
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return 0;
+}
+
+/*
+ * Resolve the caller's IMSI from Calling-Party-Address.
+ * Caller-pays is the default Ro policy, so this is the primary lookup;
+ * the Subscription-Id is only a fallback when the caller cannot be found.
+ */
+static int ocs_ro_resolve_caller_imsi(const char *calling_party,
+        char *imsi, size_t imsi_len,
+        char *source, size_t source_len)
+{
+    char msisdn[32];
+    ocs_db_subscriber_t sub;
+
+    if (!calling_party || !calling_party[0])
+        return -1;
+    if (ocs_ro_extract_user_part(calling_party,
+            msisdn, sizeof(msisdn)) != 0)
+        return -1;
+    if (ocs_db_find_subscriber_by_msisdn(msisdn, &sub) != OGS_OK
+            || !sub.imsi[0])
+        return -1;
+
+    ogs_cpystrn(imsi, sub.imsi, imsi_len);
+    if (source && source_len > 0)
+        snprintf(source, source_len,
+                "calling-party-address(%s)", msisdn);
+    return 0;
+}
+
 /*
  * Handle Ro CCR (CCR-I or CCR-T).
  * Called from ocs_gy_ccr_cb() after Ro detection.
@@ -544,6 +653,10 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     char calling_party[OCS_MAX_SIP_URI_LEN + 1];
     char called_party[OCS_MAX_SIP_URI_LEN + 1];
     char service_context_id[256];
+    char subscription_imsi[OCS_RO_MAX_IMSI_LEN] = "";
+    char imsi_source[128] = "";
+    const char *charge_party = OCS_RO_CHARGING_PARTY;
+    int role_of_node = -1;
     int rating_group = 0;
     int service_identifier = 0;
 
@@ -551,42 +664,82 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
     ocs_ro_parse_ims_info(qry,
             calling_party, sizeof(calling_party),
             called_party, sizeof(called_party),
-            service_context_id, sizeof(service_context_id));
+            service_context_id, sizeof(service_context_id),
+            &role_of_node);
+
+    if (imsi[0])
+        ogs_cpystrn(subscription_imsi, imsi, sizeof(subscription_imsi));
 
     /*
-     * Fallback: if IMSI is empty (S-CSCF sends SIP URI as
-     * Subscription-Id instead of IMSI), extract the user part
-     * from Calling-Party-Address (e.g. "sip:963932000002@..." → "963932000002").
-     * Then resolve MSISDN → IMSI via MongoDB subscriber lookup.
+     * Caller-pays policy (default): always charge the calling party.
+     *
+     * The S-CSCF's terminating CCR carries the called party in
+     * Subscription-Id, and a terminating Role-Of-Node, but the business
+     * model is still "caller pays".  Resolve the caller from
+     * Calling-Party-Address first; only fall back to Subscription-Id when
+     * the caller cannot be resolved (originating CCR), and never charge a
+     * terminating CCR's called-party IMSI to the called subscriber.
      */
-    if (!imsi[0] && calling_party[0]) {
-        const char *at = strchr(calling_party, ':');
-        if (at) at++; else at = calling_party;
-        const char *end = strchr(at, '@');
-        /* tel: URIs have no '@', use the whole string after ':' */
-        if (!end) end = at + strlen(at);
-        if (end > at) {
-            char msisdn[32];
-            size_t len = (size_t)(end - at);
-            if (len < sizeof(msisdn)) {
-                memcpy(msisdn, at, len);
-                msisdn[len] = '\0';
+    {
+        char caller_imsi[OCS_RO_MAX_IMSI_LEN] = "";
+        char caller_source[128] = "";
+        int caller_ok = ocs_ro_resolve_caller_imsi(
+                calling_party, caller_imsi, sizeof(caller_imsi),
+                caller_source, sizeof(caller_source));
 
-                /* Resolve MSISDN → IMSI via MongoDB */
-                ocs_db_subscriber_t sub;
-                if (ocs_db_find_subscriber_by_msisdn(msisdn, &sub)
-                        == OGS_OK && sub.imsi[0]) {
-                    ogs_cpystrn(imsi, sub.imsi,
-                            OGS_MAX_IMSI_BCD_LEN + 1);
-                    ogs_info("[ocs-ro] Resolved MSISDN %s → IMSI %s "
-                             "(from Calling-Party-Address)",
-                            msisdn, imsi);
-                } else {
-                    ogs_warn("[ocs-ro] MSISDN %s not found in "
-                             "ocs_subscribers (cannot resolve IMSI)",
-                            msisdn);
-                }
+        if (caller_ok == 0) {
+            if (subscription_imsi[0] &&
+                    strcmp(subscription_imsi, caller_imsi) != 0) {
+                ogs_info("[ocs] Ro caller-pays override: role=%s "
+                         "subscription-imsi=%s -> caller-imsi=%s",
+                        ocs_ro_role_name(role_of_node),
+                        subscription_imsi, caller_imsi);
             }
+            ogs_cpystrn(imsi, caller_imsi, OCS_RO_MAX_IMSI_LEN);
+            ogs_cpystrn(imsi_source, caller_source, sizeof(imsi_source));
+        } else if (subscription_imsi[0]) {
+            if (role_of_node == 1) {
+                ogs_error("[ocs] Ro caller-pays: terminating CCR but "
+                          "caller unresolved; refusing to charge "
+                          "called-party IMSI %s",
+                        subscription_imsi);
+                return ocs_ro_send_error_cca(msg,
+                        "DIAMETER_UNABLE_TO_COMPLY",
+                        cc_request_type, cc_request_number);
+            }
+            ogs_cpystrn(imsi, subscription_imsi, OCS_RO_MAX_IMSI_LEN);
+            ogs_cpystrn(imsi_source, "subscription-id",
+                    sizeof(imsi_source));
+            ogs_warn("[ocs] Ro caller-pays: caller unresolved, using "
+                     "Subscription-Id imsi=%s role=%s",
+                    imsi, ocs_ro_role_name(role_of_node));
+        } else if ((cc_request_type ==
+                        OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST ||
+                    cc_request_type ==
+                        OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST)
+                && sid) {
+            /*
+             * UPDATE/TERMINATION without IMS-Information: reuse the IMSI
+             * recorded at CCR-I so the session still closes correctly.
+             */
+            ocs_db_session_t ro_sess;
+            if (ocs_db_find_ro_session((char *)sid, &ro_sess) == OGS_OK
+                    && ro_sess.imsi[0]) {
+                ogs_cpystrn(imsi, ro_sess.imsi, OCS_RO_MAX_IMSI_LEN);
+                ogs_cpystrn(imsi_source, "session-record",
+                        sizeof(imsi_source));
+                ogs_warn("[ocs] Ro caller-pays: caller unresolved, using "
+                         "session IMSI %s for cc_request_type=%d",
+                        imsi, cc_request_type);
+            }
+        }
+
+        if (!imsi[0]) {
+            ogs_warn("[ocs] Ro caller-pays: no charging IMSI "
+                     "(role=%s calling=%s called=%s)",
+                    ocs_ro_role_name(role_of_node),
+                    calling_party[0] ? calling_party : "-",
+                    called_party[0] ? called_party : "-");
         }
     }
 
@@ -616,12 +769,16 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
     ogs_info("[ocs] Ro CCR imsi=%s session=%s "
              "cc_request_type=%d cc_request_number=%d "
+             "role=%s charge_party=%s imsi_source=%s "
              "service_context_id=%s "
              "calling=%s called=%s "
              "rating_group=%d service_identifier=%d",
             imsi[0] ? imsi : "unknown",
             sid ? (char *)sid : "unknown",
             cc_request_type, cc_request_number,
+            ocs_ro_role_name(role_of_node),
+            charge_party,
+            imsi_source[0] ? imsi_source : "-",
             service_context_id[0] ? service_context_id : "-",
             calling_party[0] ? calling_party : "-",
             called_party[0] ? called_party : "-",
@@ -705,6 +862,7 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
         ogs_info("[ocs] Ro CCR-I imsi=%s session=%s "
                  "requested_seconds=%u granted_seconds=%u "
                  "voice_available=%ld final_unit=%s "
+                 "role=%s charge_party=%s imsi_source=%s "
                  "service_context_id=%s "
                  "calling=%s called=%s",
                 imsi[0] ? imsi : "unknown",
@@ -712,6 +870,9 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 requested_seconds, granted_seconds,
                 (long)balance.voice_available,
                 final_unit ? "true" : "false",
+                ocs_ro_role_name(role_of_node),
+                charge_party,
+                imsi_source[0] ? imsi_source : "-",
                 service_context_id[0] ? service_context_id : "-",
                 calling_party[0] ? calling_party : "-",
                 called_party[0] ? called_party : "-");
@@ -819,7 +980,9 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                 "", "", "",
                                 cc_request_number,
                                 (uint64_t)resv_granted,
-                                0, 0) != OGS_OK) {
+                                0, 0,
+                                role_of_node, charge_party,
+                                imsi_source) != OGS_OK) {
                             ogs_error("[ocs] Ro CCR-I I-CRASH2 resume "
                                       "session insert failed: session=%s",
                                     sid ? (char *)sid : "unknown");
@@ -881,8 +1044,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                             "interface_type", BCON_UTF8("ro"),
                             "cc_request_type", BCON_UTF8("INITIAL"),
                             "cc_request_number", BCON_INT32((int)cc_request_number),
-                            "rating_group", BCON_INT64(100),
-                            "service_identifier", BCON_INT64(1000),
+                            "rating_group", BCON_INT64(rating_group),
+                            "service_identifier", BCON_INT64(service_identifier),
                             "tariff_rule_id", BCON_UTF8("voice_rg3001_si1"),
                             "granted", BCON_INT64((int64_t)granted_seconds),
                             "used", BCON_INT64(0),
@@ -958,7 +1121,8 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                                 calling_party, called_party,
                                 service_context_id,
                                 cc_request_number, granted_seconds,
-                                rating_group, service_identifier);
+                                rating_group, service_identifier,
+                                role_of_node, charge_party, imsi_source);
                         if (sess_rc != OGS_OK) {
                             /* Session insert failed: compensate */
                             ogs_error("[ocs] Ro CCR-I session insert failed, "
@@ -1038,10 +1202,14 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
 
         ogs_info("[ocs] Ro CCR-T imsi=%s session=%s "
                  "used_seconds=%u cc_request_number=%d "
+                 "role=%s charge_party=%s imsi_source=%s "
                  "service_context_id=%s",
                 imsi[0] ? imsi : "unknown",
                 sid ? (char *)sid : "unknown",
                 used_seconds, cc_request_number,
+                ocs_ro_role_name(role_of_node),
+                charge_party,
+                imsi_source[0] ? imsi_source : "-",
                 service_context_id[0] ? service_context_id : "-");
 
         /* Fast TERMINATION idempotency check (outside lock) */
@@ -1208,9 +1376,12 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         int usage_rc = ocs_db_insert_ro_usage(
                                 sid ? (char *)sid : "",
                                 imsi[0] ? imsi : "",
+                                calling_party, called_party,
                                 service_context_id,
                                 cc_request_type, cc_request_number,
-                                used_seconds, "voice_time");
+                                used_seconds, "voice_time",
+                                rating_group, service_identifier,
+                                role_of_node, charge_party, imsi_source);
 
                         if (usage_rc == OCS_DB_INSERT_DUPLICATE) {
                             /* E11000: re-read to confirm same request.
@@ -1613,9 +1784,12 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                         int usage_rc = ocs_db_insert_ro_usage(
                                 sid ? (char *)sid : "",
                                 imsi[0] ? imsi : "",
+                                calling_party, called_party,
                                 service_context_id,
                                 cc_request_type, cc_request_number,
-                                used_seconds_update, "voice_time");
+                                used_seconds_update, "voice_time",
+                                rating_group, service_identifier,
+                                role_of_node, charge_party, imsi_source);
 
                         if (usage_rc == OCS_DB_INSERT_DUPLICATE) {
                             /* E11000: idempotent — same request already recorded.
@@ -1761,11 +1935,15 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
             ogs_info("[ocs] Ro CCA-U imsi=%s session=%s "
                      "granted_seconds=%u validity=%u "
                      "used_seconds=%u "
+                     "role=%s charge_party=%s imsi_source=%s "
                      "final_unit=%s final_unit_action=%s result_code=2001",
                     imsi[0] ? imsi : "unknown",
                     sid ? (char *)sid : "unknown",
                     granted_seconds, validity_time,
                     used_seconds_update,
+                    ocs_ro_role_name(role_of_node),
+                    charge_party,
+                    imsi_source[0] ? imsi_source : "-",
                     final_unit ? "true" : "false",
                     final_unit ? "TERMINATE" : "-");
 
@@ -1801,10 +1979,14 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
                 ocs_session_lock_get(sid ? (char *)sid : "");
 
         ogs_info("[ocs] Ro CCR-E imsi=%s session=%s "
-                 "cc_request_number=%d rating_group=%d service_identifier=%d",
+                 "cc_request_number=%d rating_group=%d service_identifier=%d "
+                 "role=%s charge_party=%s imsi_source=%s",
                 imsi[0] ? imsi : "unknown",
                 sid ? (char *)sid : "unknown",
-                cc_request_number, rating_group, service_identifier);
+                cc_request_number, rating_group, service_identifier,
+                ocs_ro_role_name(role_of_node),
+                charge_party,
+                imsi_source[0] ? imsi_source : "-");
 
         /* Find subscriber */
         if (!imsi[0] ||
@@ -1919,7 +2101,10 @@ int ocs_ro_handle_ccr(struct msg **msg, struct avp *avp,
             int rc = ocs_db_insert_sms_usage(
                     sid ? (char *)sid : "",
                     imsi, cc_request_type, cc_request_number,
-                    1, 1, "sms_event", rule.rule_id);
+                    1, 1, "sms_event", rule.rule_id,
+                    (int)rule.rating_group, (int)rule.service_identifier,
+                    calling_party, called_party,
+                    role_of_node, charge_party, imsi_source);
 
             if (rc == OGS_DUPLICATE) {
                 /*
@@ -2051,9 +2236,11 @@ int ocs_ro_init(void)
 {
     ocs_ro_load_dict();
 
-    ogs_info("[ocs] Ro initialized (AVP dict: %s)",
+    ogs_info("[ocs] Ro initialized (AVP dict: %s), charging policy: "
+             "%s-pays (charge_party=%s)",
              (IMS_Information && Calling_Party_Address && Called_Party_Address)
-             ? "complete" : "partial - using Service-Context-Id fallback");
+             ? "complete" : "partial - using Service-Context-Id fallback",
+             OCS_RO_CHARGING_PARTY, OCS_RO_CHARGING_PARTY);
 
     return 0;
 }

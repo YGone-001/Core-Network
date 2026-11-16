@@ -699,7 +699,9 @@ int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
         const char *calling_party, const char *called_party,
         const char *service_context_id,
         int cc_request_number, uint64_t granted_seconds,
-        int rating_group, int service_identifier);
+        int rating_group, int service_identifier,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source);
 
 int ocs_db_close_ro_session(const char *session_id, uint64_t used_seconds);
 
@@ -713,9 +715,13 @@ bool ocs_db_find_ro_usage_exists(const char *session_id,
         const char *cc_request_type, int cc_request_number);
 
 int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
+        const char *calling_party, const char *called_party,
         const char *service_context_id,
         int cc_request_type, int cc_request_number,
-        uint64_t used_seconds, const char *charging_type);
+        uint64_t used_seconds, const char *charging_type,
+        int rating_group, int service_identifier,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source);
 
 /* Voice balance operations for Ro charging (Phase 27.3) */
 int ocs_db_reserve_voice(const char *session_id, const char *imsi,
@@ -796,7 +802,11 @@ int ocs_db_rollback_sms_debit(const char *imsi, int64_t count);
 int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
         int cc_request_type, int cc_request_number,
         int64_t used_events, int64_t granted_events,
-        const char *charging_type, const char *tariff_rule_id);
+        const char *charging_type, const char *tariff_rule_id,
+        int rating_group, int service_identifier,
+        const char *calling_party, const char *called_party,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source);
 bool ocs_db_find_sms_usage_exists(const char *session_id,
         const char *cc_request_type, int cc_request_number);
 

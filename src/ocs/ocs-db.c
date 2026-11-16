@@ -1599,11 +1599,25 @@ int ocs_db_update_lifecycle_marker_activation_budget(int mode,
  * Ro-specific DB functions (Phase 27.1).
  */
 
+static const char *ocs_db_ro_role_name(int role_of_node)
+{
+    switch (role_of_node) {
+    case 0:
+        return "originating";
+    case 1:
+        return "terminating";
+    default:
+        return "unknown";
+    }
+}
+
 int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
         const char *calling_party, const char *called_party,
         const char *service_context_id,
         int cc_request_number, uint64_t granted_seconds,
-        int rating_group, int service_identifier)
+        int rating_group, int service_identifier,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
@@ -1629,6 +1643,9 @@ int ocs_db_insert_ro_session(const char *session_id, const char *imsi,
             "calling_party", BCON_UTF8(calling_party ? calling_party : ""),
             "called_party", BCON_UTF8(called_party ? called_party : ""),
             "service_context_id", BCON_UTF8(service_context_id ? service_context_id : ""),
+            "role_of_node", BCON_UTF8(ocs_db_ro_role_name(role_of_node)),
+            "charging_party", BCON_UTF8(charging_party ? charging_party : "calling"),
+            "imsi_source", BCON_UTF8(imsi_source ? imsi_source : ""),
             "charging_type", BCON_UTF8("voice_time"),
             "rating_group", BCON_INT64(rating_group),
             "service_identifier", BCON_INT64(service_identifier),
@@ -1830,9 +1847,13 @@ bool ocs_db_find_ro_usage_exists(const char *session_id,
 }
 
 int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
+        const char *calling_party, const char *called_party,
         const char *service_context_id,
         int cc_request_type, int cc_request_number,
-        uint64_t used_seconds, const char *charging_type)
+        uint64_t used_seconds, const char *charging_type,
+        int rating_group, int service_identifier,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
@@ -1870,9 +1891,14 @@ int ocs_db_insert_ro_usage(const char *session_id, const char *imsi,
             "final_unit_action", BCON_INT32(0),
             "granted_seconds", BCON_INT64(0),
             "used_seconds", BCON_INT64((int64_t)used_seconds),
+            "calling_party", BCON_UTF8(calling_party ? calling_party : ""),
+            "called_party", BCON_UTF8(called_party ? called_party : ""),
+            "role_of_node", BCON_UTF8(ocs_db_ro_role_name(role_of_node)),
+            "charging_party", BCON_UTF8(charging_party ? charging_party : "calling"),
+            "imsi_source", BCON_UTF8(imsi_source ? imsi_source : ""),
             "service_context_id", BCON_UTF8(service_context_id ? service_context_id : ""),
-            "rating_group", BCON_INT64(0),
-            "service_identifier", BCON_INT64(0),
+            "rating_group", BCON_INT64(rating_group),
+            "service_identifier", BCON_INT64(service_identifier),
             "tariff_rule_id", BCON_UTF8(""),
             "created_at", BCON_UTF8(timestamp));
 
@@ -5009,7 +5035,11 @@ int ocs_db_rollback_sms_debit(const char *imsi, int64_t count)
 int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
         int cc_request_type, int cc_request_number,
         int64_t used_events, int64_t granted_events,
-        const char *charging_type, const char *tariff_rule_id)
+        const char *charging_type, const char *tariff_rule_id,
+        int rating_group, int service_identifier,
+        const char *calling_party, const char *called_party,
+        int role_of_node, const char *charging_party,
+        const char *imsi_source)
 {
     ocs_context_t *ctx = ocs_self();
     bson_t *doc = NULL;
@@ -5051,9 +5081,14 @@ int ocs_db_insert_sms_usage(const char *session_id, const char *imsi,
             "used_events", BCON_INT64(used_events),
             "granted_events", BCON_INT64(granted_events),
             "service", BCON_UTF8("sms"),
+            "calling_party", BCON_UTF8(calling_party ? calling_party : ""),
+            "called_party", BCON_UTF8(called_party ? called_party : ""),
+            "role_of_node", BCON_UTF8(ocs_db_ro_role_name(role_of_node)),
+            "charging_party", BCON_UTF8(charging_party ? charging_party : "calling"),
+            "imsi_source", BCON_UTF8(imsi_source ? imsi_source : ""),
             "service_context_id", BCON_UTF8(""),
-            "rating_group", BCON_INT64(0),
-            "service_identifier", BCON_INT64(0),
+            "rating_group", BCON_INT64(rating_group),
+            "service_identifier", BCON_INT64(service_identifier),
             "tariff_rule_id", BCON_UTF8(tariff_rule_id ? tariff_rule_id : ""),
             "created_at", BCON_UTF8(timestamp));
 
