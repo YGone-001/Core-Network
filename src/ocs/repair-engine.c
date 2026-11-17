@@ -245,8 +245,9 @@ int ocs_repair_generate_plan(const ocs_recon_anomaly_history_t *anomaly,
     memset(plan, 0, sizeof(*plan));
 
     /* Copy identity */
-    strncpy(plan->anomaly_id, anomaly->anomaly_id, 64);
-    strncpy(plan->imsi, anomaly->imsi, 15);
+    ogs_cpystrn(plan->anomaly_id, anomaly->anomaly_id,
+            sizeof(plan->anomaly_id));
+    ogs_cpystrn(plan->imsi, anomaly->imsi, sizeof(plan->imsi));
     plan->anomaly_type = anomaly->type;
 
     /* Determine action */

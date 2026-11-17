@@ -368,10 +368,10 @@ int ocs_repair_review_generate_from_anomaly(
     /* Proposed action */
     review->proposed_action = plan.action_type;
     review->application_mode = plan.app_mode;
-    strncpy(review->target_collection, plan.target.collection, 62);
-    review->target_collection[63] = '\0';
-    strncpy(review->target_document_id, plan.target.document_id, 254);
-    review->target_document_id[255] = '\0';
+    ogs_cpystrn(review->target_collection, plan.target.collection,
+            sizeof(review->target_collection));
+    ogs_cpystrn(review->target_document_id, plan.target.document_id,
+            sizeof(review->target_document_id));
     strncpy(review->expected_before, plan.expected_before, 4095);
     review->expected_before[4095] = '\0';
     strncpy(review->desired_after, plan.desired_after, 4095);
@@ -474,10 +474,10 @@ int ocs_repair_review_generate_from_plan(
     review->application_mode = plan.app_mode;
     review->automatic_allowed = plan.automatic_allowed;
     review->manual_allowed = plan.manual_allowed;
-    strncpy(review->target_collection, plan.target.collection, 62);
-    review->target_collection[63] = '\0';
-    strncpy(review->target_document_id, plan.target.document_id, 254);
-    review->target_document_id[255] = '\0';
+    ogs_cpystrn(review->target_collection, plan.target.collection,
+            sizeof(review->target_collection));
+    ogs_cpystrn(review->target_document_id, plan.target.document_id,
+            sizeof(review->target_document_id));
 
     /* Derive recommendation */
     bool production_env = !ocs_repair_is_apply_allowed();

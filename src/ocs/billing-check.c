@@ -60,9 +60,7 @@ static void get_iso_now(char *buf, size_t len)
     struct tm tm;
     time(&now);
     gmtime_r(&now, &tm);
-    snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02dZ",
-             tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-             tm.tm_hour, tm.tm_min, tm.tm_sec);
+    strftime(buf, len, "%Y-%m-%dT%H:%M:%SZ", &tm);
 }
 
 /* Helper: read int64 from bson doc (handles both int32 and int64) */
