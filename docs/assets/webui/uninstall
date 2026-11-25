@@ -15,10 +15,10 @@ exec_cmd_nobail() {
 }
 
 uninstall() {
-exec_cmd_nobail "deb-systemd-invoke stop open5gs-webui"
-exec_cmd_nobail "systemctl disable open5gs-webui"
-exec_cmd_nobail "rm -f /lib/systemd/system/open5gs-webui.service"
-exec_cmd_nobail "rm -rf /usr/lib/node_modules/open5gs"
+exec_cmd_nobail "deb-systemd-invoke stop xcloud-webui"
+exec_cmd_nobail "systemctl disable xcloud-webui"
+exec_cmd_nobail "rm -f /lib/systemd/system/xcloud-webui.service"
+exec_cmd_nobail "rm -rf /usr/lib/node_modules/xcloud"
 
 exec_cmd_nobail "systemctl daemon-reload"
 }

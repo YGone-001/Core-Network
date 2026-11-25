@@ -1,6 +1,6 @@
 # OCS Gy/Ro 部署手册
 
-Open5GS OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费、Ro IMS 语音在线计费、Ro SMS 事件计费。
+Xcloud OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费、Ro IMS 语音在线计费、Ro SMS 事件计费。
 
 ---
 
@@ -47,12 +47,12 @@ Ro SMS event charging:
 
 | 文件 | 路径 |
 |------|------|
-| OCS binary | `/usr/local/src/open5gs/install/bin/ocsd` |
-| OCS 配置 | `/usr/local/src/open5gs/install/etc/open5gs/ocs.yaml` |
-| freeDiameter 配置 | `/usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf` |
-| OCS 日志 | `/usr/local/src/open5gs/install/var/log/open5gs/ocs.log` |
-| OCS systemd | `/etc/systemd/system/open5gs-ocsd.service` |
-| 项目根目录 | `/usr/local/src/open5gs` |
+| OCS binary | `/usr/local/src/xcloud/install/bin/ocsd` |
+| OCS 配置 | `/usr/local/src/xcloud/install/etc/xcloud/ocs.yaml` |
+| freeDiameter 配置 | `/usr/local/src/xcloud/install/etc/freeDiameter/ocs.conf` |
+| OCS 日志 | `/usr/local/src/xcloud/install/var/log/xcloud/ocs.log` |
+| OCS systemd | `/etc/systemd/system/xcloud-ocsd.service` |
+| 项目根目录 | `/usr/local/src/xcloud` |
 
 ### 网络地址
 
@@ -73,14 +73,14 @@ db_uri: mongodb://localhost/xcloud
 
 logger:
   file:
-    path: /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+    path: /usr/local/src/xcloud/install/var/log/xcloud/ocs.log
 
 global:
   max:
     ue: 1024
 
 ocs:
-  freeDiameter: /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
+  freeDiameter: /usr/local/src/xcloud/install/etc/freeDiameter/ocs.conf
 
   gy:
     enabled: true
@@ -153,7 +153,7 @@ SMF 的 `smf.yaml` 中需启用 Gy：
 
 ```yaml
 smf:
-  freeDiameter: /usr/local/src/open5gs/install/etc/freeDiameter/smf.conf
+  freeDiameter: /usr/local/src/xcloud/install/etc/freeDiameter/smf.conf
 ```
 
 SMF 会在 UE attach 时自动向 OCS 发送 Gy CCR-I。
@@ -252,17 +252,17 @@ sms_total = sms_used + sms_available
 ## 9. Build / Install
 
 ```bash
-cd /usr/local/src/open5gs
+cd /usr/local/src/xcloud
 
 # 编译
-meson setup build --prefix=/usr/local/src/open5gs/install
+meson setup build --prefix=/usr/local/src/xcloud/install
 ninja -C build
 
 # 安装
 ninja -C build install
 
 # 验证
-/usr/local/src/open5gs/install/bin/ocsd --help
+/usr/local/src/xcloud/install/bin/ocsd --help
 ```
 
 ---
@@ -279,7 +279,7 @@ screen -dmS ocs
 screen -x ocs
 
 # 启动 OCS
-cd /usr/local/src/open5gs/install
+cd /usr/local/src/xcloud/install
 ./bin/ocsd
 
 # 退出 screen（OCS 继续运行）
@@ -293,16 +293,16 @@ screen -x ocs
 
 ```bash
 # 启动
-sudo systemctl start open5gs-ocsd
+sudo systemctl start xcloud-ocsd
 
 # 停止
-sudo systemctl stop open5gs-ocsd
+sudo systemctl stop xcloud-ocsd
 
 # 状态
-sudo systemctl status open5gs-ocsd
+sudo systemctl status xcloud-ocsd
 
 # 日志
-sudo journalctl -u open5gs-ocsd -f
+sudo journalctl -u xcloud-ocsd -f
 ```
 
 ---
@@ -320,7 +320,7 @@ ss -lntup | grep -E "3892|9090"
 curl -s http://127.0.0.17:9090/ocs-info | jq .
 
 # 4. 检查 Diameter 连接
-grep "CONNECTED TO" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+grep "CONNECTED TO" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log
 
 # 5. 检查 MongoDB
 mongosh xcloud --eval 'db.ocs_subscribers.countDocuments()'

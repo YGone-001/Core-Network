@@ -229,7 +229,7 @@ For real anomalies (SMS002 SR1, SMS003 SR1, SMS012 SR1, Voice003 RV2):
 
 ```
 ocsd: PID 2734952, running since 16:11
-Binary: /usr/local/src/open5gs/install/bin/ocsd (not deleted)
+Binary: /usr/local/src/xcloud/install/bin/ocsd (not deleted)
 Diameter: 10.10.0.139:3892 (ready)
 HTTP/Metrics: 127.0.0.17:9090 (ready)
 MongoDB: xcloud (current)

@@ -2,9 +2,9 @@ FROM node:19
 
 LABEL org.opencontainers.image.authors="Sukchan Lee <acetcom@gmail.com>"
 
-COPY webui /usr/src/open5gs/webui
+COPY webui /usr/src/xcloud/webui
 
-WORKDIR /usr/src/open5gs/webui
+WORKDIR /usr/src/xcloud/webui
 RUN npm clean-install && \
     npm run build
 

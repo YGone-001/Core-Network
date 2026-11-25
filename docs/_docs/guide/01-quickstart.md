@@ -2,12 +2,12 @@
 title: Quickstart
 ---
 
-## 1. Introduction to Open5GS
+## 1. Introduction to Xcloud
 ---
 
-Welcome! If you want to set up your first Open5GS core you have come to the right place. Before we get started, we'll spend a moment to understand the basic architecture of the software.
+Welcome! If you want to set up your first Xcloud core you have come to the right place. Before we get started, we'll spend a moment to understand the basic architecture of the software.
 
-**TL;DR:** Open5GS contains a series of software components and network functions that implement the 4G/ 5G NSA and 5G SA core functions. If you know what each of these do already and how they interface with each other, skip to section 2.
+**TL;DR:** Xcloud contains a series of software components and network functions that implement the 4G/ 5G NSA and 5G SA core functions. If you know what each of these do already and how they interface with each other, skip to section 2.
 {: .notice--info}
 
 <style>
@@ -17,33 +17,33 @@ Welcome! If you want to set up your first Open5GS core you have come to the righ
   }
 </style>
 
-![Open5GS Diagram]({{ site.url }}{{ site.baseurl }}/assets/images/Open5GS_CUPS-01.jpg)
+![Xcloud Diagram]({{ site.url }}{{ site.baseurl }}/assets/images/Xcloud_CUPS-01.jpg)
 
-[[Higher quality PDF diagram available HERE]]({{ site.url }}{{ site.baseurl }}/assets/images/Open5GS_CUPS-01.pdf)
+[[Higher quality PDF diagram available HERE]]({{ site.url }}{{ site.baseurl }}/assets/images/Xcloud_CUPS-01.pdf)
 
 #### 4G/ 5G NSA Core
 
-The Open5GS 4G/ 5G NSA Core contains the following components:
+The Xcloud 4G/ 5G NSA Core contains the following components:
 * MME - Mobility Management Entity
 * HSS - Home Subscriber Server
 * PCRF - Policy and Charging Rules Function
 * SGWC - Serving Gateway Control Plane
 * SGWU - Serving Gateway User Plane
-* PGWC/SMF - Packet Gateway Control Plane / (component contained in Open5GS SMF)
-* PGWU/UPF - Packet Gateway User Plane / (component contained in Open5GS UPF)
+* PGWC/SMF - Packet Gateway Control Plane / (component contained in Xcloud SMF)
+* PGWU/UPF - Packet Gateway User Plane / (component contained in Xcloud UPF)
 
-The core has two main planes: the control plane and the user plane. These are physically separated in Open5GS as CUPS (control/ user plane separation) is implemented.
+The core has two main planes: the control plane and the user plane. These are physically separated in Xcloud as CUPS (control/ user plane separation) is implemented.
 
 The MME is the main **control plane** hub of the core. It primarily manages sessions, mobility, paging and bearers. It links to the HSS, which generates SIM authentication vectors and holds the subscriber profile; and also to the SGWC and PGWC/SMF, which are the control planes of the gateway servers. All the eNBs in the mobile network (4G basestations) connect to the MME. The final element of the control plane is the PCRF, which sits in-between the PGWC/SMF and the HSS, and handles charging and enforces subscriber policies.
 
 The **user plane** carries user data packets between the eNB/ NSA gNB (5G NSA basestations) and the external WAN. The two user plane core components are the SGWU and PGWU/UPF. Each of these connect back to their control plane counterparts. eNBs/ NSA gNBs connect to the SGWU, which connects to the PGWU/UPF, and on to the WAN.  *By having the control and user planes physically separated like this, it means you can deploy multiple user plane servers in the field (eg somewhere with a high speed Internet connection), whilst keeping control functionality centralised. This enables support of MEC use cases, for example.*
 
-All of these Open5GS components have config files. Each config file contains the component's IP bind addresses/ local Interface names **and** the IP addresses/ DNS names of the other components it needs to connect to. We'll come back to this in Section 3.
+All of these Xcloud components have config files. Each config file contains the component's IP bind addresses/ local Interface names **and** the IP addresses/ DNS names of the other components it needs to connect to. We'll come back to this in Section 3.
 
 
 #### 5G SA Core
 
-The Open5GS 5G SA Core contains the following functions:
+The Xcloud 5G SA Core contains the following functions:
 * NRF - NF Repository Function
 * SCP - Service Communication Proxy
 * SEPP - Security Edge Protection Proxy
@@ -64,12 +64,12 @@ The 5G SA core **user plane** is much simpler, as it only contains a single func
 With the exception of the SMF and UPF, all config files for the 5G SA core functions only contain the function's IP bind addresses/ local Interface names and the IP address/ DNS name of the NRF.
 
 
-## 2. Install Open5GS with a Package Manager
+## 2. Install Xcloud with a Package Manager
 ---
 
-**Note:** Package managers can be used to install Open5GS in *Debian/Ubuntu and openSUSE* environments (for major and minor builds). *CentOS, Fedora, and Mac OSX* require you to [build with source code]({{ site.url }}{{ site.baseurl }}/docs/guide/02-building-open5gs-from-sources).
+**Note:** Package managers can be used to install Xcloud in *Debian/Ubuntu and openSUSE* environments (for major and minor builds). *CentOS, Fedora, and Mac OSX* require you to [build with source code]({{ site.url }}{{ site.baseurl }}/docs/guide/02-building-xcloud-from-sources).
 {: .notice--warning}
-**Note:** Nighly builds are offered by [Osmocom](https://osmocom.org) on [OBS](https://obs.osmocom.org/package/show/osmocom:nightly/open5gs). Scroll down to use a nightly build package.
+**Note:** Nighly builds are offered by [Osmocom](https://osmocom.org) on [OBS](https://obs.osmocom.org/package/show/osmocom:nightly/xcloud). Scroll down to use a nightly build package.
 {: .notice--warning}
 
 #### Getting MongoDB
@@ -78,7 +78,7 @@ With the exception of the SMF and UPF, all config files for the 5G SA core funct
 **Tip:** MongoDB is used as the database for PCF/UDR and PCRF/HSS.
 {: .notice--info}
 
-**Note:** If you already have an external MongoDB server, you can skip this section and add the `--no-install-recommends` flag when installing the Open5GS packages (e.g. `sudo apt install --no-install-recommends open5gs`).
+**Note:** If you already have an external MongoDB server, you can skip this section and add the `--no-install-recommends` flag when installing the Xcloud packages (e.g. `sudo apt install --no-install-recommends xcloud`).
 {: .notice--warning}
 
 Import the public key used by the package management system.
@@ -106,12 +106,12 @@ $ sudo systemctl enable mongod (ensure to automatically start it on system boot)
 
 #### Ubuntu
 
-*Ubuntu* makes it easy to install Open5GS as shown below.
+*Ubuntu* makes it easy to install Xcloud as shown below.
 
 ```bash
 $ sudo add-apt-repository ppa:open5gs/latest
 $ sudo apt update
-$ sudo apt install open5gs
+$ sudo apt install xcloud
 ```
 
 #### Debian
@@ -124,7 +124,7 @@ $ sudo apt update
 $ wget -qO - https://build.opensuse.org/projects/home:acetcom/signing_keys/download\?kind\=gpg | sudo apt-key add -
 $ sudo sh -c "echo 'deb http://download.opensuse.org/repositories/home:/acetcom:/open5gs:/latest/Debian_10/ ./' > /etc/apt/sources.list.d/open5gs.list"
 $ sudo apt update
-$ sudo apt install open5gs
+$ sudo apt install xcloud
 ```
 
 Other distributions can be installed by changing the path.
@@ -146,15 +146,15 @@ https://download.opensuse.org/repositories/home:/acetcom:/open5gs:/latest/xUbunt
 
 #### Nightly Builds
 
-Nightly bulit package are provided by [Osmocom](https://osmocom.org) on [OBS](https://obs.osmocom.org/package/show/osmocom:nightly/open5gs). On *Ubuntu 20.04* you can install it like this:
+Nightly bulit package are provided by [Osmocom](https://osmocom.org) on [OBS](https://obs.osmocom.org/package/show/osmocom:nightly/xcloud). On *Ubuntu 20.04* you can install it like this:
 
 ```bash
 $ sudo apt update
 $ sudo apt install wget gnupg
 $ wget -qO - https://obs.osmocom.org/projects/osmocom/public_key | sudo apt-key add -
-$ sudo sh -c "echo 'deb https://downloads.osmocom.org/packages/osmocom:/nightly/xUbuntu_20.04/ ./' > /etc/apt/sources.list.d/open5gs.list"
+$ sudo sh -c "echo 'deb https://downloads.osmocom.org/packages/osmocom:/nightly/xUbuntu_20.04/ ./' > /etc/apt/sources.list.d/xcloud.list"
 $ sudo apt update
-$ sudo apt install open5gs
+$ sudo apt install xcloud
 ```
 
 Other distributions can be installed by changing the path.
@@ -179,18 +179,18 @@ https://downloads.osmocom.org/packages/osmocom:/nightly/xUbuntu_22.04/
 [Martin Hauke](https://build.opensuse.org/user/show/mnhauke) packaged Open5GS for *openSUSE* on [OBS](https://build.opensuse.org/package/show/home:mnhauke:open5gs/open5gs).
 
 ```bash
-$ sudo zypper addrepo -f obs://home:mnhauke:open5gs home:mnhauke:open5gs
+$ sudo zypper addrepo -f obs://home:mnhauke:xcloud home:mnhauke:xcloud
 $ sudo zypper install mongodb-server mongodb-shell
-$ sudo zypper install open5gs
+$ sudo zypper install xcloud
 ```
 
-## 3. Install the  WebUI of Open5GS
+## 3. Install the  WebUI of Xcloud
 ---
 
-The WebUI allows you to interactively edit subscriber data. While it is not essential to use this, it makes things easier when you are just starting out on your Open5GS adventure. (A [command line tool](https://github.com/{{ site.github_username }}/open5gs/blob/main/misc/db/open5gs-dbctl) is available for advanced users).
+The WebUI allows you to interactively edit subscriber data. While it is not essential to use this, it makes things easier when you are just starting out on your Xcloud adventure. (A [command line tool](https://github.com/{{ site.github_username }}/xcloud/blob/main/misc/db/xcloud-dbctl) is available for advanced users).
 
 
-[Node.js](https://nodejs.org/) is required to install the WebUI of Open5GS
+[Node.js](https://nodejs.org/) is required to install the WebUI of Xcloud
 
 1. *Debian and Ubuntu* based Linux distributions can install [Node.js](https://nodejs.org/) as follows:
 
@@ -216,18 +216,18 @@ The WebUI allows you to interactively edit subscriber data. While it is not esse
     $ sudo zypper install nodejs8
     ```
 
-You can now install WebUI of Open5GS.
+You can now install WebUI of Xcloud.
 
 ```bash
 $ curl -fsSL {{ site.url }}{{ site.baseurl }}/assets/webui/install | sudo -E bash -
 ```
 
-## 4. Configure Open5GS
+## 4. Configure Xcloud
 ---
 
 Okay - you have installed the software, now what to do with it? Well, there are some tweaks you will need to make to the config files, and you will need to enter subscriber data into your HSS/ UDR. You will also need to set some IP Table rules to bridge the PGWU/UPF to the WAN.
 
-Out of the box, the default configurations see all of the Open5GS components fully configured for use on a single computer. They are set to communicate with each other using the local loopback address space (`127.0.0.X`). The default addresses for each of the bind interfaces for these components and functions are as follows:
+Out of the box, the default configurations see all of the Xcloud components fully configured for use on a single computer. They are set to communicate with each other using the local loopback address space (`127.0.0.X`). The default addresses for each of the bind interfaces for these components and functions are as follows:
 
 ```
 MongoDB   = 127.0.0.1 (subscriber data) - http://localhost:9999
@@ -278,13 +278,13 @@ You will need to modify your 4G MME config to support your PLMN and TAC. The int
 If you are aiming to connect an external eNB to your core, you will also need to change the S1AP bind address of the MME **and** the GTP-U bind address of the SGWU. If you are running an eNB stack locally, you will not need to make these changes.
 
 
-Modify [/etc/open5gs/mme.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/mme.yaml.in) to set the S1AP IP address, PLMN ID, and TAC.
+Modify [/etc/xcloud/mme.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/mme.yaml.in) to set the S1AP IP address, PLMN ID, and TAC.
 
 ```diff
-$ diff --git a/configs/open5gs/mme.yaml.in b/configs/open5gs/mme.yaml.in
+$ diff --git a/configs/xcloud/mme.yaml.in b/configs/xcloud/mme.yaml.in
 index db2cdaef1..2010f6691 100644
---- a/configs/open5gs/mme.yaml.in
-+++ b/configs/open5gs/mme.yaml.in
+--- a/configs/xcloud/mme.yaml.in
++++ b/configs/xcloud/mme.yaml.in
 @@ -10,7 +10,7 @@ mme:
      freeDiameter: @sysconfdir@/freeDiameter/mme.conf
      s1ap:
@@ -315,12 +315,12 @@ index db2cdaef1..2010f6691 100644
          integrity_order : [ EIA2, EIA1, EIA0 ]
 ```
 
-Modify [/etc/open5gs/sgwu.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/sgwu.yaml.in) to set the GTP-U IP address.
+Modify [/etc/xcloud/sgwu.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/sgwu.yaml.in) to set the GTP-U IP address.
 ```diff
-$ diff --git a/configs/open5gs/sgwu.yaml.in b/configs/open5gs/sgwu.yaml.in
+$ diff --git a/configs/xcloud/sgwu.yaml.in b/configs/xcloud/sgwu.yaml.in
 index 7266e47fb..d640f0357 100644
---- a/configs/open5gs/sgwu.yaml.in
-+++ b/configs/open5gs/sgwu.yaml.in
+--- a/configs/xcloud/sgwu.yaml.in
++++ b/configs/xcloud/sgwu.yaml.in
 @@ -15,7 +15,7 @@ sgwu:
  #          - address: 127.0.0.3
      gtpu:
@@ -332,11 +332,11 @@ index 7266e47fb..d640f0357 100644
  # PFCP Server
 ```
 
-After changing config files, please restart Open5GS daemons.
+After changing config files, please restart Xcloud daemons.
 
 ```bash
-$ sudo systemctl restart open5gs-mmed
-$ sudo systemctl restart open5gs-sgwud
+$ sudo systemctl restart xcloud-mmed
+$ sudo systemctl restart xcloud-sgwud
 ```
 
 #### Setup a 5G Core
@@ -345,13 +345,13 @@ You will need to modify the PLMN in your NRF and AMF config, and in case of AMF,
 
 If you are aiming to connect an external gNB to your core, you will also need to change the NGAP bind address of the AMF **and** the GTPU bind address of the UPF. If you are running an gNB stack locally, you will not need to make these changes.
 
-Modify [/etc/open5gs/nrf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/nrf.yaml.in) to set the Serving PLMN ID.
+Modify [/etc/xcloud/nrf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/nrf.yaml.in) to set the Serving PLMN ID.
 
 ```diff
-$ diff --git a/configs/open5gs/nrf.yaml.in b/configs/open5gs/nrf.yaml.in
+$ diff --git a/configs/xcloud/nrf.yaml.in b/configs/xcloud/nrf.yaml.in
 index cd9e45feb..58e8cbbce 100644
---- a/configs/open5gs/nrf.yaml.in
-+++ b/configs/open5gs/nrf.yaml.in
+--- a/configs/xcloud/nrf.yaml.in
++++ b/configs/xcloud/nrf.yaml.in
 @@ -10,8 +10,8 @@ global:
  nrf:
    serving:  # 5G roaming requires PLMN in NRF
@@ -365,13 +365,13 @@ index cd9e45feb..58e8cbbce 100644
        - address: 127.0.0.10
 ```
 
-Modify [/etc/open5gs/amf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/amf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
+Modify [/etc/xcloud/amf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/amf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
 
 ```diff
-$ diff --git a/configs/open5gs/amf.yaml.in b/configs/open5gs/amf.yaml.in
+$ diff --git a/configs/xcloud/amf.yaml.in b/configs/xcloud/amf.yaml.in
 index 938917e32..35d0ab5aa 100644
---- a/configs/open5gs/amf.yaml.in
-+++ b/configs/open5gs/amf.yaml.in
+--- a/configs/xcloud/amf.yaml.in
++++ b/configs/xcloud/amf.yaml.in
 @@ -18,27 +18,27 @@ amf:
            - uri: http://127.0.0.200:7777
      ngap:
@@ -409,12 +409,12 @@ index 938917e32..35d0ab5aa 100644
      security:
 ```
 
-Modify [/etc/open5gs/upf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/upf.yaml.in) to set the GTP-U address.
+Modify [/etc/xcloud/upf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/upf.yaml.in) to set the GTP-U address.
 ```diff
-$ diff --git a/configs/open5gs/upf.yaml.in b/configs/open5gs/upf.yaml.in
+$ diff --git a/configs/xcloud/upf.yaml.in b/configs/xcloud/upf.yaml.in
 index e78b018f1..35a54419e 100644
---- a/configs/open5gs/upf.yaml.in
-+++ b/configs/open5gs/upf.yaml.in
+--- a/configs/xcloud/upf.yaml.in
++++ b/configs/xcloud/upf.yaml.in
 @@ -15,7 +15,7 @@ upf:
  #          - address: 127.0.0.4
      gtpu:
@@ -426,37 +426,37 @@ index e78b018f1..35a54419e 100644
        - subnet: 2001:db8:cafe::1/48
 ```
 
-After changing config files, please restart Open5GS daemons.
+After changing config files, please restart Xcloud daemons.
 
 ```bash
-$ sudo systemctl restart open5gs-nrfd
-$ sudo systemctl restart open5gs-amfd
-$ sudo systemctl restart open5gs-upfd
+$ sudo systemctl restart xcloud-nrfd
+$ sudo systemctl restart xcloud-amfd
+$ sudo systemctl restart xcloud-upfd
 ```
 
 #### Configure logging
 
-The Open5GS components log to `/var/log/open5gs/*.log` and to `stderr` by
+The Xcloud components log to `/var/log/xcloud/*.log` and to `stderr` by
 default.
 
 ##### Avoid duplicate timestamps in journalctl
 
-Open5GS adds timestamps to each log line in the log file, and on `stderr`. If
-you run Open5GS with systemd and prefer looking at the logs with `journalctl`,
+Xcloud adds timestamps to each log line in the log file, and on `stderr`. If
+you run Xcloud with systemd and prefer looking at the logs with `journalctl`,
 then each line will have two timestamps. To fix this, disable the timestamp for
 `stderr` with the following configuration change:
 
 ```diff
-diff --git a/configs/open5gs/mme.yaml.in b/configs/open5gs/mme.yaml.in
+diff --git a/configs/xcloud/mme.yaml.in b/configs/xcloud/mme.yaml.in
 index 87c251b9d..599032b8a 100644
---- a/configs/open5gs/mme.yaml.in
-+++ b/configs/open5gs/mme.yaml.in
+--- a/configs/xcloud/mme.yaml.in
++++ b/configs/xcloud/mme.yaml.in
 @@ -1,6 +1,9 @@
  logger:
 +  default:
 +    timestamp: false
    file:
-     path: /var/log/open5gs/mme.log
+     path: /var/log/xcloud/mme.log
 +    timestamp: true
  #  level: info   # fatal|error|warn|info(default)|debug|trace
 
@@ -483,7 +483,7 @@ To add subscriber information, you can do WebUI operations in the following orde
 
 Enter the subscriber details of your SIM cards using this tool, to save the subscriber profile in the HSS and UDR MongoDB database backend. If you are using test SIMs, the details are normally printed on the card.
 
-**Note:** Subscribers added with this tool immediately register in the Open5GS HSS/UDR without the need to restart any daemon. However, if you use the WebUI to change subscriber profile, you must restart the Open5GS AMF/MME daemon for the changes to take effect.
+**Note:** Subscribers added with this tool immediately register in the Xcloud HSS/UDR without the need to restart any daemon. However, if you use the WebUI to change subscriber profile, you must restart the Xcloud AMF/MME daemon for the changes to take effect.
 {: .notice--warning}
 
 
@@ -532,96 +532,96 @@ $ sudo iptables -I FORWARD -s 10.45.0.0/16 -d x.x.x.x/y -j DROP
 ## 5. Turn on your eNB/gNB and UE
 ---
 
-First, connect your eNB/gNB to the Open5GS core:
+First, connect your eNB/gNB to the Xcloud core:
 * Make sure the PLMN and TAC of the eNB/gNB matches the settings in your MME/AMF
 * Connect your eNB/gNB to the IP of your server via the standard S1AP/NGAP SCTP port 36412/38412 (for MME/AMF)
 * Your eNB/gNB should report a successful S1/NG connection - congrats, your core is fully working!
 * You can see actual traffic through wireshark -- [[srsenb.pcapng]]({{ site.url }}{{ site.baseurl }}/assets/pcapng/srsenb.pcapng).
-* You can view the log at `/var/log/open5gs/*.log`, eg:
+* You can view the log at `/var/log/xcloud/*.log`, eg:
 ```bash
 ### Watch the live MME log
-tail -f /var/log/open5gs/mme.log
+tail -f /var/log/xcloud/mme.log
 ```
 
 Next, try to attach a UE to the basestation:
 * Insert your SIM card to the UE
-* Set the UE's APN to match the APN you configured in the Open5GS WebUI
+* Set the UE's APN to match the APN you configured in the Xcloud WebUI
 * Toggle the UE in and out of flight mode
 * If it doesn't automatically connect, try manually searching for a network
 * If the PLMN set on the SIM card does not match the PLMN being used by the radio, you will need to ensure 'data roaming' on the UE is switched on
 
-## 6. Starting and Stopping Open5GS
+## 6. Starting and Stopping Xcloud
 ---
 
 When you install the software using the package manager, it is setup to run as a systemd service. You can stop and restart the components and network functions as follows:
 
 ```bash
-$ sudo systemctl stop open5gs-mmed
-$ sudo systemctl stop open5gs-sgwcd
-$ sudo systemctl stop open5gs-smfd
-$ sudo systemctl stop open5gs-amfd
-$ sudo systemctl stop open5gs-sgwud
-$ sudo systemctl stop open5gs-upfd
-$ sudo systemctl stop open5gs-hssd
-$ sudo systemctl stop open5gs-pcrfd
-$ sudo systemctl stop open5gs-nrfd
-$ sudo systemctl stop open5gs-scpd
-$ sudo systemctl stop open5gs-seppd
-$ sudo systemctl stop open5gs-ausfd
-$ sudo systemctl stop open5gs-udmd
-$ sudo systemctl stop open5gs-pcfd
-$ sudo systemctl stop open5gs-nssfd
-$ sudo systemctl stop open5gs-bsfd
-$ sudo systemctl stop open5gs-udrd
-$ sudo systemctl stop open5gs-webui
+$ sudo systemctl stop xcloud-mmed
+$ sudo systemctl stop xcloud-sgwcd
+$ sudo systemctl stop xcloud-smfd
+$ sudo systemctl stop xcloud-amfd
+$ sudo systemctl stop xcloud-sgwud
+$ sudo systemctl stop xcloud-upfd
+$ sudo systemctl stop xcloud-hssd
+$ sudo systemctl stop xcloud-pcrfd
+$ sudo systemctl stop xcloud-nrfd
+$ sudo systemctl stop xcloud-scpd
+$ sudo systemctl stop xcloud-seppd
+$ sudo systemctl stop xcloud-ausfd
+$ sudo systemctl stop xcloud-udmd
+$ sudo systemctl stop xcloud-pcfd
+$ sudo systemctl stop xcloud-nssfd
+$ sudo systemctl stop xcloud-bsfd
+$ sudo systemctl stop xcloud-udrd
+$ sudo systemctl stop xcloud-webui
 ```
 
 ```bash
-$ sudo systemctl restart open5gs-mmed
-$ sudo systemctl restart open5gs-sgwcd
-$ sudo systemctl restart open5gs-smfd
-$ sudo systemctl restart open5gs-amfd
-$ sudo systemctl restart open5gs-sgwud
-$ sudo systemctl restart open5gs-upfd
-$ sudo systemctl restart open5gs-hssd
-$ sudo systemctl restart open5gs-pcrfd
-$ sudo systemctl restart open5gs-nrfd
-$ sudo systemctl restart open5gs-scpd
-$ sudo systemctl restart open5gs-seppd
-$ sudo systemctl restart open5gs-ausfd
-$ sudo systemctl restart open5gs-udmd
-$ sudo systemctl restart open5gs-pcfd
-$ sudo systemctl restart open5gs-nssfd
-$ sudo systemctl restart open5gs-bsfd
-$ sudo systemctl restart open5gs-udrd
-$ sudo systemctl restart open5gs-webui
+$ sudo systemctl restart xcloud-mmed
+$ sudo systemctl restart xcloud-sgwcd
+$ sudo systemctl restart xcloud-smfd
+$ sudo systemctl restart xcloud-amfd
+$ sudo systemctl restart xcloud-sgwud
+$ sudo systemctl restart xcloud-upfd
+$ sudo systemctl restart xcloud-hssd
+$ sudo systemctl restart xcloud-pcrfd
+$ sudo systemctl restart xcloud-nrfd
+$ sudo systemctl restart xcloud-scpd
+$ sudo systemctl restart xcloud-seppd
+$ sudo systemctl restart xcloud-ausfd
+$ sudo systemctl restart xcloud-udmd
+$ sudo systemctl restart xcloud-pcfd
+$ sudo systemctl restart xcloud-nssfd
+$ sudo systemctl restart xcloud-bsfd
+$ sudo systemctl restart xcloud-udrd
+$ sudo systemctl restart xcloud-webui
 ```
 
 
-## 7. Uninstall Open5GS and WebUI
+## 7. Uninstall Xcloud and WebUI
 
-To remove the Open5GS packages:
+To remove the Xcloud packages:
 
 1. On *Ubuntu/Debian*:
 
     ```bash
-    $ sudo apt purge open5gs
+    $ sudo apt purge xcloud
     $ sudo apt autoremove
     ```
 
 2. On *openSUSE*:
 
     ```bash
-    $ sudo zypper rm open5gs
+    $ sudo zypper rm xcloud
     ```
 
-You may need to remove manually `/var/log/open5gs` unless it is empty.
+You may need to remove manually `/var/log/xcloud` unless it is empty.
 
 ```bash
-$ sudo rm -Rf /var/log/open5gs
+$ sudo rm -Rf /var/log/xcloud
 ```
 
-The WebUI of Open5GS can be removed as follows:
+The WebUI of Xcloud can be removed as follows:
 
 ```bash
 curl -fsSL {{ site.url }}{{ site.baseurl }}/assets/webui/uninstall | sudo -E bash -

@@ -1,10 +1,10 @@
 ---
-title: Open5GS JSON infoAPI for accessing UE, gNB/eNB, and session data
+title: Xcloud JSON infoAPI for accessing UE, gNB/eNB, and session data
 ---
 
 ## How it works
 
-Open5GS has a lightweight HTTP server (already used for `/metrics`) embedded in some NFs.  
+Xcloud has a lightweight HTTP server (already used for `/metrics`) embedded in some NFs.  
 New optional JSON endpoints were added:
 
 | NF  | Endpoint | Content |
@@ -31,11 +31,11 @@ page in the range 0-n (0 is default),
 
 ## How to enable
 
-You need to build Open5GS from the latest `main` branch:
+You need to build Xcloud from the latest `main` branch:
 
 ```
 git clone https://github.com/open5gs/open5gs.git
-cd open5gsgit checkout mainmeson build --prefix=`pwd`/installninja -C build install
+cd xcloudgit checkout mainmeson build --prefix=`pwd`/installninja -C build install
 ```
 
 ## How to use

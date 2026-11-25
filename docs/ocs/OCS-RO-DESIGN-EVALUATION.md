@@ -653,7 +653,7 @@ src/amf/*
 lib/diameter/gy/*              ← 不修改 Gy 字典
 lib/diameter/common/*          ← 不修改 common 字典
 configs/freeDiameter/ocs.conf.in  ← 不修改（复用现有端口）
-configs/open5gs/ocs.yaml.in    ← 不修改
+configs/xcloud/ocs.yaml.in    ← 不修改
 misc/systemd/*                 ← 不修改
 ```
 

@@ -58,7 +58,7 @@ OCS 运维工具与自动化测试脚本的完整参考。
 ## 运行前提
 
 ```text
-运行目录：/usr/local/src/open5gs
+运行目录：/usr/local/src/xcloud
 数据库：xcloud（使用生产 DB，测试 IMSI 隔离）
 OCS 进程：ocsd 必须运行（test 脚本复用生产进程）
 网络：127.0.0.17:9090（HTTP metrics endpoint）
@@ -72,7 +72,7 @@ OCS 进程：ocsd 必须运行（test 脚本复用生产进程）
 
 ```bash
 # 运行单个测试
-cd /usr/local/src/open5gs
+cd /usr/local/src/xcloud
 bash misc/tools/ocs/test-<name>.sh
 
 # 运行所有测试

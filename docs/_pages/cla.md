@@ -11,21 +11,21 @@ A Copyright License Agreement is a legal document in which you state you are ent
 
 The CLA also ensures that once you have provided a contribution, you cannot try to withdraw permission for its use at a later date. People and companies can therefore use that software, confident that they will not be asked to stop using pieces of the code at a later date.
 
-The agreements used by the Open5GS project are standard documents provided by Project Harmony, a community-centered group focused on contributor agreements for free and open source software (FOSS). For more information, see [www.harmonyagreements.org](http://www.harmonyagreements.org).
+The agreements used by the Xcloud project are standard documents provided by Project Harmony, a community-centered group focused on contributor agreements for free and open source software (FOSS). For more information, see [www.harmonyagreements.org](http://www.harmonyagreements.org).
 
 
 ### 2. How do I complete and submit the CLA?
 
-The Open5GS CLAs can be found as below.
-- [I am an individual]({{ site.url }}{{ site.baseurl }}/assets/cla/Open5GS-Individual.pdf)...(revision 2020-05-23)
-- [I am a legal entity (corporation)]({{ site.url }}{{ site.baseurl }}/assets/cla//Open5GS-Entity.pdf)...(revision 2020-05-23)
+The Xcloud CLAs can be found as below.
+- [I am an individual]({{ site.url }}{{ site.baseurl }}/assets/cla/Xcloud-Individual.pdf)...(revision 2020-05-23)
+- [I am a legal entity (corporation)]({{ site.url }}{{ site.baseurl }}/assets/cla//Xcloud-Entity.pdf)...(revision 2020-05-23)
 
 **(Email)** Download the appropriate CLA, then print, sign and scan the document before sending by email to [acetcom@gmail.com](mailto:acetcom@gmail.com).
 
-**(Electronic submission)** If you're contributing through a pull request to Open5GS project on Github, please read its acceptance by going back to GitHub and accepting electronically.
+**(Electronic submission)** If you're contributing through a pull request to Xcloud project on Github, please read its acceptance by going back to GitHub and accepting electronically.
 
-### 3. How will my contributions to Open5GS be used?
+### 3. How will my contributions to Xcloud be used?
 
-Through the license agreements, we ask you to grant us permission to use your contributions within Open5GS and to continue to provide Open5GS under open-source and another licenses and within proprietary products. As we do not ask for copyright assignment, you retain complete ownership of your contributions and have the same rights to use or license those contributions which you would have had without entering into a license agreement.
+Through the license agreements, we ask you to grant us permission to use your contributions within Xcloud and to continue to provide Xcloud under open-source and another licenses and within proprietary products. As we do not ask for copyright assignment, you retain complete ownership of your contributions and have the same rights to use or license those contributions which you would have had without entering into a license agreement.
 
-If you have any questions about Open5GS licensing and contributions, please contact us at [acetcom@gmail.com](mailto:acetcom@gmail.com)
+If you have any questions about Xcloud licensing and contributions, please contact us at [acetcom@gmail.com](mailto:acetcom@gmail.com)

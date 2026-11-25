@@ -3,8 +3,8 @@ FROM ubuntu:${tag}
 
 RUN apt-get update && \
     apt-get -y install software-properties-common && \
-    add-apt-repository ppa:acetcom/open5gs && \
+    add-apt-repository ppa:acetcom/xcloud && \
     apt-get update && \
-    apt-get install -y open5gs
+    apt-get install -y xcloud
 
 WORKDIR /root

@@ -1,7 +1,7 @@
 ARG dist=fedora
 ARG tag=latest
 ARG username=acetcom
-FROM ${username}/${dist}-${tag}-open5gs-base
+FROM ${username}/${dist}-${tag}-xcloud-base
 
 LABEL org.opencontainers.image.authors="Sukchan Lee <acetcom@gmail.com>"
 

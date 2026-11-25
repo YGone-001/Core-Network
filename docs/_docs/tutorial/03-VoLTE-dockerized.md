@@ -14,7 +14,7 @@ Setup description:
 
 #### 0. Introduction
 
-This tutorial introduces an install-and-run setup for Open5GS + Kamailio IMS VoLTE study.
+This tutorial introduces an install-and-run setup for Xcloud + Kamailio IMS VoLTE study.
 
 The main purpose is to save researchers' and students' time to debug for a minimum-viable environment before actual study can be proceeded.
 
@@ -29,19 +29,19 @@ If VoLTE is not enabled on your Android phone then please refer to the instructi
 2. Use MCC = 001, MNC = 01 for a test network, unless you know your MCC/MNC is supported by Android Carrier Privileges.
 {: .notice--warning}
 
-#### 2. Build Open5GS, Kamailio docker images
+#### 2. Build Xcloud, Kamailio docker images
 
 * Mandatory requirements:
 	* [docker-ce](https://docs.docker.com/install/linux/docker-ce/ubuntu) - Version 22.0.5 or above
 	* [docker compose](https://docs.docker.com/compose) - Version 2.14 or above
 
-Clone repository and build base docker image of open5gs and kamailio:
+Clone repository and build base docker image of xcloud and kamailio:
 
 ```
-# Build docker images for open5gs EPC/5GC components
-git clone https://github.com/herlesupreeth/docker_open5gs
-cd docker_open5gs/base
-docker build --no-cache --force-rm -t docker_open5gs .
+# Build docker images for xcloud EPC/5GC components
+git clone https://github.com/herlesupreeth/docker_xcloud
+cd docker_xcloud/base
+docker build --no-cache --force-rm -t docker_xcloud .
 
 # Build docker images for kamailio IMS components
 cd ../ims_base
@@ -89,7 +89,7 @@ Then, uncomment the following part under **sgwu** section
 #### 4. Deploying 4G/5G Core + IMS related components images
 
 ```
-cd docker_open5gs
+cd docker_xcloud
 source .env
 sudo ufw disable
 sudo sysctl -w net.ipv4.ip_forward=1
@@ -100,7 +100,7 @@ docker compose -f 4g-volte-deploy.yaml up
 
 Sometimes you may want to restart srsENB while keeping the core network running. It is thus recommended to run srsENB separately.
 
-In order to run srsENB in a separate host, clone the docker_open5gs repository as mentioned above and build srsENB docker images.
+In order to run srsENB in a separate host, clone the docker_xcloud repository as mentioned above and build srsENB docker images.
 
 ```
 # Build docker images for srsRAN_4G eNB
@@ -126,7 +126,7 @@ Replace the following part in the docker compose file (**srsenb.yaml**)
 networks:
   default:
     external:
-      name: docker_open5gs_default
+      name: docker_xcloud_default
 ```
 with 
 ```
@@ -134,7 +134,7 @@ with
 ```
 
 ```
-cd docker_open5gs
+cd docker_xcloud
 source .env
 sudo cpupower frequency-set -g performance
 docker compose -f srsenb.yaml up -d && docker container attach srsenb
@@ -145,9 +145,9 @@ docker compose -f srsenb.yaml up -d && docker container attach srsenb
 If there is a need to change the Core Network component configuration, then corresponding configuration files can be found under their respective folders.
 {: .notice--warning}
 
-- Provision SIM details in open5gs HSS
+- Provision SIM details in xcloud HSS
 
-Open (http://<DOCKER_HOST_IP>:9999) in a web browser, where <DOCKER_HOST_IP> is the IP of the machine/VM running the open5gs containers. Login with following credentials
+Open (http://<DOCKER_HOST_IP>:9999) in a web browser, where <DOCKER_HOST_IP> is the IP of the machine/VM running the xcloud containers. Login with following credentials
 
 ```
 Username : admin
@@ -171,27 +171,27 @@ APN Configuration:
 
 **Important!** Set the type of both APN to IPv4. Kamailio does not support VoLTE over IPv6 at the moment. (See the screenshot below)
 
-![Set both type to IPv4 only](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/subscriber-type-ipv4.png)
+![Set both type to IPv4 only](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/subscriber-type-ipv4.png)
 
-- Provision IMSI and MSISDN in osmohlr to allow [SMS over SGs](https://github.com/herlesupreeth/docker_open5gs#provisioning-of-imsi-and-msisdn-with-osmohlr-as-follows)
+- Provision IMSI and MSISDN in osmohlr to allow [SMS over SGs](https://github.com/herlesupreeth/docker_xcloud#provisioning-of-imsi-and-msisdn-with-osmohlr-as-follows)
 
-- Provision SIM information in pyHSS [IMS](https://github.com/herlesupreeth/docker_open5gs#provisioning-of-sim-information-in-pyhss-is-as-follows)
+- Provision SIM information in pyHSS [IMS](https://github.com/herlesupreeth/docker_xcloud#provisioning-of-sim-information-in-pyhss-is-as-follows)
 
 #### 7. Debugging with Wireshark
 
-Thanks to Open5GS, the topology is super similar to [SAE on Wikipedia](https://en.wikipedia.org/wiki/System_Architecture_Evolution#/media/File:Evolved_Packet_Core.svg).
+Thanks to Xcloud, the topology is super similar to [SAE on Wikipedia](https://en.wikipedia.org/wiki/System_Architecture_Evolution#/media/File:Evolved_Packet_Core.svg).
 
-![Network topology of Open5GS + IMS](https://raw.githubusercontent.com/miaoski/docker_open5gs/master/network-topology.png)
+![Network topology of Xcloud + IMS](https://raw.githubusercontent.com/miaoski/docker_xcloud/master/network-topology.png)
 
 **APN**
 
 On your cellphone, there should be *internet* and *ims*.
 
-<img src="https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/apn-on-cellphone.jpg" width="320" />
+<img src="https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/apn-on-cellphone.jpg" width="320" />
 
 If CoIMS is used to force enable VoLTE on the Android device, it should look like in the screenshot below:
 
-<img src="https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/coims.jpg" width="320" />
+<img src="https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/coims.jpg" width="320" />
 
 
 **Networking issues**
@@ -200,16 +200,16 @@ PCAP files of successful calls can be found on [VoLTE Setup](https://open5gs.org
 
 When DNS is not properly set, you may end up with 478 Unresolvable destination (478/SL):
 
-![478 unresolvable destination](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/478-unresolvable-destination.png)
+![478 unresolvable destination](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/478-unresolvable-destination.png)
 
 If the port if not open, or DNS is not properly configured, the phone cannot reach P-CSCF and fails.
 
-![RST at port 5060](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/RST-5060.png)
+![RST at port 5060](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/RST-5060.png)
 
 If there is an NAT between PGW and P-CSCF, IPsec-NAT would not work, and the PCAP looks like the one below. Note that you need to run P-CSCF as root, in
 order to add xfrm state and policy.
 
-![401 Unauthorized](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/401-unauthorized.png)
+![401 Unauthorized](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/401-unauthorized.png)
 
 #### 8. Successful calls
 
@@ -223,7 +223,7 @@ Herle Supreeth has shared PCAP files of successful calls, including
 
 **UE registration**
 
-![UE registration with IPSec](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/ue-ipsec.png)
+![UE registration with IPSec](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/ue-ipsec.png)
 
 From the screenshot, we see a UE that supports IPSec got a response from S-CSCF, indicating that ipsec-3gpp is supported, protocol is ESP (ethernet proto 50, IPSec). Client port (port-c) is 5100 and server port (port-s) 6100.
 Refer to [IMS/SIP - Basic Procedures](https://www.sharetechnote.com/html/IMS_SIP_Procedure_Reg_Auth_IPSec.html) if you want to know more.
@@ -231,12 +231,12 @@ Also, notice that packets after 401 Unauthorized are transmitted over ESP.
 
 If a UE does not support IPSec, you don't see the "security-server", as shown below:
 
-![UE registration without IPSec](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/ue-noipsec.png)
+![UE registration without IPSec](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/ue-noipsec.png)
 
 
 **VoLTE calls**
 
-![ipsec to ipsec call](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/ipsec-to-ipsec%20calls.png)
+![ipsec to ipsec call](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/ipsec-to-ipsec%20calls.png)
 
 The Wireshark above shows that after several IPSec (ESP) packets, S-CSCF is sending a SIP INVITE for UE 03 to UE 04. To be more precise,
 
@@ -253,12 +253,12 @@ Contact URI: sip:0498765432100@192.168.101.3:6400;alias=192.168.101.3~6401~1
 
 After S-CSCF forwarded the INVITE to P-CSCF, it returns a 100 Trying, and contacts with the callee via IPSec:
 
-![ipsec callee](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/ipsec-to-ipsec%20callee.png)
+![ipsec callee](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/ipsec-to-ipsec%20callee.png)
 
 This can be contrasted when the callee does not support IPSec.  After 100
 Trying, a UE that does not support IPSec is sent a SIP INVITE in clear text:
 
-![non-ipsec callee](https://raw.githubusercontent.com/miaoski/docker_open5gs/gh-pages/screenshots/ipsec-to-noipsec.png)
+![non-ipsec callee](https://raw.githubusercontent.com/miaoski/docker_xcloud/gh-pages/screenshots/ipsec-to-noipsec.png)
 
 #### 9. Known issues
 

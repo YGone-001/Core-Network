@@ -1,8 +1,8 @@
 ---
-title: Open5GS with 5G Sharp Orchestrator
+title: Xcloud with 5G Sharp Orchestrator
 ---
 
-This tutorial is a guide to configure the tool 5G Sharp Orchestrator with Open5GS. 
+This tutorial is a guide to configure the tool 5G Sharp Orchestrator with Xcloud. 
 
 5G Sharp Orchestrator is a tool that serves as a comprehensive wrapper for configuring, deploying and monitoring 5G open-source network components, simplifying the orchestration process. 
 
@@ -13,7 +13,7 @@ For more information on 5G Sharp Orchestrator please visit: https://github.com/E
 
 # Usage
 
-To correctly execute the 5G Sharp Orchestrator with Open5GS you will need to:
+To correctly execute the 5G Sharp Orchestrator with Xcloud you will need to:
 
 **0. Install prerequisites**
 **1. Configure the project**
@@ -26,7 +26,7 @@ This tutorial has been described with the following setup:
   - Ubuntu 22.04 LTS
   - User "test"
   - Connectivity - Offline
-  - Open5GS cloned and compiled in /home/test/open5gs
+  - Xcloud cloned and compiled in /home/test/xcloud
   - srsRAN cloned and compiled in /home/test/srsRAN_Project
 - Network parameters:
   - MCC: 001
@@ -74,11 +74,11 @@ sudo apt install wireshark tshark expect
 
 </details>
 <details>
-<summary><strong>Install Open5GS Core</strong></summary>
+<summary><strong>Install Xcloud Core</strong></summary>
 
 Official documentation: https://open5gs.org/open5gs/docs/guide/02-building-open5gs-from-sources/
 
-To work with Open5GS core, it is recommended to build the project from source.
+To work with Xcloud core, it is recommended to build the project from source.
 
 **1. Getting MongoDB**
 
@@ -111,7 +111,7 @@ sudo apt install -y mongodb-org
 
 **NOTE**: MongoDB service needs to be running in order to execute the project. This can be done using the command ``sudo systemctl start mongod ``
 
-**2. Building Open5GS**
+**2. Building Xcloud**
 
 Install the required dependencies:
 
@@ -124,7 +124,7 @@ git clone https://github.com/open5gs/open5gs
 ```
 Compile with <i>meson</i> and build with <i>ninja</i>:
 ```
-cd open5gs/ meson build --prefix=`pwd`/install
+cd xcloud/ meson build --prefix=`pwd`/install
 ninja -C build
 ```
 Check wether the compilation is correct:
@@ -195,7 +195,7 @@ cd ~/
 git clone https://github.com/Ethon-Shield/5g-sharp-orchestrator.git
 ```
 
-To configure the 5G Sharp Orchestrator with Open5GS you will need to modify the corresponding parameters in the file `./conf/sharp-orchestrator.src` .  In this file you will be able to set different network parameters such as the MCC, MNC or TAC, encryption and integrity alogrithms, as well as defining the file paths of the corresponding binaries. 
+To configure the 5G Sharp Orchestrator with Xcloud you will need to modify the corresponding parameters in the file `./conf/sharp-orchestrator.src` .  In this file you will be able to set different network parameters such as the MCC, MNC or TAC, encryption and integrity alogrithms, as well as defining the file paths of the corresponding binaries. 
 
 The following variables are set based on the example setup described at the start of the tutorial. 
 
@@ -216,10 +216,10 @@ The following variables are set based on the example setup described at the star
 
 **NRCORE**:
 
-- **NRCORE_TECH**=OPEN5GS
+- **NRCORE_TECH**=XCLOUD
 - **INT_ALGO_PRIORITY_LIST**=NIA1,NIA2,NIA0
 - **CIPH_ALGO_PRIORITY_LIST**=NEA1,NEA2,NEA0
-- **NRCORE_OPEN5GS_WD**="/home/test/open5gs"
+- **NRCORE_XCLOUD_WD**="/home/test/xcloud"
 
 **GNB**:
 
@@ -286,17 +286,17 @@ expect ... YES
 tmux ... YES
 uhd_find_devices ... YES
 uhd_usrp_probe ... YES
-open5gs-nrfd ... YES
-open5gs-scpd ... YES
-open5gs-amfd ... YES
-open5gs-smfd ... YES
-open5gs-upfd ... YES
-open5gs-ausfd ... YES
-open5gs-udmd ... YES
-open5gs-pcfd ... YES
-open5gs-nssfd ... YES
-open5gs-bsfd ... YES
-open5gs-udrd ... YES
+xcloud-nrfd ... YES
+xcloud-scpd ... YES
+xcloud-amfd ... YES
+xcloud-smfd ... YES
+xcloud-upfd ... YES
+xcloud-ausfd ... YES
+xcloud-udmd ... YES
+xcloud-pcfd ... YES
+xcloud-nssfd ... YES
+xcloud-bsfd ... YES
+xcloud-udrd ... YES
 
 ##################################
 Checking CORE IP address, username and working dir
@@ -306,7 +306,7 @@ CORE IP ADDRESS ... YES
 CORE USERNAME ... YES
 CORE WORKING DIR ... YES
 
-Checking if open5gs services are active 
+Checking if xcloud services are active 
 
 MongoDB is running ... YES
 
@@ -321,10 +321,10 @@ GNB --> CORE ... YES
 Checking necessary repositories & binaries
 ##################################
 
-OPEN5GS CORE
-        /home/test/open5gs/ directory ... YES 
+XCLOUD CORE
+        /home/test/xcloud/ directory ... YES 
      NOTES:
-       - /home/test/open5gs/ in TAG v2.7.2-65-g6d80d4322
+       - /home/test/xcloud/ in TAG v2.7.2-65-g6d80d4322
 gNB
      SRS gnb bin ... YES 
 
@@ -473,7 +473,7 @@ After setting the IMSI, you would be able to remove it from the database, by cho
 
 # More configuration options
 
-- If you only want to deploy the Open5GS nrcore network without the radio node, set the DEPLOY_NRCORE_ONLY variable to "true"
+- If you only want to deploy the Xcloud nrcore network without the radio node, set the DEPLOY_NRCORE_ONLY variable to "true"
 
 
 # Viewing PCAP files

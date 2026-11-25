@@ -440,4 +440,4 @@ The003→002 voice call terminated normally at16:34:24 (callee hangup). An abnor
 
 ## Evidence Files
 
-- OCS log: `/usr/local/src/open5gs/install/var/log/open5gs/ocs.log`
+- OCS log: `/usr/local/src/xcloud/install/var/log/xcloud/ocs.log`

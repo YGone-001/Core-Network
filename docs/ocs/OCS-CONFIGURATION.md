@@ -18,7 +18,7 @@ OCS 配置文件字段说明与使用指南。
 
 | 文件 | 路径 | 说明 |
 |------|------|------|
-| OCS 主配置 | `/etc/open5gs/ocs.yaml` | OCS 进程配置 |
+| OCS 主配置 | `/etc/xcloud/ocs.yaml` | OCS 进程配置 |
 | Diameter 配置 | `/etc/freeDiameter/ocs.conf` | freeDiameter 协议栈配置 |
 
 ---
@@ -31,7 +31,7 @@ OCS 配置文件字段说明与使用指南。
 db_uri: mongodb://localhost/xcloud
 logger:
   file:
-    path: /var/log/open5gs/ocs.log
+    path: /var/log/xcloud/ocs.log
   # level: info   # fatal|error|warn|info(default)|debug|trace
 
 license:
@@ -56,7 +56,7 @@ ocs:
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `db_uri` | string | `mongodb://localhost/xcloud` | MongoDB 连接 URI |
-| `logger.file.path` | string | `/var/log/open5gs/ocs.log` | 日志文件路径 |
+| `logger.file.path` | string | `/var/log/xcloud/ocs.log` | 日志文件路径 |
 | `logger.level` | string | `info` | 日志级别：fatal/error/warn/info/debug/trace |
 | `license.*` | — | — | License 授权配置，仅 `-Dlic=true` 构建生效，见下节 |
 | `global.max.ue` | int | `1024` | 最大 UE 数量（影响内存分配） |
@@ -486,7 +486,7 @@ No_SCTP;
 | `No_TCP` | （不设置） | 禁用 TCP，仅使用 SCTP |
 | `Prefer_TCP` | （不设置） | 优先使用 TCP |
 
-OCS 默认使用 TCP（`No_SCTP`），因为 Open5GS 环境通常不支持 SCTP。
+OCS 默认使用 TCP（`No_SCTP`），因为 Xcloud 环境通常不支持 SCTP。
 
 ### Endpoint
 
@@ -501,8 +501,8 @@ ListenOn = "127.0.0.1";
 ### TLS
 
 ```text
-TLS_Cred = "/etc/open5gs/tls/ocs.crt", "/etc/open5gs/tls/ocs.key";
-TLS_CA = "/etc/open5gs/tls/ca.crt";
+TLS_Cred = "/etc/xcloud/tls/ocs.crt", "/etc/xcloud/tls/ocs.key";
+TLS_CA = "/etc/xcloud/tls/ca.crt";
 ```
 
 | 字段 | 默认值 | 说明 |
@@ -577,7 +577,7 @@ db_uri: mongodb://localhost/xcloud
 # 日志
 logger:
   file:
-    path: /var/log/open5gs/ocs.log
+    path: /var/log/xcloud/ocs.log
   # level: info   # fatal|error|warn|info(default)|debug|trace
 
 # 全局限制
@@ -661,8 +661,8 @@ Realm = "localdomain";
 ListenOn = "127.0.0.1";
 No_SCTP;
 NoRelay;
-TLS_Cred = "/etc/open5gs/tls/ocs.crt", "/etc/open5gs/tls/ocs.key";
-TLS_CA = "/etc/open5gs/tls/ca.crt";
+TLS_Cred = "/etc/xcloud/tls/ocs.crt", "/etc/xcloud/tls/ocs.key";
+TLS_CA = "/etc/xcloud/tls/ca.crt";
 LoadExtension = "dict_dcca.fdx";
 LoadExtension = "dict_dcca_3gpp.fdx";
 ConnectPeer = "smf.localdomain" { ConnectTo = "127.0.0.4"; Port = 3868; };

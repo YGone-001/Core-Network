@@ -89,9 +89,9 @@ export DEBEMAIL='acetcom@gmail.com'
 * New NF
   ```
   $ cat debian/control
-  $ cat configs/systemd/open5gs-scpd.service.in
-  $ cat configs/logrotate/open5gs.in
-  $ cat configs/newsyslog/open5gs.conf.in
+  $ cat configs/systemd/xcloud-scpd.service.in
+  $ cat configs/logrotate/xcloud.in
+  $ cat configs/newsyslog/xcloud.conf.in
   ```
 
 * Upload OpenBuildService
@@ -100,9 +100,9 @@ export DEBEMAIL='acetcom@gmail.com'
   $ dch -i
   $ meson subprojects download freeDiameter prometheus-client-c
   $ debuild -S -uc -us -d
-  $ osc co home:acetcom:open5gs latest
-  $ cd home\:acetcom\:open5gs/latest/
-  $ cp ~/git/open5gs_1.0.0.* .
+  $ osc co home:acetcom:xcloud latest
+  $ cd home\:acetcom\:xcloud/latest/
+  $ cp ~/git/xcloud_1.0.0.* .
   $ osc ci -m "Update it"
   ```
 

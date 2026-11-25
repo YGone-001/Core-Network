@@ -93,7 +93,7 @@ mongosh xcloud --eval 'db.ocs_usage_records.find({interface_type:"ro"}).sort({cr
 
 ```bash
 grep -i "Ro CCR\|interface_type\|voice_time\|IMS-Information" \
-    /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -20
+    /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -20
 ```
 
 ## Expected MongoDB Session Document

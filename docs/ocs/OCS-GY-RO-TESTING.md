@@ -1,6 +1,6 @@
 # OCS Gy/Ro 测试手册
 
-Open5GS OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流程。
+Xcloud OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流程。
 
 ---
 
@@ -9,7 +9,7 @@ Open5GS OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流
 ```text
 OCS Diameter: 10.10.0.139:3892
 OCS Metrics:  127.0.0.17:9090
-OCS 日志:     /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+OCS 日志:     /usr/local/src/xcloud/install/var/log/xcloud/ocs.log
 MongoDB:      xcloud
 测试 IMSI:    417010000000003
 默认套餐:     plan_default_10gb
@@ -38,7 +38,7 @@ curl -s http://127.0.0.17:9090/ocs-info | jq .
 
 ```bash
 # 检查日志中的 CONNECTED 信息
-grep "CONNECTED TO" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "CONNECTED TO" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：
@@ -100,7 +100,7 @@ curl -s "http://127.0.0.17:9090/billing-check?imsi=417010000000003" | jq .
 ```bash
 # 触发 UE attach（internet APN），等待 PGW-C 发送 CCR-I
 # 观察日志
-tail -f /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | grep -E "CCR-I|CCA-I|CCR-U|CCA-U|CCR-T|CCA-T|reserve|settle"
+tail -f /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | grep -E "CCR-I|CCA-I|CCR-U|CCA-U|CCR-T|CCA-T|reserve|settle"
 
 # 查看 Ro metrics
 curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ccr_'
@@ -150,7 +150,7 @@ db.ocs_balances.updateOne(
 )'
 
 # 触发 UE attach，观察 CCA-I
-grep -i "final_unit\|FUI\|TERMINATE" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep -i "final_unit\|FUI\|TERMINATE" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：`final_unit=true`, `final_unit_action=TERMINATE`, `granted=5242880`
@@ -166,7 +166,7 @@ grep -i "final_unit\|FUI\|TERMINATE" /usr/local/src/open5gs/install/var/log/open
 # 发起 IMS 通话，保持 75~90 秒，挂断
 
 # 观察 Ro 日志
-grep -i "Ro CCR\|Ro CCA\|voice" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -20
+grep -i "Ro CCR\|Ro CCA\|voice" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -20
 ```
 
 预期日志：
@@ -223,7 +223,7 @@ db.ocs_balances.updateOne(
 # 发起 IMS 通话
 
 # 检查日志
-grep -i "FUI\|final_unit\|TERMINATE\|grant_seconds=30" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep -i "FUI\|final_unit\|TERMINATE\|grant_seconds=30" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：
@@ -252,7 +252,7 @@ db.ocs_balances.updateOne(
 # 尝试发起 IMS 通话
 
 # 检查日志
-grep -i "CREDIT_LIMIT\|no voice balance\|reject" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep -i "CREDIT_LIMIT\|no voice balance\|reject" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：
@@ -276,7 +276,7 @@ curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balanc
 # 从手机发送 1 条短信
 
 # 观察 OCS 日志
-grep -i "CCR-E\|EVENT_REQUEST\|sms_event\|sms_rg4001" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep -i "CCR-E\|EVENT_REQUEST\|sms_event\|sms_rg4001" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # 查看 SMS 余额变化
 curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0] | {sms_used, sms_available, invariant_ok}'
@@ -333,7 +333,7 @@ mongosh xcloud misc/tools/ocs/ocs-check-billing.js
 # 从手机发送 1 条短信（预期发送失败）
 
 # 检查 OCS 日志
-grep -i "4012\|CREDIT_LIMIT\|sms_available=0" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep -i "4012\|CREDIT_LIMIT\|sms_available=0" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：
@@ -970,7 +970,7 @@ sleep 65
 mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-sessiononly"}}, {state:1, cleanup_stage:1})'
 
 # 验证无余额变化（SESSION_ONLY 不涉及 reservation）
-grep "periodic cleanup session_only" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+grep "periodic cleanup session_only" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -3
 ```
 
 预期：
@@ -1010,7 +1010,7 @@ sleep 65
 mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-blocked"}}, {state:1})'
 
 # 检查日志中的 BLOCKED 记录
-grep "periodic cleanup blocked\|BLOCKED" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "periodic cleanup blocked\|BLOCKED" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 预期：
@@ -1200,7 +1200,7 @@ print("created session: " + sid);
 # 同时 periodic scanner 也在处理此 session
 
 # 观察日志
-tail -f /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | grep -E "CCR-T|CCA-T|lifecycle|cleanup|double"
+tail -f /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | grep -E "CCR-T|CCA-T|lifecycle|cleanup|double"
 
 # 验证结果
 mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:{$regex:"lifecycle-test-auto-ccrt"}}, {state:1, cleanup_stage:1})'
@@ -1718,7 +1718,7 @@ session_lifecycle:
 
 ```bash
 # 日志
-grep 'deprecated' /var/log/open5gs/ocs.log
+grep 'deprecated' /var/log/xcloud/ocs.log
 # → WARNING: deprecated legacy configuration detected (schema_version=1 config_source=v1_legacy) ...
 
 # Endpoint
@@ -1780,7 +1780,7 @@ session_lifecycle:
 即使配置了 `dry_run=false` + `automatic_enabled=true`，startup scan 仍强制 dry_run=true。
 
 ```bash
-grep 'lifecycle scan started' /var/log/open5gs/ocs.log | head -1
+grep 'lifecycle scan started' /var/log/xcloud/ocs.log | head -1
 # → dry_run=true
 ```
 
@@ -1853,7 +1853,7 @@ frozen_decision=ORPHAN_RESERVATION_RECONCILE
 ```bash
 # 测试：deny_all + 非空列表
 ./bin/ocsd -c /tmp/test.yaml 2>&1 | grep "FATAL"
-# → FATAL: Open5GS initialization failed. Aborted
+# → FATAL: Xcloud initialization failed. Aborted
 ```
 
 以下配置组合必须 FATAL 退出：

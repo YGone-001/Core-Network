@@ -1,6 +1,6 @@
 # OCS Gy/Ro 排障手册
 
-Open5GS OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费。
+Xcloud OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费。
 
 ---
 
@@ -18,7 +18,7 @@ Open5GS OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计
 
 ```bash
 # 查看日志
-tail -50 /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+tail -50 /usr/local/src/xcloud/install/var/log/xcloud/ocs.log
 
 # 检查 MongoDB
 mongosh xcloud --eval 'db.runCommand({ping:1})'
@@ -27,8 +27,8 @@ mongosh xcloud --eval 'db.runCommand({ping:1})'
 ss -lntup | grep 3892
 
 # 检查配置文件
-cat /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
-cat /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
+cat /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
+cat /usr/local/src/xcloud/install/etc/freeDiameter/ocs.conf
 ```
 
 **修复方向**：
@@ -53,7 +53,7 @@ cat /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
 ```bash
 ps aux | grep ocsd
 ss -lntup | grep ocsd
-grep "Port\|ListenOn" /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
+grep "Port\|ListenOn" /usr/local/src/xcloud/install/etc/freeDiameter/ocs.conf
 ```
 
 **修复方向**：
@@ -77,7 +77,7 @@ grep "Port\|ListenOn" /usr/local/src/open5gs/install/etc/freeDiameter/ocs.conf
 ```bash
 ps aux | grep ocsd
 ss -lntup | grep 9090
-grep -A5 "metrics:" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+grep -A5 "metrics:" /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
 ```
 
 **修复方向**：
@@ -101,13 +101,13 @@ grep -A5 "metrics:" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
 
 ```bash
 # OCS 侧
-grep "CONNECTED\|peer\|smf" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "CONNECTED\|peer\|smf" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # SMF 侧
-grep "CONNECTED\|ocs\|peer" /usr/local/src/open5gs/install/var/log/open5gs/smf.log | tail -10
+grep "CONNECTED\|ocs\|peer" /usr/local/src/xcloud/install/var/log/xcloud/smf.log | tail -10
 
 # 检查 SMF 配置
-grep "ocs\|ConnectPeer" /usr/local/src/open5gs/install/etc/freeDiameter/smf.conf
+grep "ocs\|ConnectPeer" /usr/local/src/xcloud/install/etc/freeDiameter/smf.conf
 
 # 测试网络连通
 nc -zv 10.10.0.139 3892
@@ -134,7 +134,7 @@ nc -zv 10.10.0.139 3892
 
 ```bash
 # OCS 侧
-grep "CONNECTED\|scscf\|peer" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "CONNECTED\|scscf\|peer" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # Kamailio 侧
 grep -i "ocs\|diameter\|ro" /var/log/kamailio/kamailio.log | tail -10
@@ -197,7 +197,7 @@ grep "WITH_RO" /etc/kamailio_scscf/scscf.cfg
 grep -i "ro\|charging\|ccr\|diameter" /var/log/kamailio/kamailio.log | tail -20
 
 # 检查 OCS 日志
-grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "Ro CCR" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **修复方向**：
@@ -220,7 +220,7 @@ grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
 
 ```bash
 # 检查 Ro 初始化
-grep "Ro initialized\|Ro AVP dictionary" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log
+grep "Ro initialized\|Ro AVP dictionary" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log
 
 # 检查 CCR 内容（tcpdump）
 sudo tcpdump -i any -nn -s0 -w ro_debug.pcap 'port 3892'
@@ -252,7 +252,7 @@ curl -s "http://127.0.0.17:9090/tariff-info?charging_type=voice_time" | jq .
 curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].voice_available'
 
 # 检查日志
-grep "Ro CCA-I\|granted_seconds" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "Ro CCA-I\|granted_seconds" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **修复方向**：
@@ -275,10 +275,10 @@ grep "Ro CCA-I\|granted_seconds" /usr/local/src/open5gs/install/var/log/open5gs/
 
 ```bash
 # 检查 CCA-I 中的 Validity-Time
-grep "CCA-I.*validity" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+grep "CCA-I.*validity" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -3
 
 # 检查通话时长
-grep "CCR-T.*used_seconds" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+grep "CCR-T.*used_seconds" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -3
 ```
 
 **修复方向**：
@@ -432,7 +432,7 @@ curl -s "http://127.0.0.17:9090/session-info" | jq '.session_info[] | select(.ca
 sleep 30 && curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ro_'
 
 # 检查日志确认 Ro CCR
-grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "Ro CCR" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **修复方向**：
@@ -458,7 +458,7 @@ grep "Ro CCR" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
 curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].voice_available'
 
 # 检查 OCS 日志
-grep "no voice balance\|CREDIT_LIMIT\|reject" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "no voice balance\|CREDIT_LIMIT\|reject" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 
 # 检查 Kamailio 日志
 grep -i "402\|payment\|ro\|diameter" /var/log/kamailio/kamailio.log | tail -10
@@ -484,7 +484,7 @@ grep -i "402\|payment\|ro\|diameter" /var/log/kamailio/kamailio.log | tail -10
 
 ```bash
 # 检查 OCS 是否返回 FUI
-grep "final_unit=true\|FUI\|TERMINATE" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "final_unit=true\|FUI\|TERMINATE" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 
 # 抓包确认 CCA 中有 Final-Unit-Indication
 sudo tcpdump -i any -nn -s0 -w fui_debug.pcap 'port 3892'
@@ -510,10 +510,10 @@ sudo tcpdump -i any -nn -s0 -w fui_debug.pcap 'port 3892'
 
 ```bash
 # 检查 OCS 日志
-grep "no voice balance\|CREDIT_LIMIT\|voice_available=0" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "no voice balance\|CREDIT_LIMIT\|voice_available=0" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 
 # 检查 CCA result_code
-grep "CCA-I.*result_code" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "CCA-I.*result_code" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **修复方向**：
@@ -565,13 +565,13 @@ grep -i "SMS Ro EVENT\|Ro_CCR_Event" /var/log/kamailio/kamailio.log | tail -10
 
 ```bash
 # 检查 OCS Diameter 连接
-grep "CONNECTED TO 'scscf" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -3
+grep "CONNECTED TO 'scscf" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -3
 
 # 检查 Kamailio CDP 日志
 grep -i "cdp\|session\|diameter" /var/log/kamailio/kamailio.log | tail -10
 
 # 检查 OCS 日志
-grep -i "CCR-E\|EVENT_REQUEST\|sms" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep -i "CCR-E\|EVENT_REQUEST\|sms" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 ```
 
 **修复方向**：
@@ -619,7 +619,7 @@ curl -s "http://127.0.0.17:9090/tariff-check?plan_id=plan_default_10gb" | jq .
 
 ```bash
 # 检查 OCS 日志
-grep "sms_available=0\|CREDIT_LIMIT\|4012" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "sms_available=0\|CREDIT_LIMIT\|4012" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 
 # 检查余额
 curl -s "http://127.0.0.17:9090/balance-info?imsi=417010000000003" | jq '.balance_info[0].sms_available'
@@ -673,7 +673,7 @@ curl -s "http://127.0.0.17:9090/usage-info?interface_type=ro" | jq '.usage_info[
 curl -s http://127.0.0.17:9090/metrics | grep '^ocs_ro_sms_'
 
 # 检查 OCS 日志中 CCR-E 处理
-grep "CCR-E\|sms debited\|no sms balance\|duplicate" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "CCR-E\|sms debited\|no sms balance\|duplicate" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # 检查 SMS usage records
 curl -s "http://127.0.0.17:9090/usage-info?charging_type=sms_event" | jq .
@@ -757,7 +757,7 @@ curl -s "http://127.0.0.17:9090/reservation-info?imsi=417010000000003&state=acti
 mongosh xcloud --eval 'db.ocs_sessions.findOne({session_id:"<session_id>"}, {state:1, cleanup_token:1, cleanup_stage:1})'
 
 # 检查配置
-grep "allow_manual_cleanup" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+grep "allow_manual_cleanup" /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
 
 # 检查 lifecycle 扫描结果（看是否有 BLOCKED）
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq .
@@ -802,13 +802,13 @@ OCS_SESSION_ID="<session_id>" OCS_APPLY=1 OCS_CONFIRM_SESSION_ID="<session_id>" 
 
 ```bash
 # 检查配置四项开关
-grep -A10 "session_lifecycle:" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+grep -A10 "session_lifecycle:" /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
 
 # 检查日志中 periodic scan 是否在执行
-grep "periodic lifecycle scan" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "periodic lifecycle scan" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # 检查是否有 dry_run 阻止实际清理
-grep "dry_run\|auto_cleanup" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "dry_run\|auto_cleanup" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **修复方向**：
@@ -846,7 +846,7 @@ mongosh xcloud --eval 'db.ocs_sessions.find({state:"active"}, {session_id:1, las
 curl -s http://127.0.0.17:9090/session-lifecycle-info | jq '.stale_sessions[] | select(.stale_status=="BLOCKED")'
 
 # 检查 max_cleanup_per_scan 配置
-grep "max_cleanup_per_scan" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+grep "max_cleanup_per_scan" /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
 ```
 
 **修复方向**：
@@ -873,10 +873,10 @@ grep "max_cleanup_per_scan" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
 mongosh xcloud --eval 'db.ocs_sessions.find({state:"closing"}, {session_id:1, cleanup_token:1, cleanup_stage:1, last_update_at:1}).pretty()'
 
 # 查看 recovery 日志
-grep "lifecycle recovery\|recovering\|closing_recovery" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "lifecycle recovery\|recovering\|closing_recovery" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # 查看 closing_recovery_timeout 配置
-grep "closing_recovery_timeout" /usr/local/src/open5gs/install/etc/open5gs/ocs.yaml
+grep "closing_recovery_timeout" /usr/local/src/xcloud/install/etc/xcloud/ocs.yaml
 ```
 
 **修复方向**：
@@ -899,10 +899,10 @@ grep "closing_recovery_timeout" /usr/local/src/open5gs/install/etc/open5gs/ocs.y
 
 ```bash
 # 检查日志中 CCR-T 是否检测到 closing 状态
-grep "CCR-T.*closing\|state=closing.*skip" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -10
+grep "CCR-T.*closing\|state=closing.*skip" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -10
 
 # 确认 CCA-T 返回码
-grep "CCA-T.*2001\|CCA-T.*result" /usr/local/src/open5gs/install/var/log/open5gs/ocs.log | tail -5
+grep "CCA-T.*2001\|CCA-T.*result" /usr/local/src/xcloud/install/var/log/xcloud/ocs.log | tail -5
 ```
 
 **行为说明**：
@@ -1471,7 +1471,7 @@ FATAL: startup_cleanup is disabled
 
 ```
 ERROR: deny_all mode cannot have non-empty automatic_imsi_allowlist
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: deny_all` 与非空 `automatic_imsi_allowlist` 冲突。
@@ -1484,7 +1484,7 @@ FATAL: Open5GS initialization failed. Aborted
 
 ```
 ERROR: allowlist mode requires at least one IMSI in automatic_imsi_allowlist
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: allowlist` 要求至少一个 IMSI。
@@ -1497,7 +1497,7 @@ FATAL: Open5GS initialization failed. Aborted
 
 ```
 ERROR: orphan_reconcile automatic=true is not supported — use automatic=false
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** ORPHAN automatic cleanup 尚未实现。
@@ -1510,7 +1510,7 @@ FATAL: Open5GS initialization failed. Aborted
 
 ```
 ERROR: legacy automatic cleanup requires schema_version: 2 and automatic_imsi_mode
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** Legacy schema 不支持 automatic cleanup。
@@ -1523,7 +1523,7 @@ FATAL: Open5GS initialization failed. Aborted
 
 ```
 ERROR: inactivity_timeout (599) must be >= 600 seconds
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** `inactivity_timeout` 不能低于 600 秒。
@@ -1536,7 +1536,7 @@ FATAL: Open5GS initialization failed. Aborted
 
 ```
 ERROR: all mode cannot have non-empty automatic_imsi_allowlist
-FATAL: Open5GS initialization failed. Aborted
+FATAL: Xcloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: all` 表示不限制 IMSI 范围，不能同时指定 allowlist。

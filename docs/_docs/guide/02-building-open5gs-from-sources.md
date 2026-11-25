@@ -1,5 +1,5 @@
 ---
-title: Building Open5GS from Sources
+title: Building Xcloud from Sources
 head_inline: "<style> .blue { color: blue; } </style>"
 ---
 
@@ -54,11 +54,11 @@ $ sudo ip addr add 2001:db8:cafe::1/48 dev ogstun
 $ sudo ip link set ogstun up
 ```
 
-**Tip:** The script provided in [$GIT_REPO/misc/netconf.sh](https://github.com/{{ site.github_username }}/open5gs/blob/main/misc/netconf.sh) makes it easy to configure the TUN device as follows:
+**Tip:** The script provided in [$GIT_REPO/misc/netconf.sh](https://github.com/{{ site.github_username }}/xcloud/blob/main/misc/netconf.sh) makes it easy to configure the TUN device as follows:
 `$ sudo ./misc/netconf.sh`
 {: .notice--info}
 
-### Building Open5GS
+### Building Xcloud
 ---
 
 Install the common dependencies for building the source code.
@@ -79,13 +79,13 @@ fi
 Git clone.
 
 ```bash
-$ git clone https://github.com/{{ site.github_username }}/open5gs
+$ git clone https://github.com/{{ site.github_username }}/xcloud
 ```
 
 To compile with meson:
 
 ```bash
-$ cd open5gs
+$ cd xcloud
 $ meson build --prefix=`pwd`/install
 $ ninja -C build
 ```
@@ -117,18 +117,18 @@ $ ninja install
 $ cd ../
 ```
 
-### Configure Open5GS
+### Configure Xcloud
 ---
 
 ##### 5G Core
 
-Modify [install/etc/open5gs/nrf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/nrf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
+Modify [install/etc/xcloud/nrf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/nrf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
 
 ```diff
-$ diff --git a/configs/open5gs/nrf.yaml.in b/configs/open5gs/nrf.yaml.in
+$ diff --git a/configs/xcloud/nrf.yaml.in b/configs/xcloud/nrf.yaml.in
 index cd9e45feb..58e8cbbce 100644
---- a/configs/open5gs/nrf.yaml.in
-+++ b/configs/open5gs/nrf.yaml.in
+--- a/configs/xcloud/nrf.yaml.in
++++ b/configs/xcloud/nrf.yaml.in
 @@ -10,8 +10,8 @@ global:
  nrf:
    serving:  # 5G roaming requires PLMN in NRF
@@ -142,13 +142,13 @@ index cd9e45feb..58e8cbbce 100644
        - address: 127.0.0.10
 ```
 
-Modify [install/etc/open5gs/amf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/amf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
+Modify [install/etc/xcloud/amf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/amf.yaml.in) to set the NGAP IP address, PLMN ID, TAC and NSSAI.
 
 ```diff
-$ diff --git a/configs/open5gs/amf.yaml.in b/configs/open5gs/amf.yaml.in
+$ diff --git a/configs/xcloud/amf.yaml.in b/configs/xcloud/amf.yaml.in
 index 938917e32..35d0ab5aa 100644
---- a/configs/open5gs/amf.yaml.in
-+++ b/configs/open5gs/amf.yaml.in
+--- a/configs/xcloud/amf.yaml.in
++++ b/configs/xcloud/amf.yaml.in
 @@ -18,27 +18,27 @@ amf:
            - uri: http://127.0.0.200:7777
      ngap:
@@ -186,12 +186,12 @@ index 938917e32..35d0ab5aa 100644
      security:
 ```
 
-Modify [install/etc/open5gs/upf.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/upf.yaml.in) to set the GTP-U and PFCP IP address.
+Modify [install/etc/xcloud/upf.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/upf.yaml.in) to set the GTP-U and PFCP IP address.
 ```diff
-$ diff --git a/configs/open5gs/upf.yaml.in b/configs/open5gs/upf.yaml.in
+$ diff --git a/configs/xcloud/upf.yaml.in b/configs/xcloud/upf.yaml.in
 index e78b018f1..35a54419e 100644
---- a/configs/open5gs/upf.yaml.in
-+++ b/configs/open5gs/upf.yaml.in
+--- a/configs/xcloud/upf.yaml.in
++++ b/configs/xcloud/upf.yaml.in
 @@ -15,7 +15,7 @@ upf:
  #          - address: 127.0.0.4
      gtpu:
@@ -204,13 +204,13 @@ index e78b018f1..35a54419e 100644
 ```
 ##### 4G EPC
 
-Modify [install/etc/open5gs/mme.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/mme.yaml.in) to set the S1AP IP address, PLMN ID, and TAC.
+Modify [install/etc/xcloud/mme.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/mme.yaml.in) to set the S1AP IP address, PLMN ID, and TAC.
 
 ```diff
-$ diff --git a/configs/open5gs/mme.yaml.in b/configs/open5gs/mme.yaml.in
+$ diff --git a/configs/xcloud/mme.yaml.in b/configs/xcloud/mme.yaml.in
 index db2cdaef1..2010f6691 100644
---- a/configs/open5gs/mme.yaml.in
-+++ b/configs/open5gs/mme.yaml.in
+--- a/configs/xcloud/mme.yaml.in
++++ b/configs/xcloud/mme.yaml.in
 @@ -10,7 +10,7 @@ mme:
      freeDiameter: @sysconfdir@/freeDiameter/mme.conf
      s1ap:
@@ -241,12 +241,12 @@ index db2cdaef1..2010f6691 100644
          integrity_order : [ EIA2, EIA1, EIA0 ]
 ```
 
-Modify [install/etc/open5gs/sgwu.yaml](https://github.com/{{ site.github_username }}/open5gs/blob/main/configs/open5gs/sgwu.yaml.in) to set the GTP-U IP address.
+Modify [install/etc/xcloud/sgwu.yaml](https://github.com/{{ site.github_username }}/xcloud/blob/main/configs/xcloud/sgwu.yaml.in) to set the GTP-U IP address.
 ```diff
-$ diff --git a/configs/open5gs/sgwu.yaml.in b/configs/open5gs/sgwu.yaml.in
+$ diff --git a/configs/xcloud/sgwu.yaml.in b/configs/xcloud/sgwu.yaml.in
 index 7266e47fb..d640f0357 100644
---- a/configs/open5gs/sgwu.yaml.in
-+++ b/configs/open5gs/sgwu.yaml.in
+--- a/configs/xcloud/sgwu.yaml.in
++++ b/configs/xcloud/sgwu.yaml.in
 @@ -15,7 +15,7 @@ sgwu:
  #          - address: 127.0.0.3
      gtpu:
@@ -258,55 +258,55 @@ index 7266e47fb..d640f0357 100644
  # PFCP Server
 ```
 
-If you modify the config files while Open5GS daemons are running, please restart them
+If you modify the config files while Xcloud daemons are running, please restart them
 
 
-### Running Open5GS
+### Running Xcloud
 ---
 
 ```bash
-$ ./install/bin/open5gs-nrfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-nrfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:15.476: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/nrf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:15.476: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/nrf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:15.476: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/nrf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:15.476: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/nrf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:15.478: [sbi] INFO: nghttp2_server() [http://127.0.0.10]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:15.478: [app] INFO: NRF initialize...done (../src/nrf/app.c:31)
 
-$ ./install/bin/open5gs-scpd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-scpd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:17.105: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/scp.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:17.105: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/scp.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:17.105: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/scp.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:17.105: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/scp.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:17.107: [sbi] INFO: nghttp2_server() [http://127.0.0.200]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:17.107: [app] INFO: SCP initialize...done (../src/scp/app.c:31)
 
-$ ./install/bin/open5gs-seppd -c ./install/etc/open5gs/sepp1.yaml
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-seppd -c ./install/etc/xcloud/sepp1.yaml
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:23.191: [app] INFO: Configuration: './install/etc/open5gs/sepp1.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:23.191: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/sepp1.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:23.191: [app] INFO: Configuration: './install/etc/xcloud/sepp1.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:23.191: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/sepp1.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:23.193: [sbi] INFO: nghttp2_server() [http://127.0.1.250]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:23.197: [sbi] INFO: nghttp2_server(n32f) [https://127.0.1.252]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:23.198: [sbi] INFO: nghttp2_server(sepp) [https://127.0.1.251]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:23.199: [app] INFO: SEPP initialize...done (../src/sepp/app.c:31)
 
-$ ./install/bin/open5gs-amfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-amfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:26.041: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/amf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:26.041: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/amf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:26.041: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/amf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:26.041: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/amf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:26.045: [metrics] INFO: metrics_server() [http://127.0.0.5]:9090 (../lib/metrics/prometheus/context.c:299)
 10/02 10:09:26.045: [sbi] INFO: NF Service [namf-comm] (../lib/sbi/context.c:1744)
 10/02 10:09:26.045: [sbi] INFO: nghttp2_server() [http://127.0.0.5]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:26.045: [amf] INFO: ngap_server() [127.0.0.5]:38412 (../src/amf/ngap-sctp.c:61)
 10/02 10:09:26.046: [sctp] INFO: AMF initialize...done (../src/amf/app.c:33)
 
-$ ./install/bin/open5gs-smfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-smfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:27.887: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/smf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:27.887: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/smf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:27.887: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/smf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:27.887: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/smf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:27.947: [metrics] INFO: metrics_server() [http://127.0.0.4]:9090 (../lib/metrics/prometheus/context.c:299)
 10/02 10:09:27.990: [gtp] INFO: gtp_server() [127.0.0.4]:2123 (../lib/gtp/path.c:30)
 10/02 10:09:27.990: [gtp] INFO: gtp_server() [127.0.0.4]:2152 (../lib/gtp/path.c:30)
@@ -316,129 +316,129 @@ Open5GS daemon v2.6.4-59-g204ad57+
 10/02 10:09:27.990: [sbi] INFO: nghttp2_server() [http://127.0.0.4]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:27.990: [app] INFO: SMF initialize...done (../src/smf/app.c:31)
 
-$ ./install/bin/open5gs-upfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-upfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:34.259: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/upf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:34.259: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/upf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:34.259: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/upf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:34.259: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/upf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:34.340: [metrics] INFO: metrics_server() [http://127.0.0.7]:9090 (../lib/metrics/prometheus/context.c:299)
 10/02 10:09:34.340: [pfcp] INFO: pfcp_server() [127.0.0.7]:8805 (../lib/pfcp/path.c:30)
 10/02 10:09:34.341: [gtp] INFO: gtp_server() [127.0.0.7]:2152 (../lib/gtp/path.c:30)
 10/02 10:09:34.343: [app] INFO: UPF initialize...done (../src/upf/app.c:31)
 
-$ ./install/bin/open5gs-ausfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-ausfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:35.832: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/ausf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:35.832: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/ausf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:35.832: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/ausf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:35.832: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/ausf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:35.834: [sbi] INFO: NF Service [nausf-auth] (../lib/sbi/context.c:1744)
 10/02 10:09:35.834: [sbi] INFO: nghttp2_server() [http://127.0.0.11]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:35.835: [app] INFO: AUSF initialize...done (../src/ausf/app.c:31)
 
-$ ./install/bin/open5gs-udmd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-udmd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:40.766: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/udm.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:40.766: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/udm.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:40.766: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/udm.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:40.766: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/udm.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:40.768: [sbi] INFO: NF Service [nudm-ueau] (../lib/sbi/context.c:1744)
 10/02 10:09:40.768: [sbi] INFO: NF Service [nudm-uecm] (../lib/sbi/context.c:1744)
 10/02 10:09:40.768: [sbi] INFO: NF Service [nudm-sdm] (../lib/sbi/context.c:1744)
 10/02 10:09:40.768: [sbi] INFO: nghttp2_server() [http://127.0.0.12]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:40.769: [app] INFO: UDM initialize...done (../src/udm/app.c:31)
 
-$ ./install/bin/open5gs-pcfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-pcfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:43.335: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/pcf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:43.335: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/pcf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:43.335: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/pcf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:43.335: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/pcf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:43.337: [metrics] INFO: metrics_server() [http://127.0.0.13]:9090 (../lib/metrics/prometheus/context.c:299)
-10/02 10:09:43.340: [dbi] INFO: MongoDB URI: 'mongodb://localhost/open5gs' (../lib/dbi/ogs-mongoc.c:130)
+10/02 10:09:43.340: [dbi] INFO: MongoDB URI: 'mongodb://localhost/xcloud' (../lib/dbi/ogs-mongoc.c:130)
 10/02 10:09:43.340: [sbi] INFO: NF Service [npcf-am-policy-control] (../lib/sbi/context.c:1744)
 10/02 10:09:43.340: [sbi] INFO: NF Service [npcf-smpolicycontrol] (../lib/sbi/context.c:1744)
 10/02 10:09:43.340: [sbi] INFO: NF Service [npcf-policyauthorization] (../lib/sbi/context.c:1744)
 10/02 10:09:43.340: [sbi] INFO: nghttp2_server() [http://127.0.0.13]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:43.340: [app] INFO: PCF initialize...done (../src/pcf/app.c:31)
 
-$ ./install/bin/open5gs-nssfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-nssfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:44.960: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/nssf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:44.960: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/nssf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:44.960: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/nssf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:44.960: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/nssf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:44.962: [sbi] INFO: NF Service [nnssf-nsselection] (../lib/sbi/context.c:1744)
 10/02 10:09:44.962: [sbi] INFO: nghttp2_server() [http://127.0.0.14]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:44.962: [app] INFO: NSSF initialize...done (../src/nssf/app.c:31)
 
-$ ./install/bin/open5gs-bsfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-bsfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:47.413: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/bsf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:47.413: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/bsf.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:47.413: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/bsf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:47.413: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/bsf.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:47.415: [sbi] INFO: NF Service [nbsf-management] (../lib/sbi/context.c:1744)
 10/02 10:09:47.415: [sbi] INFO: nghttp2_server() [http://127.0.0.15]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:47.415: [app] INFO: BSF initialize...done (../src/bsf/app.c:31)
 
-$ ./install/bin/open5gs-udrd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-udrd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:49.159: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/udr.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:49.159: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/udr.log' (../lib/app/ogs-init.c:132)
-10/02 10:09:49.162: [dbi] INFO: MongoDB URI: 'mongodb://localhost/open5gs' (../lib/dbi/ogs-mongoc.c:130)
+10/02 10:09:49.159: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/udr.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:49.159: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/udr.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:49.162: [dbi] INFO: MongoDB URI: 'mongodb://localhost/xcloud' (../lib/dbi/ogs-mongoc.c:130)
 10/02 10:09:49.162: [sbi] INFO: NF Service [nudr-dr] (../lib/sbi/context.c:1744)
 10/02 10:09:49.162: [sbi] INFO: nghttp2_server() [http://127.0.0.20]:7777 (../lib/sbi/nghttp2-server.c:414)
 10/02 10:09:49.162: [app] INFO: UDR initialize...done (../src/udr/app.c:31)
 
-$ ./install/bin/open5gs-mmed
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-mmed
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:54.793: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/mme.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:54.793: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/mme.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:54.793: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/mme.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:54.793: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/mme.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:54.796: [metrics] INFO: metrics_server() [http://127.0.0.2]:9090 (../lib/metrics/prometheus/context.c:299)
 10/02 10:09:54.844: [gtp] INFO: gtp_server() [127.0.0.2]:2123 (../lib/gtp/path.c:30)
 10/02 10:09:54.844: [gtp] INFO: gtp_connect() [127.0.0.3]:2123 (../lib/gtp/path.c:60)
 10/02 10:09:54.844: [mme] INFO: s1ap_server() [127.0.0.2]:36412 (../src/mme/s1ap-sctp.c:62)
 10/02 10:09:54.844: [sctp] INFO: MME initialize...done (../src/mme/app-init.c:33)
 
-$ ./install/bin/open5gs-sgwcd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-sgwcd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:09:57.549: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/sgwc.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:09:57.549: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/sgwc.log' (../lib/app/ogs-init.c:132)
+10/02 10:09:57.549: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/sgwc.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:09:57.549: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/sgwc.log' (../lib/app/ogs-init.c:132)
 10/02 10:09:57.607: [gtp] INFO: gtp_server() [127.0.0.3]:2123 (../lib/gtp/path.c:30)
 10/02 10:09:57.607: [pfcp] INFO: pfcp_server() [127.0.0.3]:8805 (../lib/pfcp/path.c:30)
 10/02 10:09:57.607: [pfcp] INFO: ogs_pfcp_connect() [127.0.0.6]:8805 (../lib/pfcp/path.c:61)
 10/02 10:09:57.607: [app] INFO: SGW-C initialize...done (../src/sgwc/app.c:31)
 
-$ ./install/bin/open5gs-sgwud
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-sgwud
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:10:01.720: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/sgwu.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:10:01.720: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/sgwu.log' (../lib/app/ogs-init.c:132)
+10/02 10:10:01.720: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/sgwu.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:10:01.720: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/sgwu.log' (../lib/app/ogs-init.c:132)
 10/02 10:10:01.775: [pfcp] INFO: pfcp_server() [127.0.0.6]:8805 (../lib/pfcp/path.c:30)
 10/02 10:10:01.775: [gtp] INFO: gtp_server() [127.0.0.6]:2152 (../lib/gtp/path.c:30)
 10/02 10:10:01.776: [app] INFO: SGW-U initialize...done (../src/sgwu/app.c:31)
 
-$ ./install/bin/open5gs-hssd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-hssd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:10:05.765: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/hss.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:10:05.765: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/hss.log' (../lib/app/ogs-init.c:132)
-10/02 10:10:05.766: [dbi] INFO: MongoDB URI: 'mongodb://localhost/open5gs' (../lib/dbi/ogs-mongoc.c:130)
+10/02 10:10:05.765: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/hss.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:10:05.765: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/hss.log' (../lib/app/ogs-init.c:132)
+10/02 10:10:05.766: [dbi] INFO: MongoDB URI: 'mongodb://localhost/xcloud' (../lib/dbi/ogs-mongoc.c:130)
 10/02 10:10:05.853: [app] INFO: HSS initialize...done (../src/hss/app-init.c:31)
 
-$ ./install/bin/open5gs-pcrfd
-Open5GS daemon v2.6.4-59-g204ad57+
+$ ./install/bin/xcloud-pcrfd
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:10:07.843: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/install/etc/open5gs/pcrf.yaml' (../lib/app/ogs-init.c:129)
-10/02 10:10:07.843: [app] INFO: File Logging: '/home/acetcom/Documents/git/open5gs/install/var/log/open5gs/pcrf.log' (../lib/app/ogs-init.c:132)
-10/02 10:10:07.844: [dbi] INFO: MongoDB URI: 'mongodb://localhost/open5gs' (../lib/dbi/ogs-mongoc.c:130)
+10/02 10:10:07.843: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/install/etc/xcloud/pcrf.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:10:07.843: [app] INFO: File Logging: '/home/acetcom/Documents/git/xcloud/install/var/log/xcloud/pcrf.log' (../lib/app/ogs-init.c:132)
+10/02 10:10:07.844: [dbi] INFO: MongoDB URI: 'mongodb://localhost/xcloud' (../lib/dbi/ogs-mongoc.c:130)
 10/02 10:10:07.879: [app] INFO: PCRF initialize...done (../src/pcrf/app-init.c:31)
 ```
 
 Several command line options are provided.
 
 ```bash
-$ ./install/bin/open5gs-amfd -h
-Usage: ./install/bin/open5gs-amfd [options]
+$ ./install/bin/xcloud-amfd -h
+Usage: ./install/bin/xcloud-amfd [options]
 Options:
    -c filename    : set configuration file
    -l filename    : set logging file
@@ -453,7 +453,7 @@ Options:
 
 You can also copy the binaries to /usr/bin to be able to run them from anywhere on the system.
 ```bash
-$ cp open5gs* /usr/bin/
+$ cp xcloud* /usr/bin/
 ```
 
 For convenience, you can execute all NFs at once by using the following command.
@@ -463,10 +463,10 @@ $ ./build/tests/app/epc -c ./build/configs/srsenb.yaml ## EPC Only with ./build/
 $ ./build/tests/app/app ## Both 5G Core and EPC with ./build/configs/sample.yaml
 ```
 
-### Building the WebUI of Open5GS
+### Building the WebUI of Xcloud
 ---
 
-[Node.js](https://nodejs.org/) is required to build WebUI of Open5GS
+[Node.js](https://nodejs.org/) is required to build WebUI of Xcloud
 
 ```bash
 # Download and import the Nodesource GPG key
@@ -523,7 +523,7 @@ To add subscriber information, you can do WebUI operations in the following orde
   3. Fill the IMSI, security context(K, OPc, AMF), and APN of the subscriber.
   4. Click `SAVE` Button
 
-**Note:** Subscribers added with this tool immediately register in the Open5GS HSS/UDR without the need to restart any daemon. However, if you use the WebUI to change subscriber profile, you must restart the Open5GS AMF/MME daemon for the changes to take effect.
+**Note:** Subscribers added with this tool immediately register in the Xcloud HSS/UDR without the need to restart any daemon. However, if you use the WebUI to change subscriber profile, you must restart the Xcloud AMF/MME daemon for the changes to take effect.
 {: .notice--warning}
 
 #### Adding a route for the UE to have WAN connectivity {#UEInternet}
@@ -572,15 +572,15 @@ $ sudo iptables -I FORWARD -s 10.45.0.0/16 -d x.x.x.x/y -j DROP
 ---
 
 - You can see actual traffic through wireshark -- [[srsenb.pcapng]]({{ site.url }}{{ site.baseurl }}/assets/pcapng/srsenb.pcapng).
-- You can view the log at `$INSTALL_PREFIX/var/log/open5gs/*.log`.
+- You can view the log at `$INSTALL_PREFIX/var/log/xcloud/*.log`.
 
 ### Re-install with updated source code
 
-You need to update the Open5GS source and all subprojects.
+You need to update the Xcloud source and all subprojects.
 
 ```bash
-$ cd open5gs
-$ git pull ## Update the Open5GS source
+$ cd xcloud
+$ git pull ## Update the Xcloud source
 $ meson subprojects update ## Update all subprojects
 ```
 
@@ -596,7 +596,7 @@ $ cd build
 $ meson test -v
 ```
 
-Install Open5GS without making any configuration file changes.
+Install Xcloud without making any configuration file changes.
 ```bash
 $ ninja install
 ```
@@ -604,7 +604,7 @@ $ ninja install
 **Note:** The configuration files in the installation directory are not changed. If you want to initialize the configuration files as well, you need to delete the existing installation directory and install it.
 {: .notice--danger}
 
-Install Open5GS and initialize configuration files.
+Install Xcloud and initialize configuration files.
 ```bash
 $ rm -Rf ../install
 $ ninja install
@@ -618,27 +618,27 @@ Debugging tools can help you troubleshoot problems.
 - [GDB](https://www.gnu.org/software/gdb/) can be used as below:
 
   ```bash
-  $ gdb ./open5gs-amfd
+  $ gdb ./xcloud-amfd
   ```
 
 - On *Mac OS X*, you can use the [LLDB](https://lldb.llvm.org/).
 
   ```bash
-  $ lldb ./open5gs-amfd
+  $ lldb ./xcloud-amfd
   ```
 
 You can use the command line option[`-d`] to record more logs.
 
 ```bash
 $ ./tests/app/app -d
-Open5GS daemon v2.6.4-59-g204ad57+
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:13:57.009: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/build/configs/sample.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:13:57.009: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/build/configs/sample.yaml' (../lib/app/ogs-init.c:129)
 10/02 10:13:57.009: [thread] DEBUG: [0x560e00a20420] worker signal (../lib/core/ogs-thread.c:66)
 10/02 10:13:57.009: [thread] DEBUG: [0x560e00a20420] thread started (../lib/core/ogs-thread.c:104)
-Open5GS daemon v2.6.4-59-g204ad57+
+Xcloud daemon v2.6.4-59-g204ad57+
 
-10/02 10:13:57.015: [app] INFO: Configuration: '/home/acetcom/Documents/git/open5gs/build/configs/sample.yaml' (../lib/app/ogs-init.c:129)
+10/02 10:13:57.015: [app] INFO: Configuration: '/home/acetcom/Documents/git/xcloud/build/configs/sample.yaml' (../lib/app/ogs-init.c:129)
 10/02 10:13:57.017: [sock] DEBUG: addr:127.0.0.10, port:7777 (../lib/core/ogs-sockaddr.c:143)
 10/02 10:13:57.017: [sock] DEBUG: socket create(2:1:6) (../lib/core/ogs-socket.c:97)
 10/02 10:13:57.017: [sock] DEBUG: Turn on TCP_NODELAY (../lib/core/ogs-sockopt.c:139)
@@ -653,7 +653,7 @@ Open5GS daemon v2.6.4-59-g204ad57+
 10/02 10:13:57.017: [app] INFO: NRF initialize...done (../src/nrf/app.c:31)
 10/02 10:13:57.060: [thread] DEBUG: [0x560e00a3a880] worker signal (../lib/core/ogs-thread.c:66)
 10/02 10:13:57.060: [thread] DEBUG: [0x560e00a3a880] thread started (../lib/core/ogs-thread.c:104)
-Open5GS daemon v2.6.4-59-g204ad57+
+Xcloud daemon v2.6.4-59-g204ad57+
 ...
 
 ```
