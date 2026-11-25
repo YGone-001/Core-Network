@@ -79,7 +79,7 @@ sgwc_sources = files('''
 
 executable('sgwcd',
     sources : sgwc_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/sgwc.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/sgwc.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-sgwc"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libsgwc_dep,
     install_rpath : libdir,

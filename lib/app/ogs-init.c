@@ -139,7 +139,9 @@ int ogs_app_initialize(
      */
     if (ogs_app()->version) {
         ogs_log_print(OGS_LOG_INFO,
-                "xCloud %s\n\n", ogs_app()->version);
+                "%s %s\n\n",
+                ogs_app()->product_name ? ogs_app()->product_name : "xCloud",
+                ogs_app()->version);
 
         ogs_info("Configuration: '%s'", ogs_app()->file);
 

@@ -23,11 +23,20 @@ static ogs_app_context_t self;
 
 static int initialized = 0;
 
+static const char *product_name = NULL;
+
+void ogs_app_set_product_name(const char *name)
+{
+    product_name = name;
+}
+
 int ogs_app_context_init(void)
 {
     ogs_assert(initialized == 0);
 
     memset(&self, 0, sizeof(ogs_app_context_t));
+
+    self.product_name = product_name ? product_name : "xCloud";
 
     initialized = 1;
 

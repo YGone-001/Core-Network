@@ -30,6 +30,7 @@ extern "C" {
 
 typedef struct ogs_app_context_s {
     const char *version;
+    const char *product_name;
 
     const char *file;
     void *document;
@@ -94,6 +95,8 @@ int ogs_app_context_init(void);
 void ogs_app_context_final(void);
 
 ogs_app_context_t *ogs_app(void);
+
+void ogs_app_set_product_name(const char *name);
 
 #ifdef __cplusplus
 }

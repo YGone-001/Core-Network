@@ -65,7 +65,7 @@ bsf_sources = files('''
 
 executable('bsfd',
     sources : bsf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/bsf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/bsf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-bsf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libbsf_dep,
     install_rpath : libdir,

@@ -131,7 +131,7 @@ mme_sources = files('''
 
 executable('mmed',
     sources : mme_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/mme.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/mme.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-mme"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libmme_dep,
     install_rpath : libdir,

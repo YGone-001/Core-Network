@@ -110,7 +110,7 @@ amf_sources = files('''
 
 executable('amfd',
     sources : amf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/amf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/amf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-amf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libamf_dep,
     install_rpath : libdir,

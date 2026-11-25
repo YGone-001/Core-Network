@@ -64,7 +64,7 @@ scp_sources = files('''
 
 executable('scpd',
     sources : scp_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/scp.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/scp.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gsp-scp"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libscp_dep,
     install_rpath : libdir,

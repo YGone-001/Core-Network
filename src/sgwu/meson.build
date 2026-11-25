@@ -73,7 +73,7 @@ sgwu_sources = files('''
 
 executable('sgwud',
     sources : sgwu_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/sgwu.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/sgwu.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gdg-sgwu"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libsgwu_dep,
     install_rpath : libdir,

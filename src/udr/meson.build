@@ -65,7 +65,7 @@ udr_sources = files('''
 
 executable('udrd',
     sources : udr_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/udr.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/udr.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-udr"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libudr_dep,
     install_rpath : libdir,

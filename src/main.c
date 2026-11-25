@@ -24,9 +24,13 @@
 #include "ogs-app.h"
 #include "version.h"
 
+#ifndef PRODUCT_NAME
+#define PRODUCT_NAME "xCloud"
+#endif
+
 static void show_version(void)
 {
-    printf("xCloud %s\n\n", OPEN5GS_VERSION);
+    printf("%s %s\n\n", PRODUCT_NAME, OPEN5GS_VERSION);
 }
 
 static void show_help(const char *name)
@@ -207,12 +211,14 @@ int main(int argc, const char *const argv[])
     ogs_signal_init();
     ogs_setup_signal_thread();
 
+    ogs_app_set_product_name(PRODUCT_NAME);
+
     rv = ogs_app_initialize(OPEN5GS_VERSION, DEFAULT_CONFIG_FILENAME, argv_out);
     if (rv != OGS_OK) {
         if (rv == OGS_RETRY)
             return EXIT_SUCCESS;
 
-        ogs_fatal("xCloud initialization failed. Aborted");
+        ogs_fatal("%s initialization failed. Aborted", PRODUCT_NAME);
         return OGS_ERROR;
     }
 
@@ -221,14 +227,14 @@ int main(int argc, const char *const argv[])
         if (rv == OGS_RETRY)
             return EXIT_SUCCESS;
 
-        ogs_fatal("xCloud initialization failed. Aborted");
+        ogs_fatal("%s initialization failed. Aborted", PRODUCT_NAME);
         return OGS_ERROR;
     }
 
     atexit(terminate);
     ogs_signal_thread(check_signal);
 
-    ogs_info("xCloud daemon terminating...");
+    ogs_info("%s daemon terminating...", PRODUCT_NAME);
 
     return OGS_OK;
 }

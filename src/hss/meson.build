@@ -86,7 +86,7 @@ hss_sources = files('''
 
 executable('hssd',
     sources : hss_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/hss.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/hss.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-hss"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libhss_dep,
     install_rpath : libdir,
