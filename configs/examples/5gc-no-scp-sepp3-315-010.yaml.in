@@ -273,10 +273,10 @@ sepp:
   default:
     tls:
       server:
-        private_key: @build_configs_dir@/open5gs/tls/sepp3.key
-        cert: @build_configs_dir@/open5gs/tls/sepp3.crt
+        private_key: @build_configs_dir@/xcloud/tls/sepp3.key
+        cert: @build_configs_dir@/xcloud/tls/sepp3.crt
       client:
-        cacert: @build_configs_dir@/open5gs/tls/ca.crt
+        cacert: @build_configs_dir@/xcloud/tls/ca.crt
   sbi:
     server:
       - address: 127.0.3.250
@@ -317,10 +317,10 @@ udm:
   hnet:
     - id: 1
       scheme: 1
-      key: @build_configs_dir@/open5gs/hnet/curve25519-1.key
+      key: @build_configs_dir@/xcloud/hnet/curve25519-1.key
     - id: 2
       scheme: 2
-      key: @build_configs_dir@/open5gs/hnet/secp256r1-2.key
+      key: @build_configs_dir@/xcloud/hnet/secp256r1-2.key
   sbi:
     server:
 #      - address: 127.0.3.12

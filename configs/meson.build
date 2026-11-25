@@ -51,7 +51,7 @@ foreach file : example_conf
             configuration : conf_data)
 endforeach
 
-subdir('open5gs')
+subdir('xcloud')
 subdir('freeDiameter')
 subdir('systemd')
 subdir('logrotate')

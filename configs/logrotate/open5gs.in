@@ -1,4 +1,4 @@
-@localstatedir@/log/open5gs/*.log {
+@localstatedir@/log/xcloud/*.log {
     daily
     sharedscripts
     missingok

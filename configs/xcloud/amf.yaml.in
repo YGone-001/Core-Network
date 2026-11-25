@@ -1,6 +1,6 @@
 logger:
   file:
-    path: @localstatedir@/log/open5gs/amf.log
+    path: @localstatedir@/log/xcloud/amf.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -154,11 +154,11 @@ amf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/amf.key
-#        cert: @sysconfdir@/open5gs/tls/amf.crt
+#        private_key: @sysconfdir@/xcloud/tls/amf.key
+#        cert: @sysconfdir@/xcloud/tls/amf.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
 #      - address: amf.localdomain
@@ -173,13 +173,13 @@ amf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/amf.key
-#        cert: @sysconfdir@/open5gs/tls/amf.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/amf-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/amf.key
+#        cert: @sysconfdir@/xcloud/tls/amf.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/amf-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/amf-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/amf-client-sslkeylog.log
 #  sbi:
 #    server:
 #      - address: amf.localdomain
@@ -192,15 +192,15 @@ amf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/amf.key
-#        cert: @sysconfdir@/open5gs/tls/amf.crt
+#        private_key: @sysconfdir@/xcloud/tls/amf.key
+#        cert: @sysconfdir@/xcloud/tls/amf.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/amf.key
-#        client_cert: @sysconfdir@/open5gs/tls/amf.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/amf.key
+#        client_cert: @sysconfdir@/xcloud/tls/amf.crt
 #  sbi:
 #    server:
 #      - address: amf.localdomain

@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-project('open5gs', 'c', 'cpp',
+project('xcloud', 'c', 'cpp',
     version : '2.8.0',
     license : 'AGPL-3.0-or-later',
     meson_version : '>= 0.43.0',
@@ -57,7 +57,7 @@ if clangtidy.found() != true
 endif
 
 meson.add_install_script(python3_exe, '-c',
-        mkdir_p.format(join_paths(localstatedir, 'log', 'open5gs', 'tls')))
+        mkdir_p.format(join_paths(localstatedir, 'log', 'xcloud', 'tls')))
 
 # Compiler flags
 if cc.get_id() == 'gcc' or cc.get_id() == 'clang'
@@ -120,6 +120,14 @@ endif
 add_project_arguments(
     cc.get_supported_arguments(possible_cc_flags),
     language : 'c')
+
+# 交付件不泄漏构建机路径：把源码树与构建目录的绝对路径重映射为 "."
+add_project_arguments(
+    cc.get_supported_arguments([
+        '-ffile-prefix-map=@0@=.'.format(meson.current_source_dir()),
+        '-ffile-prefix-map=@0@=.'.format(meson.current_build_dir()),
+    ]),
+    language : ['c', 'cpp'])
 
 subdir('configs')
 subdir('lib')

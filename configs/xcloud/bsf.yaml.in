@@ -1,7 +1,6 @@
-db_uri: mongodb://localhost/xcloud
 logger:
   file:
-    path: @localstatedir@/log/open5gs/udr.log
+    path: @localstatedir@/log/xcloud/bsf.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -9,7 +8,7 @@ logger:
 license:
   lic_service_ip: 127.0.0.1
   lic_service_port: 21001
-  ne_type: udr
+  ne_type: bsf
   auth_plmn: 00101
   timeout: 1000
 
@@ -18,10 +17,10 @@ global:
     ue: 1024  # The number of UE can be increased depending on memory size.
 #    peer: 64
 
-udr:
+bsf:
   sbi:
     server:
-      - address: 127.0.0.20
+      - address: 127.0.0.15
         port: 7777
     client:
 #      nrf:
@@ -32,31 +31,31 @@ udr:
 ################################################################################
 # SBI Server
 ################################################################################
-#  o Bind to the address on the eth0 and advertise as open5gs-udr.svc.local
+#  o Bind to the address on the eth0 and advertise as open5gs-bsf.svc.local
 #  sbi:
 #    server:
 #      - dev:eth0
-#        advertise: open5gs-udr.svc.local
+#        advertise: open5gs-bsf.svc.local
 #
 #  o Specify a custom port number 7777 while binding to the given address
 #  sbi:
 #    server:
-#      - address: udr.localdomain
+#      - address: bsf.localdomain
 #        port: 7777
 #
-#  o Bind to 127.0.0.20 and advertise as open5gs-udr.svc.local
+#  o Bind to 127.0.0.15 and advertise as open5gs-bsf.svc.local
 #  sbi:
 #    server:
-#      - address: 127.0.0.20
+#      - address: 127.0.0.15
 #        port: 7777
-#        advertise: open5gs-udr.svc.local
+#        advertise: open5gs-bsf.svc.local
 #
 #  o Bind to port 7777 but advertise with a different port number 8888
 #  sbi:
 #    server:
-#      - address: 127.0.0.20
+#      - address: 127.0.0.15
 #        port: 7777
-#        advertise: open5gs-udr.svc.local:8888
+#        advertise: open5gs-bsf.svc.local:8888
 #
 ################################################################################
 # SBI Client
@@ -118,14 +117,14 @@ udr:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udr.key
-#        cert: @sysconfdir@/open5gs/tls/udr.crt
+#        private_key: @sysconfdir@/xcloud/tls/bsf.key
+#        cert: @sysconfdir@/xcloud/tls/bsf.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
-#      - address: udr.localdomain
+#      - address: bsf.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -137,16 +136,16 @@ udr:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udr.key
-#        cert: @sysconfdir@/open5gs/tls/udr.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/udr-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/bsf.key
+#        cert: @sysconfdir@/xcloud/tls/bsf.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/bsf-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/udr-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/bsf-client-sslkeylog.log
 #  sbi:
 #    server:
-#      - address: udr.localdomain
+#      - address: bsf.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -156,18 +155,18 @@ udr:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udr.key
-#        cert: @sysconfdir@/open5gs/tls/udr.crt
+#        private_key: @sysconfdir@/xcloud/tls/bsf.key
+#        cert: @sysconfdir@/xcloud/tls/bsf.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/udr.key
-#        client_cert: @sysconfdir@/open5gs/tls/udr.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/bsf.key
+#        client_cert: @sysconfdir@/xcloud/tls/bsf.crt
 #  sbi:
 #    server:
-#      - address: udr.localdomain
+#      - address: bsf.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain

@@ -9,7 +9,7 @@ User=open5gs
 Group=open5gs
 
 Restart=always
-ExecStart=@bindir@/open5gs-udrd -c @sysconfdir@/open5gs/udr.yaml
+ExecStart=@bindir@/open5gs-udrd -c @sysconfdir@/xcloud/udr.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

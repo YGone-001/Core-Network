@@ -1,6 +1,6 @@
 logger:
   file:
-    path: @localstatedir@/log/open5gs/ausf.log
+    path: @localstatedir@/log/xcloud/ausf.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -117,11 +117,11 @@ ausf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/ausf.key
-#        cert: @sysconfdir@/open5gs/tls/ausf.crt
+#        private_key: @sysconfdir@/xcloud/tls/ausf.key
+#        cert: @sysconfdir@/xcloud/tls/ausf.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
 #      - address: ausf.localdomain
@@ -136,13 +136,13 @@ ausf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/ausf.key
-#        cert: @sysconfdir@/open5gs/tls/ausf.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/ausf-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/ausf.key
+#        cert: @sysconfdir@/xcloud/tls/ausf.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/ausf-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/ausf-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/ausf-client-sslkeylog.log
 #  sbi:
 #    server:
 #      - address: ausf.localdomain
@@ -155,15 +155,15 @@ ausf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/ausf.key
-#        cert: @sysconfdir@/open5gs/tls/ausf.crt
+#        private_key: @sysconfdir@/xcloud/tls/ausf.key
+#        cert: @sysconfdir@/xcloud/tls/ausf.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/ausf.key
-#        client_cert: @sysconfdir@/open5gs/tls/ausf.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/ausf.key
+#        client_cert: @sysconfdir@/xcloud/tls/ausf.crt
 #  sbi:
 #    server:
 #      - address: ausf.localdomain

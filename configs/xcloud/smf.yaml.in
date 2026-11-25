@@ -1,6 +1,6 @@
 logger:
   file:
-    path: @localstatedir@/log/open5gs/smf.log
+    path: @localstatedir@/log/xcloud/smf.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -281,11 +281,11 @@ smf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/smf.key
-#        cert: @sysconfdir@/open5gs/tls/smf.crt
+#        private_key: @sysconfdir@/xcloud/tls/smf.key
+#        cert: @sysconfdir@/xcloud/tls/smf.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
 #      - address: smf.localdomain
@@ -300,13 +300,13 @@ smf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/smf.key
-#        cert: @sysconfdir@/open5gs/tls/smf.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/smf-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/smf.key
+#        cert: @sysconfdir@/xcloud/tls/smf.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/smf-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/smf-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/smf-client-sslkeylog.log
 #  sbi:
 #    server:
 #      - address: smf.localdomain
@@ -319,15 +319,15 @@ smf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/smf.key
-#        cert: @sysconfdir@/open5gs/tls/smf.crt
+#        private_key: @sysconfdir@/xcloud/tls/smf.key
+#        cert: @sysconfdir@/xcloud/tls/smf.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/smf.key
-#        client_cert: @sysconfdir@/open5gs/tls/smf.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/smf.key
+#        client_cert: @sysconfdir@/xcloud/tls/smf.crt
 #  sbi:
 #    server:
 #      - address: smf.localdomain

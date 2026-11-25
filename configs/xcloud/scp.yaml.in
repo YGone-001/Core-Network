@@ -1,6 +1,6 @@
 logger:
   file:
-    path: @localstatedir@/log/open5gs/bsf.log
+    path: @localstatedir@/log/xcloud/scp.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -8,7 +8,7 @@ logger:
 license:
   lic_service_ip: 127.0.0.1
   lic_service_port: 21001
-  ne_type: bsf
+  ne_type: scp
   auth_plmn: 00101
   timeout: 1000
 
@@ -17,45 +17,86 @@ global:
     ue: 1024  # The number of UE can be increased depending on memory size.
 #    peer: 64
 
-bsf:
+scp:
   sbi:
     server:
-      - address: 127.0.0.15
+      - address: 127.0.0.200
         port: 7777
     client:
-#      nrf:
-#        - uri: http://127.0.0.10:7777
-      scp:
-        - uri: http://127.0.0.200:7777
+      nrf:
+        - uri: http://127.0.0.10:7777
 
+################################################################################
+# SCP Info
+################################################################################
+#  o SCP port number(s) WITHOUT SCP Domain
+#   - If no SCP port information is present in ScpInfo or
+#     in ScpDomainInfo for a specific SCP domain,
+#     the HTTP client shall use the default HTTP port number,
+#     i.e. TCP port 80 for "http" URIs or TCP port 443
+#     for "https" URIs as specified in IETF RFC 7540 [9]
+#     when sending a request to the SCP within the specific SCP domain.
+#  info:
+#    port:
+#      http: 7777
+#      https: 8888
+#
+#  o SCP port number(s) WITH SCP Domain
+#   - If this attribute is present,
+#     it has precedence over the scpPorts attribute of ScpInfo.
+#  info:
+#    domain:
+#      - name: SCP_Domain_1
+#        fqdn: scp.localdomain
+#        port:
+#          http: 7777
+#          https: 8888
+#
+#  o Complex Example
+#  info:
+#    port:
+#      http: 7777
+#      https: 8888
+#    domain:
+#      - name: SCP_Domain_1
+#        fqdn: scp.hplmndomain
+#        port:
+#          http: 3333
+#          https: 4444
+#      - name: SCP_Domain_2
+#        fqdn: scp.vplmndomain
+#        port:
+#          http: 5555
+#          https: 6666
+#
 ################################################################################
 # SBI Server
 ################################################################################
-#  o Bind to the address on the eth0 and advertise as open5gs-bsf.svc.local
+#  o Bind to the address on the eth0 and advertise as open5gs-scp.svc.local
 #  sbi:
 #    server:
 #      - dev:eth0
-#        advertise: open5gs-bsf.svc.local
+#        advertise: open5gs-scp.svc.local
 #
 #  o Specify a custom port number 7777 while binding to the given address
 #  sbi:
 #    server:
-#      - address: bsf.localdomain
+#      - address: scp.localdomain
 #        port: 7777
 #
-#  o Bind to 127.0.0.15 and advertise as open5gs-bsf.svc.local
+#  o Bind to 127.0.0.200 and advertise as open5gs-scp.svc.local
 #  sbi:
 #    server:
-#      - address: 127.0.0.15
+#      - address: 127.0.0.200
 #        port: 7777
-#        advertise: open5gs-bsf.svc.local
+#        advertise: open5gs-scp.svc.local
 #
 #  o Bind to port 7777 but advertise with a different port number 8888
 #  sbi:
 #    server:
-#      - address: 127.0.0.15
+#      - address: 127.0.0.200
 #        port: 7777
-#        advertise: open5gs-bsf.svc.local:8888
+#        advertise: open5gs-scp.svc.local:8888
 #
 ################################################################################
 # SBI Client
@@ -66,7 +107,7 @@ bsf:
 #      nrf:
 #        - uri: http://127.0.0.10:7777
 #
-#  o Indirect Communication by Delegating to SCP
+#  o Indirect Communication by Delegating to Next-SCP
 #  sbi:
 #    client:
 #      scp:
@@ -80,13 +121,10 @@ bsf:
 #      scp:
 #        - uri: http://127.0.0.200:7777
 #      delegated:
-#        nrf:
-#          nfm: no    # Directly communicate NRF management functions
-#          disc: no   # Directly communicate NRF discovery
 #        scp:
 #          next: no   # Do not delegate to SCP for next-hop
 #
-#  o Indirect Communication with Delegated Discovery
+#  o Indirect Communication with Delegation
 #  sbi:
 #    client:
 #      nrf:
@@ -94,13 +132,10 @@ bsf:
 #      scp:
 #        - uri: http://127.0.0.200:7777
 #      delegated:
-#        nrf:
-#          nfm: no    # Directly communicate NRF management functions
-#          disc: yes  # Delegate discovery to SCP
 #        scp:
 #          next: yes  # Delegate to SCP for next-hop communications
 #
-#  o Default delegation: all communications are delegated to the SCP
+#  o Default delegation: all communications are delegated to the Next-SCP
 #  sbi:
 #    client:
 #      nrf:
@@ -117,14 +152,14 @@ bsf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/bsf.key
-#        cert: @sysconfdir@/open5gs/tls/bsf.crt
+#        private_key: @sysconfdir@/xcloud/tls/scp.key
+#        cert: @sysconfdir@/xcloud/tls/scp.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
-#      - address: bsf.localdomain
+#      - address: scp.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -136,16 +171,16 @@ bsf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/bsf.key
-#        cert: @sysconfdir@/open5gs/tls/bsf.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/bsf-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/scp.key
+#        cert: @sysconfdir@/xcloud/tls/scp.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/scp-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/bsf-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/scp-client-sslkeylog.log
 #  sbi:
 #    server:
-#      - address: bsf.localdomain
+#      - address: scp.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -155,18 +190,18 @@ bsf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/bsf.key
-#        cert: @sysconfdir@/open5gs/tls/bsf.crt
+#        private_key: @sysconfdir@/xcloud/tls/scp.key
+#        cert: @sysconfdir@/xcloud/tls/scp.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/bsf.key
-#        client_cert: @sysconfdir@/open5gs/tls/bsf.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/scp.key
+#        client_cert: @sysconfdir@/xcloud/tls/scp.crt
 #  sbi:
 #    server:
-#      - address: bsf.localdomain
+#      - address: scp.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain

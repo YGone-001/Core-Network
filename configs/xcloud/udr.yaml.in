@@ -1,6 +1,7 @@
+db_uri: mongodb://localhost/xcloud
 logger:
   file:
-    path: @localstatedir@/log/open5gs/udm.log
+    path: @localstatedir@/log/xcloud/udr.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -8,7 +9,7 @@ logger:
 license:
   lic_service_ip: 127.0.0.1
   lic_service_port: 21001
-  ne_type: udm
+  ne_type: udr
   auth_plmn: 00101
   timeout: 1000
 
@@ -17,29 +18,10 @@ global:
     ue: 1024  # The number of UE can be increased depending on memory size.
 #    peer: 64
 
-udm:
-  hnet:
-    - id: 1
-      scheme: 1
-      key: @sysconfdir@/open5gs/hnet/curve25519-1.key
-    - id: 2
-      scheme: 2
-      key: @sysconfdir@/open5gs/hnet/secp256r1-2.key
-    - id: 3
-      scheme: 1
-      key: @sysconfdir@/open5gs/hnet/curve25519-3.key
-    - id: 4
-      scheme: 2
-      key: @sysconfdir@/open5gs/hnet/secp256r1-4.key
-    - id: 5
-      scheme: 1
-      key: @sysconfdir@/open5gs/hnet/curve25519-5.key
-    - id: 6
-      scheme: 2
-      key: @sysconfdir@/open5gs/hnet/secp256r1-6.key
+udr:
   sbi:
     server:
-      - address: 127.0.0.12
+      - address: 127.0.0.20
         port: 7777
     client:
 #      nrf:
@@ -48,73 +30,33 @@ udm:
         - uri: http://127.0.0.200:7777
 
 ################################################################################
-# Home Network Public Key
-################################################################################
-#  o Generate the private key as below.
-#  $ openssl genpkey -algorithm X25519 -out /etc/open5gs/hnet/curve25519-1.key
-#  $ openssl ecparam -name prime256v1 -genkey -conv_form compressed -out /etc/open5gs/hnet/secp256r1-2.key
-#
-#  o The private and public keys can be viewed with the command.
-#    The public key is used when creating the SIM.
-#  $ openssl pkey -in /etc/open5gs/hnet/curve25519-1.key -text
-#  $ openssl ec -in /etc/open5gs/hnet/secp256r1-2.key -conv_form compressed -text
-#
-#  o Home network public key identifier(PKI) value : 1
-#    Protection scheme identifier : ECIES scheme profile A
-#  hnet:
-#    - id: 1
-#      scheme: 1
-#      key: /etc/open5gs/hnet/curve25519-1.key
-#
-#  o Home network public key identifier(PKI) value : 2
-#    Protection scheme identifier : ECIES scheme profile B
-#  hnet:
-#    - id: 2
-#      scheme: 2
-#      key: /etc/open5gs/hnet/secp256r1-2.key
-#
-#  o Home network public key identifier(PKI) value : 3
-#    Protection scheme identifier : ECIES scheme profile A
-#  hnet:
-#    - id: 3
-#      scheme: 1
-#      key: /etc/open5gs/hnet/curve25519-1.key
-#
-#  o Home network public key identifier(PKI) value : 4
-#    Protection scheme identifier : ECIES scheme profile B
-#  hnet:
-#    - id: 4
-#      scheme: 2
-#      key: /etc/open5gs/hnet/secp256r1-2.key
-#
-################################################################################
 # SBI Server
 ################################################################################
-#  o Bind to the address on the eth0 and advertise as open5gs-udm.svc.local
+#  o Bind to the address on the eth0 and advertise as open5gs-udr.svc.local
 #  sbi:
 #    server:
 #      - dev:eth0
-#        advertise: open5gs-udm.svc.local
+#        advertise: open5gs-udr.svc.local
 #
 #  o Specify a custom port number 7777 while binding to the given address
 #  sbi:
 #    server:
-#      - address: udm.localdomain
+#      - address: udr.localdomain
 #        port: 7777
 #
-#  o Bind to 127.0.0.12 and advertise as open5gs-udm.svc.local
+#  o Bind to 127.0.0.20 and advertise as open5gs-udr.svc.local
 #  sbi:
 #    server:
-#      - address: 127.0.0.12
+#      - address: 127.0.0.20
 #        port: 7777
-#        advertise: open5gs-udm.svc.local
+#        advertise: open5gs-udr.svc.local
 #
 #  o Bind to port 7777 but advertise with a different port number 8888
 #  sbi:
 #    server:
-#      - address: 127.0.0.12
+#      - address: 127.0.0.20
 #        port: 7777
-#        advertise: open5gs-udm.svc.local:8888
+#        advertise: open5gs-udr.svc.local:8888
 #
 ################################################################################
 # SBI Client
@@ -176,14 +118,14 @@ udm:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udm.key
-#        cert: @sysconfdir@/open5gs/tls/udm.crt
+#        private_key: @sysconfdir@/xcloud/tls/udr.key
+#        cert: @sysconfdir@/xcloud/tls/udr.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
-#      - address: udm.localdomain
+#      - address: udr.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -195,16 +137,16 @@ udm:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udm.key
-#        cert: @sysconfdir@/open5gs/tls/udm.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/udm-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/udr.key
+#        cert: @sysconfdir@/xcloud/tls/udr.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/udr-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/udm-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/udr-client-sslkeylog.log
 #  sbi:
 #    server:
-#      - address: udm.localdomain
+#      - address: udr.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
@@ -214,18 +156,18 @@ udm:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/udm.key
-#        cert: @sysconfdir@/open5gs/tls/udm.crt
+#        private_key: @sysconfdir@/xcloud/tls/udr.key
+#        cert: @sysconfdir@/xcloud/tls/udr.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/udm.key
-#        client_cert: @sysconfdir@/open5gs/tls/udm.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/udr.key
+#        client_cert: @sysconfdir@/xcloud/tls/udr.crt
 #  sbi:
 #    server:
-#      - address: udm.localdomain
+#      - address: udr.localdomain
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain

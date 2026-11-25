@@ -9,7 +9,7 @@ User=open5gs
 Group=open5gs
 
 Restart=always
-ExecStart=@bindir@/open5gs-mmed -c @sysconfdir@/open5gs/mme.yaml
+ExecStart=@bindir@/open5gs-mmed -c @sysconfdir@/xcloud/mme.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

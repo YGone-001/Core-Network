@@ -1,6 +1,6 @@
 logger:
   file:
-    path: @localstatedir@/log/open5gs/nrf.log
+    path: @localstatedir@/log/xcloud/nrf.log
 #  level: info   # fatal|error|warn|info(default)|debug|trace
 
 # License authorization. Required when the binary is built with -Dlic=true;
@@ -64,11 +64,11 @@ nrf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/nrf.key
-#        cert: @sysconfdir@/open5gs/tls/nrf.crt
+#        private_key: @sysconfdir@/xcloud/tls/nrf.key
+#        cert: @sysconfdir@/xcloud/tls/nrf.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
 #  sbi:
 #    server:
 #      - address: nrf.localdomain
@@ -80,13 +80,13 @@ nrf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/nrf.key
-#        cert: @sysconfdir@/open5gs/tls/nrf.crt
-#        sslkeylogfile: @localstatedir@/log/open5gs/tls/nrf-server-sslkeylog.log
+#        private_key: @sysconfdir@/xcloud/tls/nrf.key
+#        cert: @sysconfdir@/xcloud/tls/nrf.crt
+#        sslkeylogfile: @localstatedir@/log/xcloud/tls/nrf-server-sslkeylog.log
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_sslkeylogfile: @localstatedir@/log/open5gs/tls/nrf-client-sslkeylog.log
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_sslkeylogfile: @localstatedir@/log/xcloud/tls/nrf-client-sslkeylog.log
 #  sbi:
 #    server:
 #      - address: nrf.localdomain
@@ -96,15 +96,15 @@ nrf:
 #    tls:
 #      server:
 #        scheme: https
-#        private_key: @sysconfdir@/open5gs/tls/nrf.key
-#        cert: @sysconfdir@/open5gs/tls/nrf.crt
+#        private_key: @sysconfdir@/xcloud/tls/nrf.key
+#        cert: @sysconfdir@/xcloud/tls/nrf.crt
 #        verify_client: true
-#        verify_client_cacert: @sysconfdir@/open5gs/tls/ca.crt
+#        verify_client_cacert: @sysconfdir@/xcloud/tls/ca.crt
 #      client:
 #        scheme: https
-#        cacert: @sysconfdir@/open5gs/tls/ca.crt
-#        client_private_key: @sysconfdir@/open5gs/tls/nrf.key
-#        client_cert: @sysconfdir@/open5gs/tls/nrf.crt
+#        cacert: @sysconfdir@/xcloud/tls/ca.crt
+#        client_private_key: @sysconfdir@/xcloud/tls/nrf.key
+#        client_cert: @sysconfdir@/xcloud/tls/nrf.crt
 #  sbi:
 #    server:
 #      - address: nrf.localdomain
