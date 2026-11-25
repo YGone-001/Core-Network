@@ -25,10 +25,10 @@ set -uo pipefail
 
 # --- Configuration ---
 IMSI_PATTERN="${1:-00101000000000[12]}"
-AMF_LOG="/usr/local/src/open5gs/install/var/log/open5gs/amf.log"
-SMF_LOG="/usr/local/src/open5gs/install/var/log/open5gs/smf.log"
-PCF_LOG="/usr/local/src/open5gs/install/var/log/open5gs/pcf.log"
-OCS_LOG="/usr/local/src/open5gs/install/var/log/open5gs/ocs.log"
+AMF_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/amf.log"
+SMF_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/smf.log"
+PCF_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/pcf.log"
+OCS_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/ocs.log"
 NGAP_PCAP_IFACE="eno1"
 NGAP_PCAP_PORT="38412"
 STATS_INTERVAL=300  # 5 minutes

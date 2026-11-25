@@ -3,7 +3,7 @@
 # Generate TLS certificates for Open5GS network elements
 #
 # Usage: ./make-certs.sh <output_dir>
-# Example: ./make-certs.sh /usr/local/src/open5gs/install/etc/open5gs/tls
+# Example: ./make-certs.sh /usr/local/src/xcloud-5gs/install/etc/xcloud/tls
 #
 # Domains:
 #   4G (EPC): epc.mnc001.mcc001.3gppnetwork.org
@@ -12,7 +12,7 @@
 
 if [ 1 -ne $# ]; then
     echo "Usage: $0 <output_dir>"
-    echo "Example: $0 /usr/local/src/open5gs/install/etc/open5gs/tls"
+    echo "Example: $0 /usr/local/src/xcloud-5gs/install/etc/xcloud/tls"
     exit 1
 fi
 
@@ -39,7 +39,7 @@ echo "=========================================="
 
 openssl req -new -x509 -days $DAYS -newkey rsa:2048 -nodes \
     -keyout "$OUTPUT_DIR/ca.key" -out "$OUTPUT_DIR/ca.crt" \
-    -subj "/CN=open5gs-ca/C=SY/ST=Damascus/O=Open5GS"
+    -subj "/CN=xcloud-ca/C=SY/ST=Damascus/O=Xcloud"
 
 echo ""
 echo "=========================================="
@@ -55,7 +55,7 @@ for elem in $EPC_ELEMENTS; do
         -out "$OUTPUT_DIR/${elem}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${elem}.key" \
         -out "$OUTPUT_DIR/${elem}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Open5GS" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${elem}.csr" -out "$OUTPUT_DIR/${elem}.crt" \
@@ -84,7 +84,7 @@ for elem in $FIVEGC_ELEMENTS; do
         -out "$OUTPUT_DIR/${CERT_NAME}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${CERT_NAME}.key" \
         -out "$OUTPUT_DIR/${CERT_NAME}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Open5GS" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${CERT_NAME}.csr" -out "$OUTPUT_DIR/${CERT_NAME}.crt" \
@@ -106,7 +106,7 @@ for elem in $IMS_ELEMENTS; do
         -out "$OUTPUT_DIR/${elem}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${elem}.key" \
         -out "$OUTPUT_DIR/${elem}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Open5GS" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${elem}.csr" -out "$OUTPUT_DIR/${elem}.crt" \

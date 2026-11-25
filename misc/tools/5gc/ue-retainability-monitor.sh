@@ -4,8 +4,8 @@
 # =============================================================================
 set -uo pipefail
 
-AMF_LOG="/usr/local/src/open5gs/install/var/log/open5gs/amf.log"
-SMF_LOG="/usr/local/src/open5gs/install/var/log/open5gs/smf.log"
+AMF_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/amf.log"
+SMF_LOG="/usr/local/src/xcloud-5gs/install/var/log/xcloud/smf.log"
 
 # ── UE Definitions ──
 declare -A UE_SUPI UE_MSISDN
