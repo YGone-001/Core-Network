@@ -685,7 +685,7 @@ static bool server_send_rspmem_persistent(
 
     ogs_snprintf(srv_version, sizeof(srv_version),
             "%s %s",
-            ogs_app()->product_name ? ogs_app()->product_name : "xCloud",
+            ogs_app()->product_name ? ogs_app()->product_name : "xcloud",
             ogs_app()->version ? ogs_app()->version : "TEST");
     add_header(&nva[i++], "server", srv_version);
     add_header(&nva[i++], "date", get_date_string(datebuf));

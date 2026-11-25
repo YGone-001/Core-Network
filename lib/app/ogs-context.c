@@ -36,7 +36,7 @@ int ogs_app_context_init(void)
 
     memset(&self, 0, sizeof(ogs_app_context_t));
 
-    self.product_name = product_name ? product_name : "xCloud";
+    self.product_name = product_name ? product_name : "xcloud";
 
     initialized = 1;
 

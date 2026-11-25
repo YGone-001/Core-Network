@@ -16,7 +16,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 misc_db = '''
-    open5gs-dbctl
+    xcloud-dbctl
 '''.split()
 
 foreach file : misc_db

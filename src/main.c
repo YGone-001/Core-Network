@@ -25,7 +25,7 @@
 #include "version.h"
 
 #ifndef PRODUCT_NAME
-#define PRODUCT_NAME "xCloud"
+#define PRODUCT_NAME "xcloud"
 #endif
 
 static void show_version(void)

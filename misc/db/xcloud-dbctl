@@ -3,7 +3,7 @@
 version=0.10.3
 
 display_help() {
-    echo "open5gs-dbctl: Open5GS Database Configuration Tool ($version)"
+    echo "xcloud-dbctl: Xcloud Database Configuration Tool ($version)"
     echo "FLAGS: --db_uri=mongodb://localhost"
     echo "COMMANDS:" >&2
     echo "   add {imsi key opc}: adds a user to the database with default values"
@@ -42,7 +42,7 @@ while test $# -gt 0; do
   esac
 done
 
-DB_URI="${DB_URI:-mongodb://localhost/open5gs}"
+DB_URI="${DB_URI:-mongodb://localhost/xcloud}"
 
 if [ "$#" -lt 1 ]; then
     display_help
@@ -206,7 +206,7 @@ if [ "$1" = "add" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl add imsi key opc\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl add imsi key opc\""
     exit 1
 fi
 
@@ -480,13 +480,13 @@ if [ "$1" = "addT1" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl add imsi key opc\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl add imsi key opc\""
     exit 1
 fi
 
 if [ "$1" = "remove" ]; then
     if [ "$#" -ne 2 ]; then
-        echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl remove imsi\""
+        echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl remove imsi\""
         exit 1
     fi
 
@@ -497,7 +497,7 @@ fi
 
 if [ "$1" = "reset" ]; then
     if [ "$#" -ne 1 ]; then
-        echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl reset\""
+        echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl reset\""
         exit 1
     fi
 
@@ -507,7 +507,7 @@ fi
 
 if [ "$1" = "static_ip" ]; then
     if [ "$#" -ne 3 ]; then
-        echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl static_ip imsi ip\""
+        echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl static_ip imsi ip\""
         exit 1
     fi
     IMSI=$2
@@ -519,7 +519,7 @@ fi
 
 if [ "$1" = "static_ip6" ]; then
     if [ "$#" -ne 3 ]; then
-        echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl static_ip6 imsi ip\""
+        echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl static_ip6 imsi ip\""
         exit 1
     fi
     IMSI=$2
@@ -531,7 +531,7 @@ fi
 
 if [ "$1" = "type" ]; then
     if [ "$#" -ne 3 ]; then
-        echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl type imsi type\""
+        echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl type imsi type\""
         exit 1
     fi
     IMSI=$2
@@ -616,7 +616,7 @@ if [ "$1" = "add_ue_with_apn" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl add_ue_with_apn imsi key opc apn\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl add_ue_with_apn imsi key opc apn\""
     exit 1
 fi
 
@@ -698,7 +698,7 @@ if [ "$1" = "add_ue_with_slice" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl add_ue_with_slice imsi key opc apn sst sd\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl add_ue_with_slice imsi key opc apn sst sd\""
     exit 1
 fi
 
@@ -736,7 +736,7 @@ if [ "$1" = "update_apn" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl update_apn imsi apn num_slice\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl update_apn imsi apn num_slice\""
     exit 1
 fi
 
@@ -783,7 +783,7 @@ if [ "$1" = "update_slice" ]; then
         exit $?
     fi
 
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl update_slice imsi apn sst sd\""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl update_slice imsi apn sst sd\""
     exit 1
 fi
 if [ "$1" = "subscriber_status" ]; then
@@ -798,7 +798,7 @@ if [ "$1" = "subscriber_status" ]; then
             });" $DB_URI
         exit $?
     fi
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl subscriber_status imsi subscriber_status_val={0,1} operator_determined_barring={0..8}"
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl subscriber_status imsi subscriber_status_val={0,1} operator_determined_barring={0..8}"
     exit 1
 fi
 if [ "$1" = "lbo_roaming_allowed" ]; then
@@ -816,7 +816,7 @@ if [ "$1" = "lbo_roaming_allowed" ]; then
             });" $DB_URI
         exit $?
     fi
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl lbo_roaming_allowed imsi lbo_roaming_allowed={0,1}"
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl lbo_roaming_allowed imsi lbo_roaming_allowed={0,1}"
     exit 1
 fi
 if [ "$1" = "showall" ]; then
@@ -867,7 +867,7 @@ if [ "$1" = "ambr_speed" ]; then
 
         exit $?
     fi
-    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl ambr_speed imsi dl_value dl_unit ul_value ul_unit dl is for download and ul is for upload and the  unit values are[0=bps 1=Kbps 2=Mbps 3=Gbps 4=Tbps ] \""
+    echo "xcloud-dbctl: incorrect number of args, format is \"xcloud-dbctl ambr_speed imsi dl_value dl_unit ul_value ul_unit dl is for download and ul is for upload and the  unit values are[0=bps 1=Kbps 2=Mbps 3=Gbps 4=Tbps ] \""
     exit 1
 fi
 
