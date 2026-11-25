@@ -1,0 +1,19 @@
+@localstatedir@/log/xcloud/*.log {
+    daily
+    sharedscripts
+    missingok
+    compress
+    rotate 14
+    create 640 xcloud xcloud
+
+    postrotate
+        for i in xcloud-gsp-nrf xcloud-gsp-scp xcloud-gnc-sepp xcloud-gpc-pcrf \
+                 xcloud-gdm-hss xcloud-gdm-ausf xcloud-gdm-udm xcloud-gdm-udr \
+                 xcloud-gdg-upf xcloud-gnc-sgwc xcloud-gdg-sgwu xcloud-gnc-smf \
+                 xcloud-gnc-mme xcloud-gnc-amf; do
+            if systemctl --quiet is-active $i; then
+                 systemctl reload $i
+            fi
+        done
+    endscript
+}

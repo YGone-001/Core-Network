@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS NRF Daemon
+Description=Xcloud UDR Daemon
 Wants=mongodb.service mongod.service
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-nrfd -c @sysconfdir@/xcloud/nrf.yaml
+ExecStart=@bindir@/udrd -c @sysconfdir@/xcloud/udr.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

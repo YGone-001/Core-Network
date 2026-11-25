@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS AUSF Daemon
+Description=Xcloud MME Daemon
 After=network-online.target
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-ausfd -c @sysconfdir@/xcloud/ausf.yaml
+ExecStart=@bindir@/mmed -c @sysconfdir@/xcloud/mme.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

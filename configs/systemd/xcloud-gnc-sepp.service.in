@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS UDM Daemon
-After=network-online.target
+Description=Xcloud SEPP Daemon
+Wants=mongodb.service mongod.service
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-udmd -c @sysconfdir@/xcloud/udm.yaml
+ExecStart=@bindir@/seppd -c @sysconfdir@/xcloud/sepp1.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

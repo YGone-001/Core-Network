@@ -1,0 +1,17 @@
+# truncate rails logs every day at midnight, keep 14 previous logs, compress previous logs
+#
+# logfilename                         [owner:group] mode count size  when  flags [/pid_file]        [sig_num]
+@localstatedir@/log/xcloud/nrf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-nrfd/pid`
+@localstatedir@/log/xcloud/scp.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-scpd/pid`
+@localstatedir@/log/xcloud/sepp.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-seppd/pid`
+@localstatedir@/log/xcloud/pcrf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-pcrfd/pid`
+@localstatedir@/log/xcloud/hss.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-hssd/pid`
+@localstatedir@/log/xcloud/ausf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-ausfd/pid`
+@localstatedir@/log/xcloud/udm.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-udmd/pid`
+@localstatedir@/log/xcloud/udr.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-udrd/pid`
+@localstatedir@/log/xcloud/upf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-upfd/pid`
+@localstatedir@/log/xcloud/sgwc.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-sgwcd/pid`
+@localstatedir@/log/xcloud/sgwu.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-sgwud/pid`
+@localstatedir@/log/xcloud/smf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-smfd/pid`
+@localstatedir@/log/xcloud/mme.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-mmed/pid`
+@localstatedir@/log/xcloud/amf.log               644  14    *     $D0   GZ    @localstatedir@/run/xcloud-amfd/pid`

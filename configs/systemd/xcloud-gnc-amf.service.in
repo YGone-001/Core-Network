@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS MME Daemon
+Description=Xcloud AMF Daemon
 After=network-online.target
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-mmed -c @sysconfdir@/xcloud/mme.yaml
+ExecStart=@bindir@/amfd -c @sysconfdir@/xcloud/amf.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

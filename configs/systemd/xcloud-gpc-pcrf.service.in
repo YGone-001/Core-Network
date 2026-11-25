@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS BSF Daemon
+Description=Xcloud PCRF Daemon
 Wants=mongodb.service mongod.service
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-bsfd -c @sysconfdir@/xcloud/bsf.yaml
+ExecStart=@bindir@/pcrfd -c @sysconfdir@/xcloud/pcrf.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

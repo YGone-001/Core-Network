@@ -56,9 +56,9 @@ amf:
     integrity_order : [ NIA2, NIA1, NIA0 ]
     ciphering_order : [ NEA0, NEA1, NEA2 ]
   network_name:
-    full: Open5GS
+    full: xcloud
     short: Next
-  amf_name: open5gs-amf0
+  amf_name: xcloud-gnc-amf0
   time:
 #    t3502:
 #      value: 720   # 12 minutes * 60 = 720 seconds
@@ -68,11 +68,11 @@ amf:
 ################################################################################
 # SBI Server
 ################################################################################
-#  o Bind to the address on the eth0 and advertise as open5gs-amf.svc.local
+#  o Bind to the address on the eth0 and advertise as xcloud-gnc-amf.svc.local
 #  sbi:
 #    server:
 #      - dev:eth0
-#        advertise: open5gs-amf.svc.local
+#        advertise: xcloud-gnc-amf.svc.local
 #
 #  o Specify a custom port number 7777 while binding to the given address
 #  sbi:
@@ -80,19 +80,19 @@ amf:
 #      - address: amf.localdomain
 #        port: 7777
 #
-#  o Bind to 127.0.0.5 and advertise as open5gs-amf.svc.local
+#  o Bind to 127.0.0.5 and advertise as xcloud-gnc-amf.svc.local
 #  sbi:
 #    server:
 #      - address: 127.0.0.5
 #        port: 7777
-#        advertise: open5gs-amf.svc.local
+#        advertise: xcloud-gnc-amf.svc.local
 #
 #  o Bind to port 7777 but advertise with a different port number 8888
 #  sbi:
 #    server:
 #      - address: 127.0.0.5
 #        port: 7777
-#        advertise: open5gs-amf.svc.local:8888
+#        advertise: xcloud-gnc-amf.svc.local:8888
 #
 ################################################################################
 # SBI Client

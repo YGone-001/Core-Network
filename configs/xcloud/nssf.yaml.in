@@ -34,11 +34,11 @@ nssf:
 ################################################################################
 # SBI Server
 ################################################################################
-#  o Bind to the address on the eth0 and advertise as open5gs-nssf.svc.local
+#  o Bind to the address on the eth0 and advertise as xcloud-gnc-nssf.svc.local
 #  sbi:
 #    server:
 #      - dev:eth0
-#        advertise: open5gs-nssf.svc.local
+#        advertise: xcloud-gnc-nssf.svc.local
 #
 #  o Specify a custom port number 7777 while binding to the given address
 #  sbi:
@@ -46,19 +46,19 @@ nssf:
 #      - address: nssf.localdomain
 #        port: 7777
 #
-#  o Bind to 127.0.0.14 and advertise as open5gs-nssf.svc.local
+#  o Bind to 127.0.0.14 and advertise as xcloud-gnc-nssf.svc.local
 #  sbi:
 #    server:
 #      - address: 127.0.0.14
 #        port: 7777
-#        advertise: open5gs-nssf.svc.local
+#        advertise: xcloud-gnc-nssf.svc.local
 #
 #  o Bind to port 7777 but advertise with a different port number 8888
 #  sbi:
 #    server:
 #      - address: 127.0.0.14
 #        port: 7777
-#        advertise: open5gs-nssf.svc.local:8888
+#        advertise: xcloud-gnc-nssf.svc.local:8888
 #
 ################################################################################
 # SBI Client

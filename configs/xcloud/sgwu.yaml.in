@@ -35,7 +35,7 @@ sgwu:
 #  pfcp:
 #    server:
 #      - dev: eth0
-#        advertise: open5gs-sgwu.svc.local
+#        advertise: xcloud-gdg-sgwu.svc.local
 #
 ################################################################################
 # GTP-U Server

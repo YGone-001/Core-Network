@@ -1,15 +1,15 @@
 [Unit]
-Description=Open5GS PCF Daemon
-Wants=mongodb.service mongod.service
+Description=Xcloud SGW-U Daemon
+After=network-online.target
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-pcfd -c @sysconfdir@/xcloud/pcf.yaml
+ExecStart=@bindir@/sgwud -c @sysconfdir@/xcloud/sgwu.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

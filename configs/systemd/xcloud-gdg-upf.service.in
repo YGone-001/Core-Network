@@ -1,16 +1,16 @@
 [Unit]
-Description=Open5GS UPF Daemon
+Description=Xcloud UPF Daemon
 After=network-online.target systemd-networkd.service
 Wants=systemd-networkd.service
 
 [Service]
 Type=simple
 
-User=open5gs
-Group=open5gs
+User=xcloud
+Group=xcloud
 
 Restart=always
-ExecStart=@bindir@/open5gs-upfd -c @sysconfdir@/xcloud/upf.yaml
+ExecStart=@bindir@/upfd -c @sysconfdir@/xcloud/upf.yaml
 RestartSec=2
 RestartPreventExitStatus=1
 ExecReload=/bin/kill -HUP $MAINPID

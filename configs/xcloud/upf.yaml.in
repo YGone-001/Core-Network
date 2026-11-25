@@ -44,7 +44,7 @@ upf:
 #  pfcp:
 #    server:
 #      - dev: eth0
-#        advertise: open5gs-upf.svc.local
+#        advertise: xcloud-gdg-upf.svc.local
 #
 ################################################################################
 # GTP-U Server

@@ -16,24 +16,24 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 systemd_conf_in = '''
-    open5gs-mmed.service
-    open5gs-sgwcd.service
-    open5gs-smfd.service
-    open5gs-amfd.service
-    open5gs-sgwud.service
-    open5gs-upfd.service
-    open5gs-hssd.service
-    open5gs-pcrfd.service
-    open5gs-nrfd.service
-    open5gs-scpd.service
-    open5gs-seppd.service
-    open5gs-ausfd.service
-    open5gs-udmd.service
-    open5gs-pcfd.service
-    open5gs-nssfd.service
-    open5gs-bsfd.service
-    open5gs-udrd.service
-    open5gs-ocsd.service
+    xcloud-gnc-mme.service
+    xcloud-gnc-sgwc.service
+    xcloud-gnc-smf.service
+    xcloud-gnc-amf.service
+    xcloud-gdg-sgwu.service
+    xcloud-gdg-upf.service
+    xcloud-gdm-hss.service
+    xcloud-gpc-pcrf.service
+    xcloud-gsp-nrf.service
+    xcloud-gsp-scp.service
+    xcloud-gnc-sepp.service
+    xcloud-gdm-ausf.service
+    xcloud-gdm-udm.service
+    xcloud-gpc-pcf.service
+    xcloud-gnc-nssf.service
+    xcloud-gnc-bsf.service
+    xcloud-gdm-udr.service
+    xcloud-gnc-ocs.service
 '''.split()
 
 foreach file : systemd_conf_in
@@ -44,8 +44,8 @@ foreach file : systemd_conf_in
 endforeach
 
 systemd_conf = '''
-    99-open5gs.netdev
-    99-open5gs.network        
+    99-xcloud.netdev
+    99-xcloud.network        
 '''.split()
 
 foreach file : systemd_conf

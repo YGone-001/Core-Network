@@ -44,7 +44,7 @@ sgwc:
 #  pfcp:
 #    server:
 #      - dev: eth0
-#        advertise: open5gs-sgwc.svc.local
+#        advertise: xcloud-gnc-sgwc.svc.local
 #
 ################################################################################
 # PFCP Client
