@@ -165,10 +165,13 @@ smf_sources = files('''
     ../main.c
 '''.split())
 
-executable('smfd',
-    sources : smf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/smf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
-    include_directories : [srcinc, lic_inc],
-    dependencies : libsmf_dep,
-    install_rpath : libdir,
-    install : true)
+foreach t : [ ['smfd', 'xcloud-gnc-smf'], ['pgwcd', 'xcloud-gnc-pgwc'] ]
+    executable(t[0],
+        sources : smf_sources,
+        c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/smf.yaml"'.format(open5gs_sysconfdir),
+                  '-DPRODUCT_NAME="@0@"'.format(t[1])] + lic_c_args,
+        include_directories : [srcinc, lic_inc],
+        dependencies : libsmf_dep,
+        install_rpath : libdir,
+        install : true)
+endforeach

@@ -129,10 +129,13 @@ upf_sources = files('''
     ../main.c
 '''.split())
 
-executable('upfd',
-    sources : upf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/upf.yaml"'.format(open5gs_sysconfdir)] + lic_c_args,
-    include_directories : [srcinc, lic_inc],
-    dependencies : libupf_dep,
-    install_rpath : libdir,
-    install : true)
+foreach t : [ ['upfd', 'xcloud-gdg-upf'], ['pgwud', 'xcloud-gdg-pgwu'] ]
+    executable(t[0],
+        sources : upf_sources,
+        c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/upf.yaml"'.format(open5gs_sysconfdir),
+                  '-DPRODUCT_NAME="@0@"'.format(t[1])] + lic_c_args,
+        include_directories : [srcinc, lic_inc],
+        dependencies : libupf_dep,
+        install_rpath : libdir,
+        install : true)
+endforeach
