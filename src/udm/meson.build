@@ -69,7 +69,7 @@ udm_sources = files('''
 
 executable('udmd',
     sources : udm_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/udm.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-udm"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/udm.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-udm"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libudm_dep,
     install_rpath : libdir,

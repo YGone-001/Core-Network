@@ -112,7 +112,7 @@ ocs_sources = files('''
 
 executable('ocsd',
     sources : ocs_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/ocs.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-ocs"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/ocs.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-ocs"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : [libocs_dep,
                     libapp_dep,

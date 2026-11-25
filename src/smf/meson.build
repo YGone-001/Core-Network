@@ -168,7 +168,7 @@ smf_sources = files('''
 foreach t : [ ['smfd', 'xcloud-gnc-smf'], ['pgwcd', 'xcloud-gnc-pgwc'] ]
     executable(t[0],
         sources : smf_sources,
-        c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/smf.yaml"'.format(open5gs_sysconfdir),
+        c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/smf.yaml"'.format(xcloud_sysconfdir),
                   '-DPRODUCT_NAME="@0@"'.format(t[1])] + lic_c_args,
         include_directories : [srcinc, lic_inc],
         dependencies : libsmf_dep,

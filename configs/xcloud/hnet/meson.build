@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-hnet_sysconfdir = join_paths(open5gs_sysconfdir, 'hnet')
+hnet_sysconfdir = join_paths(xcloud_sysconfdir, 'hnet')
 meson.add_install_script(python3_exe, '-c',
         mkdir_p.format(hnet_sysconfdir))
 

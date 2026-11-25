@@ -57,7 +57,7 @@ if meson.version().version_compare('>=0.51.0')
 #
 # @pepsin
 # generated cmake subproject seems to include
-# open5gs/subprojects/prometheus-client-c/__CMake_build as include, which
+# xcloud/subprojects/prometheus-client-c/__CMake_build as include, which
 # doesn't exist and fail:
 #
 #    missing_include_dir = join_paths(meson.current_source_dir(), '../../subprojects/prometheus-client-c/__CMake_build')

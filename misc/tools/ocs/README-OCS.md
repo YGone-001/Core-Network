@@ -57,7 +57,7 @@ OCS 支持按 APN + Rating-Group + Service-Identifier 精细化匹配 tariff rul
 ## 运行前提
 
 ```text
-运行目录：/usr/local/src/open5gs
+运行目录：/usr/local/src/xcloud-5gs
 数据库：xcloud
 运行方式：mongosh xcloud misc/tools/ocs/<script>.js
 测试 IMSI：417010000000003

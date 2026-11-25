@@ -15,11 +15,11 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-open5gs_sysconfdir = join_paths(sysconfdir, 'xcloud')
+xcloud_sysconfdir = join_paths(sysconfdir, 'xcloud')
 meson.add_install_script(python3_exe, '-c',
-        mkdir_p.format(open5gs_sysconfdir))
+        mkdir_p.format(xcloud_sysconfdir))
 
-open5gs_conf = '''
+xcloud_conf = '''
     mme.yaml
     sgwc.yaml
     sgwu.yaml
@@ -41,13 +41,13 @@ open5gs_conf = '''
     ocs.yaml
 '''.split()
 
-foreach file : open5gs_conf
+foreach file : xcloud_conf
     gen = configure_file(
             input : file + '.in',
             output : file,
             configuration : conf_data)
     meson.add_install_script(python3_exe, '-c',
-            install_conf.format(gen, open5gs_sysconfdir))
+            install_conf.format(gen, xcloud_sysconfdir))
 endforeach
 
 subdir('tls')

@@ -3352,7 +3352,7 @@ static const uint8_t *ipcp_contains_option(
 }
 
 #include "../version.h"
-static const char *pap_welcome = "Welcome to smfd " OPEN5GS_VERSION;
+static const char *pap_welcome = "Welcome to smfd " XCLOUD_VERSION;
 
 int smf_pco_build(uint8_t *pco_buf, uint8_t *buffer, int length,
         smf_sess_t *sess)

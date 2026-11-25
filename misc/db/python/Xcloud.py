@@ -2,7 +2,7 @@ import pymongo
 import random
 import bson
 
-class Open5GS:
+class Xcloud:
     def __init__(self, server, port):
         self.server = server
         self.port = port

@@ -35,7 +35,7 @@ libdiameter_common_sources = files('''
 
 libdiameter_common_inc = include_directories('.')
 
-# At this point, Open5GS always use the subproject of freeDiameter
+# At this point, Xcloud always use the subproject of freeDiameter
 freeDiameter_proj = subproject('freeDiameter')
 libfdcore_dep = freeDiameter_proj.get_variable('libfdcore_dep')
 

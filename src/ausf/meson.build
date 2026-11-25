@@ -69,7 +69,7 @@ ausf_sources = files('''
 
 executable('ausfd',
     sources : ausf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/ausf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-ausf"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/ausf.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gdm-ausf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libausf_dep,
     install_rpath : libdir,

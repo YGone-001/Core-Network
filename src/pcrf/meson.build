@@ -79,7 +79,7 @@ pcrf_sources = files('''
 
 executable('pcrfd',
     sources : pcrf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/pcrf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gpc-pcrf"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/pcrf.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gpc-pcrf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libpcrf_dep,
     install_rpath : libdir,

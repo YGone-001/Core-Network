@@ -66,7 +66,7 @@ nrf_sources = files('''
 
 executable('nrfd',
     sources : nrf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/nrf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gsp-nrf"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/nrf.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gsp-nrf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libnrf_dep,
     install_rpath : libdir,

@@ -66,7 +66,7 @@ nssf_sources = files('''
 
 executable('nssfd',
     sources : nssf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/nssf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-nssf"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/nssf.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gnc-nssf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libnssf_dep,
     install_rpath : libdir,

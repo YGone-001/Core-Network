@@ -86,7 +86,7 @@ pcf_sources = files('''
 
 executable('pcfd',
     sources : pcf_sources,
-    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/pcf.yaml"'.format(open5gs_sysconfdir), '-DPRODUCT_NAME="xcloud-gpc-pcf"'] + lic_c_args,
+    c_args : ['-DDEFAULT_CONFIG_FILENAME="@0@/pcf.yaml"'.format(xcloud_sysconfdir), '-DPRODUCT_NAME="xcloud-gpc-pcf"'] + lic_c_args,
     include_directories : [srcinc, lic_inc],
     dependencies : libpcf_dep,
     install_rpath : libdir,

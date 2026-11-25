@@ -30,7 +30,7 @@
 
 static void show_version(void)
 {
-    printf("%s %s\n\n", PRODUCT_NAME, OPEN5GS_VERSION);
+    printf("%s %s\n\n", PRODUCT_NAME, XCLOUD_VERSION);
 }
 
 static void show_help(const char *name)
@@ -213,7 +213,7 @@ int main(int argc, const char *const argv[])
 
     ogs_app_set_product_name(PRODUCT_NAME);
 
-    rv = ogs_app_initialize(OPEN5GS_VERSION, DEFAULT_CONFIG_FILENAME, argv_out);
+    rv = ogs_app_initialize(XCLOUD_VERSION, DEFAULT_CONFIG_FILENAME, argv_out);
     if (rv != OGS_OK) {
         if (rv == OGS_RETRY)
             return EXIT_SUCCESS;

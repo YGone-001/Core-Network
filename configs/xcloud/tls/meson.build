@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-tls_sysconfdir = join_paths(open5gs_sysconfdir, 'tls')
+tls_sysconfdir = join_paths(xcloud_sysconfdir, 'tls')
 meson.add_install_script(python3_exe, '-c',
         mkdir_p.format(tls_sysconfdir))
 
