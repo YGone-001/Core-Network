@@ -11,7 +11,7 @@ body:
         
         This form should only be used if _you can reporoduce_ the bug the in the *current* release of
         xCloud Stack. For installation, configuration or other help with xCloud please
-        use our [discussion forum](https://github.com/open5gs/open5gs/discussions).
+        contact the project maintainers.
         
         **This form is not for support requests.**
   - type: input
