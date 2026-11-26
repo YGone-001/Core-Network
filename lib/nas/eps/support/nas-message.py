@@ -41,7 +41,6 @@ def output_header_to_file(f):
  *
  * Copyright (C) 2019-2026 by Sukchan Lee <acetcom@gmail.com>
  *
- * This file is part of Open5GS.
  *
  * Permission is hereby granted, free of charge, to any person obtaining
  * a copy of this software and associated documentation files (the

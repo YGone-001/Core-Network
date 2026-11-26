@@ -39,7 +39,6 @@ def output_header_to_file(f):
     f.write("""/*
  * Copyright (C) 2019-2026 by Sukchan Lee <acetcom@gmail.com>
  *
- * This file is part of Open5GS.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Affero General Public License as published by

@@ -1,7 +1,6 @@
 /*
  * Copyright (C) 2025 by Juraj Elias <juraj.elias@gmail.com>
  *
- * This file is part of Open5GS.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU Affero General Public License as published by
