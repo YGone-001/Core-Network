@@ -802,8 +802,8 @@ bool ogs_sbi_client_send_via_scp_or_sepp(
          * change full URI to SCP or SEPP as below.
          *
          * OLD: http://127.0.0.5:7777/nnrf-nfm/v1/nf-status-notify
-         * SCP: https://scp.open5gs.org/nnrf-nfm/v1/nf-status-notify
-         * SEPP: https://sepp.open5gs.org/nnrf-nfm/v1/nf-status-notify
+         * SCP: https://scp.xcloud.org/nnrf-nfm/v1/nf-status-notify
+         * SEPP: https://sepp.xcloud.org/nnrf-nfm/v1/nf-status-notify
          */
         char *apiroot = NULL;
         char *path = NULL;
