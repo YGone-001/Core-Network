@@ -1,4 +1,4 @@
-<p align="center"><a href="https://open5gs.org" target="_blank" rel="noopener noreferrer"><img width="100" src="https://open5gs.org/assets/img/open5gs-logo-only.png" alt="Open5GS logo"></a></p>
+<p align="center"><a href="https://open5gs.org" target="_blank" rel="noopener noreferrer"><img width="100" src="https://open5gs.org/assets/img/open5gs-logo-only.png" alt="Xcloud logo"></a></p>
 
 ## Getting Started
 
@@ -6,7 +6,7 @@ Please follow the [documentation](https://open5gs.org/open5gs/docs/) at [open5gs
 
 ## Sponsors
 
-If you find Open5GS useful for work, please consider supporting this Open Source project by [Becoming a sponsor](https://github.com/sponsors/acetcom). To manage the funding transactions transparently, you can donate through [OpenCollective](https://opencollective.com/open5gs).
+If you find Xcloud useful for work, please consider supporting this Open Source project by [Becoming a sponsor](https://github.com/sponsors/acetcom). To manage the funding transactions transparently, you can donate through [OpenCollective](https://opencollective.com/open5gs).
 
 <p align="center">
   <a target="_blank" href="https://open5gs.org/#sponsors">
@@ -16,13 +16,13 @@ If you find Open5GS useful for work, please consider supporting this Open Source
 
 ## Community
 
-- Problem with Open5GS can be filed as [issues](https://github.com/open5gs/open5gs/issues) in this repository.
+- Problem with Xcloud can be filed as [issues](https://github.com/open5gs/open5gs/issues) in this repository.
 - Other topics related to this project are happening on the [discussions](https://github.com/open5gs/open5gs/discussions).
 - Voice and text chat are available in Xcloud's [Discord](https://discordapp.com/) workspace. Use [this link](https://discord.gg/GreNkuc) to get started.
 
 ## Contributing
 
-If you're contributing through a pull request to Open5GS project on GitHub, please read the [Contributor License Agreement](https://open5gs.org/open5gs/cla/) in advance.
+If you're contributing through a pull request to Xcloud project on GitHub, please read the [Contributor License Agreement](https://open5gs.org/open5gs/cla/) in advance.
 
 ## License
 

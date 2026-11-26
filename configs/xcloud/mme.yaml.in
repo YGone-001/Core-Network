@@ -167,7 +167,7 @@ mme:
 #                lac: 43690
 #              rac: 187
 #            ci: 1223
-#        - name: sgsn3.open5gs.org
+#        - name: sgsn3.xcloud.org
 #          default_route: true
 #
 ################################################################################
@@ -176,7 +176,7 @@ mme:
 #  o MSC/VLR
 #  sgsap:
 #    client:
-#      - address: msc.open5gs.org # SCTP server address configured on the MSC/VLR
+#      - address: msc.xcloud.org # SCTP server address configured on the MSC/VLR
 #        local_address: 127.0.0.2 # SCTP local IP addresses to be bound in the MME
 #        map:
 #          tai:

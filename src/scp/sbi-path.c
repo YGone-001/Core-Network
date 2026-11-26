@@ -1122,7 +1122,7 @@ static void copy_request(
      *
      * To remove the followings,
      *   Scheme - https
-     *   Authority - scp.open5gs.org
+     *   Authority - scp.xcloud.org
      */
     target->http.headers = ogs_hash_make();
     ogs_assert(target->http.headers);

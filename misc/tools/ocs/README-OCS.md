@@ -972,7 +972,7 @@ OCS 内置 Prometheus HTTP server，除暴露 metrics 指标外，还提供一�
 http://127.0.0.17:9090
 ```
 
-该接口由 `ocsd` 进程内置的 Open5GS metrics/custom endpoint 框架提供。
+该接口由 `ocsd` 进程内置的 Xcloud metrics/custom endpoint 框架提供。
 **只用于只读查询与健康检查。写操作仍使用上方 mongosh 运维脚本。**
 
 ### Prometheus 指标

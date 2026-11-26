@@ -116,13 +116,13 @@ $ sudo apt install xcloud
 
 #### Debian
 
-The Open5GS packages for Debian are available on [OBS](https://build.opensuse.org/project/show/home:acetcom:open5gs). If you want to use the latest Debian version like *Debian* 10(Buster), you need to install MongoDB first.
+The Xcloud packages for Debian are available on [OBS](https://build.opensuse.org/project/show/home:acetcom:open5gs). If you want to use the latest Debian version like *Debian* 10(Buster), you need to install MongoDB first.
 
 
 ```bash
 $ sudo apt update
 $ wget -qO - https://build.opensuse.org/projects/home:acetcom/signing_keys/download\?kind\=gpg | sudo apt-key add -
-$ sudo sh -c "echo 'deb http://download.opensuse.org/repositories/home:/acetcom:/open5gs:/latest/Debian_10/ ./' > /etc/apt/sources.list.d/open5gs.list"
+$ sudo sh -c "echo 'deb http://download.opensuse.org/repositories/home:/acetcom:/open5gs:/latest/Debian_10/ ./' > /etc/apt/sources.list.d/xcloud.list"
 $ sudo apt update
 $ sudo apt install xcloud
 ```
@@ -176,7 +176,7 @@ https://downloads.osmocom.org/packages/osmocom:/nightly/xUbuntu_22.04/
 
 #### openSUSE
 
-[Martin Hauke](https://build.opensuse.org/user/show/mnhauke) packaged Open5GS for *openSUSE* on [OBS](https://build.opensuse.org/package/show/home:mnhauke:open5gs/open5gs).
+[Martin Hauke](https://build.opensuse.org/user/show/mnhauke) packaged Xcloud for *openSUSE* on [OBS](https://build.opensuse.org/package/show/home:mnhauke:open5gs/open5gs).
 
 ```bash
 $ sudo zypper addrepo -f obs://home:mnhauke:xcloud home:mnhauke:xcloud

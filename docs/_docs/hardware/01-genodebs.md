@@ -5,7 +5,7 @@ head_inline: "<style> .blue { color: blue; } .bold { font-weight: bold; } </styl
 
 This page lists Radio hardware that has been tested by members of the Xcloud community,
 
-If you have tested radio hardware from a vendor not listed with Open5GS, please add it to this page [by creating a PR on GitHub.](https://github.com/open5gs/open5gs)
+If you have tested radio hardware from a vendor not listed with Xcloud, please add it to this page [by creating a PR on GitHub.](https://github.com/open5gs/open5gs)
 
 ### Commercial 5G
 ---

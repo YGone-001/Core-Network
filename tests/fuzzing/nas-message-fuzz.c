@@ -8,7 +8,7 @@
 #define kMaxInputLength 1024
 
 extern int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size) 
-{ /* open5gs/tests/unit/nas-message-test.c */
+{ /* xcloud/tests/unit/nas-message-test.c */
 
     if (Size < kMinInputLength || Size > kMaxInputLength) {
         return 1;

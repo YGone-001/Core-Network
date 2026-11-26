@@ -462,7 +462,7 @@ static void copy_request(
      *
      * To remove the followings,
      *   Scheme - https
-     *   Authority - sepp.open5gs.org
+     *   Authority - sepp.xcloud.org
      */
     target->http.headers = ogs_hash_make();
     ogs_assert(target->http.headers);

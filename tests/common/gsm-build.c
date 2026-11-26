@@ -131,7 +131,7 @@ ogs_pkbuf_t *testgsm_build_pdu_session_modification_request(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
 
         memset(qos_rule, 0, sizeof(qos_rule));
-        qos_rule[0].identifier = qos_flow->qfi; /* Use QFI in Open5GS */
+        qos_rule[0].identifier = qos_flow->qfi; /* Use QFI in Xcloud */
         qos_rule[0].code = qos_rule_code;
 
         if (qos_rule_code ==

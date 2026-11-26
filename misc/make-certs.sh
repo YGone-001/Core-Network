@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Generate TLS certificates for Open5GS network elements
+# Generate TLS certificates for Xcloud network elements
 #
 # Usage: ./make-certs.sh <output_dir>
 # Example: ./make-certs.sh /usr/local/src/xcloud-5gs/install/etc/xcloud/tls
