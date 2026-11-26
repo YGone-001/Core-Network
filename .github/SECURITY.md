@@ -2,9 +2,9 @@
 
 ## Reporting a Vulnerability
 
-The Xcloud project takes security vulnerabilities seriously.
+The xCloud project takes security vulnerabilities seriously.
 
-If you believe you have discovered a security issue in Xcloud, please report it privately and avoid public disclosure until the issue has been reviewed and addressed.
+If you believe you have discovered a security issue in xCloud, please report it privately and avoid public disclosure until the issue has been reviewed and addressed.
 
 Please report vulnerabilities privately using GitHub's "Report a vulnerability" button under the Security tab (Security → Advisories → Report a vulnerability). This opens a private advisory visible only to the maintainers.
 
@@ -25,13 +25,13 @@ the bundled WebUI.
 The following are generally considered out of scope:
 
 * Vulnerabilities in third-party software or dependencies
-* Issues caused by deployment or configuration choices outside Xcloud
+* Issues caused by deployment or configuration choices outside xCloud
 * Reports generated only by automated scanners without demonstrated impact
 * Theoretical issues without a realistic threat model or attack scenario
 
 ## Supported Versions
 
-Users are encouraged to use the latest stable release of Xcloud.
+Users are encouraged to use the latest stable release of xCloud.
 
 Security fixes are generally applied to actively maintained versions.
 
@@ -39,4 +39,4 @@ Security fixes are generally applied to actively maintained versions.
 
 Please allow maintainers reasonable time to investigate and address reported vulnerabilities before public disclosure.
 
-The Xcloud project appreciates responsible and coordinated vulnerability disclosure.
+The xCloud project appreciates responsible and coordinated vulnerability disclosure.

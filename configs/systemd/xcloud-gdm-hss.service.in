@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud HSS Daemon
+Description=xCloud HSS Daemon
 Wants=mongodb.service mongod.service
 
 [Service]

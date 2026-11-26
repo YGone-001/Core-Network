@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud NSSF Daemon
+Description=xCloud NSSF Daemon
 After=network-online.target
 
 [Service]

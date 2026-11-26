@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud AMF Daemon
+Description=xCloud AMF Daemon
 After=network-online.target
 
 [Service]

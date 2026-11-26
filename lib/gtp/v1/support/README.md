@@ -2,7 +2,7 @@ Regenerate GTPv1 TLV message files
 ===================================
 
 This document describes how to regenerate the GTPv1-C TLV message
-encoder/decoder files for Xcloud using the 3GPP TS 29.060 document.
+encoder/decoder files for xCloud using the 3GPP TS 29.060 document.
 
 Install dependency
 ==================
@@ -172,7 +172,7 @@ Check for generation errors in the cache.
 grep -R "Traceback\|ValueError\|no IE type found" -n cache
 ```
 
-Build Xcloud.
+Build xCloud.
 
 ```sh
 ninja -C build

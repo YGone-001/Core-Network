@@ -10,13 +10,13 @@ body:
         **Please note**
         
         This form should only be used if _you can reporoduce_ the bug the in the *current* release of
-        Xcloud Stack. For installation, configuration or other help with Xcloud please
+        xCloud Stack. For installation, configuration or other help with xCloud please
         use our [discussion forum](https://github.com/open5gs/open5gs/discussions).
         
         **This form is not for support requests.**
   - type: input
     attributes:
-      label: Xcloud Release, Revision, or Tag
+      label: xCloud Release, Revision, or Tag
       description: Please check if your issue has been resolved in the latest release.
       placeholder: v2.7.1
     validations:
@@ -26,7 +26,7 @@ body:
       label: Steps to reproduce
       description: >
         Please describe in detail the steps needed to reproduce this bug. These steps
-        should reproduce the issue on the most current release of Xcloud. Be sure to
+        should reproduce the issue on the most current release of xCloud. Be sure to
         include configuration and platform details.
         Please include logs from the relevant daemons as well as any relevant packet captures.
     validations:

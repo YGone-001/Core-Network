@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud SGW-C Daemon
+Description=xCloud SGW-C Daemon
 After=network-online.target
 
 [Service]

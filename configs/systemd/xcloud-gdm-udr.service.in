@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud UDR Daemon
+Description=xCloud UDR Daemon
 Wants=mongodb.service mongod.service
 
 [Service]

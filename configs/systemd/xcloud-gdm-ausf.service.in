@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud AUSF Daemon
+Description=xCloud AUSF Daemon
 After=network-online.target
 
 [Service]

@@ -1,6 +1,6 @@
-## Xcloud Python Library
+## xCloud Python Library
 
-Basic Python library to interface with MongoDB subscriber DB in Xcloud HSS / PCRF. Requires Python 3+, pymongo and bson. (All available through PIP)
+Basic Python library to interface with MongoDB subscriber DB in xCloud HSS / PCRF. Requires Python 3+, pymongo and bson. (All available through PIP)
 
 If you are planning to run this on a different machine other than localhost (the machine hosting the MongoDB service) you will need to enable remote access to MongoDB by binding it's IP to 0.0.0.0:
 
@@ -14,8 +14,8 @@ Restart MongoDB for changes to take effect.
 
 Basic Example:
 ```
-import Xcloud
-Xcloud_1 = Xcloud("10.0.1.118", 27017)
+import xCloud
+xCloud_1 = xCloud("10.0.1.118", 27017)
 
 slice_data = [
     {
@@ -53,15 +53,15 @@ sub_data = {
   "__v": 0
 }
 
-print(Xcloud_1.AddSubscriber(sub_data))                        #Add Subscriber using dict of sub_data
+print(xCloud_1.AddSubscriber(sub_data))                        #Add Subscriber using dict of sub_data
 
-print(Xcloud_1.GetSubscriber('891012222222300'))               #Get added Subscriber's details
+print(xCloud_1.GetSubscriber('891012222222300'))               #Get added Subscriber's details
 
-print(Xcloud_1.UpdateSubscriber('891012222222300', sub_data))  #Update subscriber
+print(xCloud_1.UpdateSubscriber('891012222222300', sub_data))  #Update subscriber
 
-print(Xcloud_1.DeleteSubscriber('891012222222300'))            #Delete Subscriber
+print(xCloud_1.DeleteSubscriber('891012222222300'))            #Delete Subscriber
 
-Subscriber_List = Xcloud_1.GetSubscribers()
+Subscriber_List = xCloud_1.GetSubscribers()
 for subscribers in Subscriber_List:
   print(subscribers['imsi'])
 

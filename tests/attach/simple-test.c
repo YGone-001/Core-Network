@@ -189,7 +189,7 @@ static void test1_func(abts_case *tc, void *data)
 /*
  * Discussion #1776 was raised,
  * but we decided not to allow unspecified addresses
- * because Xcloud has already sent interface identifiers
+ * because xCloud has already sent interface identifiers
  * in the registgration/attach process.
  *
  *

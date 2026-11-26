@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud NRF Daemon
+Description=xCloud NRF Daemon
 Wants=mongodb.service mongod.service
 
 [Service]

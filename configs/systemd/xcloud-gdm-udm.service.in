@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud UDM Daemon
+Description=xCloud UDM Daemon
 After=network-online.target
 
 [Service]

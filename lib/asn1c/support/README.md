@@ -2,7 +2,7 @@ Regenerate NGAP/S1AP ASN.1 files
 ================================
 
 This document describes how to regenerate the NGAP/S1AP ASN.1
-encoder/decoder files for Xcloud using `asn1c`.
+encoder/decoder files for xCloud using `asn1c`.
 
 The generated files are based on the 3GPP ASN.1 specifications and the
 `mouse07410/asn1c` `vlm_master` branch.
@@ -146,9 +146,9 @@ diff -u asn_internal.h ~/Documents/git/my/asn1c/skeletons/asn_internal.h
 ```
 
 The allocator macros in `asn_internal.h` are intentionally modified for
-Xcloud.
+xCloud.
 
-Keep the Xcloud-specific memory allocation wrappers:
+Keep the xCloud-specific memory allocation wrappers:
 
 ```c
 #include "proto/ogs-proto.h"
@@ -186,7 +186,7 @@ In `vim`, use:
 %s/\s*\\\s*$//g
 ```
 
-Then update the Xcloud build and header files as follows.
+Then update the xCloud build and header files as follows.
 
 Add generated `.c` files to the corresponding Meson build files:
 
@@ -291,7 +291,7 @@ git status
 git diff
 ```
 
-Then build Xcloud to make sure the regenerated files compile correctly:
+Then build xCloud to make sure the regenerated files compile correctly:
 
 ```sh
 ninja -C build

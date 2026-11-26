@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Generate TLS certificates for Xcloud network elements
+# Generate TLS certificates for xCloud network elements
 #
 # Usage: ./make-certs.sh <output_dir>
 # Example: ./make-certs.sh /usr/local/src/xcloud-5gs/install/etc/xcloud/tls
@@ -39,7 +39,7 @@ echo "=========================================="
 
 openssl req -new -x509 -days $DAYS -newkey rsa:2048 -nodes \
     -keyout "$OUTPUT_DIR/ca.key" -out "$OUTPUT_DIR/ca.crt" \
-    -subj "/CN=xcloud-ca/C=SY/ST=Damascus/O=Xcloud"
+    -subj "/CN=xcloud-ca/C=SY/ST=Damascus/O=xCloud"
 
 echo ""
 echo "=========================================="
@@ -55,7 +55,7 @@ for elem in $EPC_ELEMENTS; do
         -out "$OUTPUT_DIR/${elem}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${elem}.key" \
         -out "$OUTPUT_DIR/${elem}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=xCloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${elem}.csr" -out "$OUTPUT_DIR/${elem}.crt" \
@@ -84,7 +84,7 @@ for elem in $FIVEGC_ELEMENTS; do
         -out "$OUTPUT_DIR/${CERT_NAME}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${CERT_NAME}.key" \
         -out "$OUTPUT_DIR/${CERT_NAME}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=xCloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${CERT_NAME}.csr" -out "$OUTPUT_DIR/${CERT_NAME}.crt" \
@@ -106,7 +106,7 @@ for elem in $IMS_ELEMENTS; do
         -out "$OUTPUT_DIR/${elem}.key" 2>/dev/null
     openssl req -new -key "$OUTPUT_DIR/${elem}.key" \
         -out "$OUTPUT_DIR/${elem}.csr" \
-        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=Xcloud" 2>/dev/null
+        -subj "/CN=${FQDN}/C=SY/ST=Damascus/O=xCloud" 2>/dev/null
     openssl ca -batch -notext -days $DAYS \
         -keyfile "$OUTPUT_DIR/ca.key" -cert "$OUTPUT_DIR/ca.crt" \
         -in "$OUTPUT_DIR/${elem}.csr" -out "$OUTPUT_DIR/${elem}.crt" \

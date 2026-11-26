@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud PCRF Daemon
+Description=xCloud PCRF Daemon
 Wants=mongodb.service mongod.service
 
 [Service]

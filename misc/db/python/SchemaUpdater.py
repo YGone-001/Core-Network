@@ -1,5 +1,5 @@
-#Xcloud MongoDB Schema Update Script
-#Updates existing subscribers configured prior to the database change to the new format to work with more recent version of Xcloud
+#xCloud MongoDB Schema Update Script
+#Updates existing subscribers configured prior to the database change to the new format to work with more recent version of xCloud
 #Additional functionlality like PCC rules, static assignment etc, not tested. If it's not listed below it's probably not migrated by this script.
 #Written by @nickvsnetworking 30/03/2021
 

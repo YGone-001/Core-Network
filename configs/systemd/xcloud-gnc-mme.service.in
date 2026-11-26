@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud MME Daemon
+Description=xCloud MME Daemon
 After=network-online.target
 
 [Service]

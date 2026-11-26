@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud OCS Daemon
+Description=xCloud OCS Daemon
 Wants=mongodb.service mongod.service
 
 [Service]

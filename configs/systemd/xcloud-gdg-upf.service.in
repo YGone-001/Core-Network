@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud UPF Daemon
+Description=xCloud UPF Daemon
 After=network-online.target systemd-networkd.service
 Wants=systemd-networkd.service
 

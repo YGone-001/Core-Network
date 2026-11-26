@@ -1,5 +1,5 @@
 [Unit]
-Description=Xcloud SCP Daemon
+Description=xCloud SCP Daemon
 Wants=mongodb.service mongod.service
 
 [Service]
