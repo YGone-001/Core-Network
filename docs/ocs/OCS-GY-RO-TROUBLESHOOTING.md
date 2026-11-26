@@ -1,6 +1,6 @@
 # OCS Gy/Ro 排障手册
 
-Xcloud OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费。
+xCloud OCS 常见故障排查指南，覆盖 Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费。
 
 ---
 
@@ -1471,7 +1471,7 @@ FATAL: startup_cleanup is disabled
 
 ```
 ERROR: deny_all mode cannot have non-empty automatic_imsi_allowlist
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: deny_all` 与非空 `automatic_imsi_allowlist` 冲突。
@@ -1484,7 +1484,7 @@ FATAL: Xcloud initialization failed. Aborted
 
 ```
 ERROR: allowlist mode requires at least one IMSI in automatic_imsi_allowlist
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: allowlist` 要求至少一个 IMSI。
@@ -1497,7 +1497,7 @@ FATAL: Xcloud initialization failed. Aborted
 
 ```
 ERROR: orphan_reconcile automatic=true is not supported — use automatic=false
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** ORPHAN automatic cleanup 尚未实现。
@@ -1510,7 +1510,7 @@ FATAL: Xcloud initialization failed. Aborted
 
 ```
 ERROR: legacy automatic cleanup requires schema_version: 2 and automatic_imsi_mode
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** Legacy schema 不支持 automatic cleanup。
@@ -1523,7 +1523,7 @@ FATAL: Xcloud initialization failed. Aborted
 
 ```
 ERROR: inactivity_timeout (599) must be >= 600 seconds
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** `inactivity_timeout` 不能低于 600 秒。
@@ -1536,7 +1536,7 @@ FATAL: Xcloud initialization failed. Aborted
 
 ```
 ERROR: all mode cannot have non-empty automatic_imsi_allowlist
-FATAL: Xcloud initialization failed. Aborted
+FATAL: xCloud initialization failed. Aborted
 ```
 
 **原因：** `automatic_imsi_mode: all` 表示不限制 IMSI 范围，不能同时指定 allowlist。

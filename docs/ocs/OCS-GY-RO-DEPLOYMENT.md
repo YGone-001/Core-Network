@@ -1,6 +1,6 @@
 # OCS Gy/Ro 部署手册
 
-Xcloud OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费、Ro IMS 语音在线计费、Ro SMS 事件计费。
+xCloud OCS（Online Charging System）部署指南，覆盖 Gy 数据在线计费、Ro IMS 语音在线计费、Ro SMS 事件计费。
 
 ---
 

@@ -1,6 +1,6 @@
 # OCS MongoDB Collections 完整说明
 
-> 本文档描述 Xcloud OCS（Online Charging System）使用的全部 7 个 MongoDB Collection，
+> 本文档描述 xCloud OCS（Online Charging System）使用的全部 7 个 MongoDB Collection，
 > 包括每个字段的 BSON 类型、含义、读写时机、生命周期和 Collection 间关系。
 >
 > **当前版本**：覆盖 Gy 数据计费 + Ro IMS 语音计费 + Ro SMS 事件计费 + 周期自动清理（阶段 33.3 完成）。

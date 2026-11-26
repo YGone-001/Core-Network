@@ -486,7 +486,7 @@ No_SCTP;
 | `No_TCP` | （不设置） | 禁用 TCP，仅使用 SCTP |
 | `Prefer_TCP` | （不设置） | 优先使用 TCP |
 
-OCS 默认使用 TCP（`No_SCTP`），因为 Xcloud 环境通常不支持 SCTP。
+OCS 默认使用 TCP（`No_SCTP`），因为 xCloud 环境通常不支持 SCTP。
 
 ### Endpoint
 

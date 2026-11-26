@@ -1,6 +1,6 @@
 # OCS Gy/Ro 测试手册
 
-Xcloud OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流程。
+xCloud OCS Gy 数据计费、Ro IMS 语音计费、Ro SMS 事件计费测试流程。
 
 ---
 
@@ -1853,7 +1853,7 @@ frozen_decision=ORPHAN_RESERVATION_RECONCILE
 ```bash
 # 测试：deny_all + 非空列表
 ./bin/ocsd -c /tmp/test.yaml 2>&1 | grep "FATAL"
-# → FATAL: Xcloud initialization failed. Aborted
+# → FATAL: xCloud initialization failed. Aborted
 ```
 
 以下配置组合必须 FATAL 退出：
