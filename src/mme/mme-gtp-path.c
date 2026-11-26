@@ -625,8 +625,6 @@ void mme_gtp_send_release_all_ue_in_enb(mme_enb_t *enb, int action)
         if (mme_ue) {
             if (action == OGS_GTP_RELEASE_S1_CONTEXT_REMOVE_BY_LO_CONNREFUSED) {
                 /*
-                 * https://github.com/open5gs/open5gs/pull/1497
-                 *
                  * 1. eNB, SGW-U and UPF go offline at the same time.
                  * 2. MME sends Release Access Bearer Request to SGW-C
                  * 3. SGW-C/SMF sends PFCP modification,

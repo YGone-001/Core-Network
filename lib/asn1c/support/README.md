@@ -40,19 +40,6 @@ autoreconf -fi
 make -j8
 ```
 
-Alternatively, the Open5GS fork may be used:
-
-```sh
-cd ~/Documents/git/my
-
-git clone https://github.com/open5gs/asn1c.git
-cd asn1c
-
-autoreconf -fi
-./configure
-make -j8
-```
-
 Prepare S1AP ASN.1 input file
 =============================
 

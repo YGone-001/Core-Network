@@ -1,8 +1,8 @@
 /*********************************************************************************************************
  * Software License Agreement (BSD License)                                                               *
- * Author: Sukchan Lee <acetcom@gmail.com>>                                                                *
+ * Author: Thomas Klausner <tk@giga.or.at>                                                                *
  *                                                                                                        *
- * Copyright (c) 2017, Open5gs Group
+ * Copyright (c) 2013, Thomas Klausner
  * All rights reserved.                                                                                   *
  *                                                                                                        *
  * Written under contract by nfotex IT GmbH, http://nfotex.com/                                           *
