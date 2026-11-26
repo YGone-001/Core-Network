@@ -2,7 +2,7 @@ Regenerate 5GS NAS message files
 ================================
 
 This document describes how to regenerate the 5GS NAS message
-encoder/decoder files for Open5GS using the 3GPP TS 24.501 document.
+encoder/decoder files for Xcloud using the 3GPP TS 24.501 document.
 
 Install dependency
 ==================
@@ -135,7 +135,7 @@ Check the generated changes.
 git diff ../ies.h ../ies.c ../message.h ../decoder.c ../encoder.c ../types.h
 ```
 
-Build Open5GS.
+Build Xcloud.
 
 ```sh
 ninja -C build

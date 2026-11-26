@@ -2,7 +2,7 @@ Regenerate PFCP TLV message files
 =================================
 
 This document describes how to regenerate the PFCP TLV message
-encoder/decoder files for Open5GS using the 3GPP TS 29.244 document.
+encoder/decoder files for Xcloud using the 3GPP TS 29.244 document.
 
 Install dependency
 ==================
@@ -159,7 +159,7 @@ files.
 git diff ../build.c ../handler.c ../types.c ../types.h ../conv.c ../conv.h
 ```
 
-Build Open5GS.
+Build Xcloud.
 
 ```sh
 ninja -C build

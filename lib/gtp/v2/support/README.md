@@ -2,7 +2,7 @@ Regenerate GTPv2 TLV message files
 ===================================
 
 This document describes how to regenerate the GTPv2-C TLV message
-encoder/decoder files for Open5GS using the 3GPP TS 29.274 document.
+encoder/decoder files for Xcloud using the 3GPP TS 29.274 document.
 
 Install dependency
 ==================
@@ -198,7 +198,7 @@ Search for obvious generation failures.
 grep -R "Unknown IE type\|Traceback\|AssertionError" -n cache
 ```
 
-Build Open5GS.
+Build Xcloud.
 
 ```sh
 ninja -C build
