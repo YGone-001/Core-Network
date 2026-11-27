@@ -1,34 +1,87 @@
-<p align="center"><a href="https://open5gs.org" target="_blank" rel="noopener noreferrer"><img width="100" src="https://open5gs.org/assets/img/open5gs-logo-only.png" alt="xCloud logo"></a></p>
-
-## Getting Started
-
-Please follow the [documentation](https://open5gs.org/open5gs/docs/) at [open5gs.org](https://open5gs.org/)!
-
-## Sponsors
-
-If you find xCloud useful for work, please consider supporting this Open Source project by [Becoming a sponsor](https://github.com/sponsors/acetcom). To manage the funding transactions transparently, you can donate through [OpenCollective](https://opencollective.com/open5gs).
-
 <p align="center">
-  <a target="_blank" href="https://open5gs.org/#sponsors">
-      <img alt="sponsors" src="https://open5gs.org/assets/img/sponsors.svg">
-  </a>
+  <img src="assets/xCloud_picture.png" alt="xCloud" width="140">
 </p>
 
-## Community
+# xCloud Core Network
 
-- Problem with xCloud can be filed as [issues](https://github.com/open5gs/open5gs/issues) in this repository.
-- Other topics related to this project are happening on the [discussions](https://github.com/open5gs/open5gs/discussions).
-- Voice and text chat are available in xCloud's [Discord](https://discordapp.com/) workspace. Use [this link](https://discord.gg/GreNkuc) to get started.
+**English** | [简体中文](README.zh-CN.md)
 
-## Contributing
+xCloud is a core network product covering 4G EPC and 5G SA.
 
-If you're contributing through a pull request to xCloud project on GitHub, please read the [Contributor License Agreement](https://open5gs.org/open5gs/cla/) in advance.
+## Network Elements and Interfaces
 
-## License
+### 4G EPC
 
-- xCloud Open Source files are made available under the terms of the GNU Affero General Public License ([GNU AGPL v3.0](https://www.gnu.org/licenses/agpl-3.0.html)).
-- [Commercial licenses](https://open5gs.org/open5gs/support/) are also available from [NewPlane](https://newplane.io/) at [sales@newplane.io](mailto:sales@newplane.io).
+- **MME**: S1-MME (S1AP/NAS), S11 (GTP-C), S6a (Diameter)
+- **SGW-C**: S11, S5/S8-C, Sxa (PFCP)
+- **SGW-U**: S1-U, S5/S8-U (GTP-U), Sxa (PFCP)
+- **PGW-C**: S5/S8-C, Gx, Gy, N4 (PFCP)
+- **PGW-U**: S5/S8-U (GTP-U), N4 (PFCP), N6
+- **HSS**: S6a (Diameter)
+- **PCRF**: Gx (Diameter)
+- **OCS**: Gy, Ro, Sy (Diameter)
 
-## Support
+### 5G SA
 
-Technical support and customized services for xCloud are provided by [NewPlane](https://newplane.io/) at [support@newplane.io](mailto:support@newplane.io).
+- **AMF**: N1/N2 (NGAP/NAS), SBI
+- **SMF**: N4 (PFCP), SBI, N7, N10, Gy
+- **UPF**: N3 (GTP-U), N4 (PFCP), N6
+- **AUSF / UDM / UDR**: SBI
+- **PCF**: N7/N15, SBI
+- **NRF / SCP**: SBI registration and discovery
+- **NSSF / BSF / SEPP**: SBI
+- **OCS**: Gy, Ro, Sy
+
+## Prerequisites
+
+Ubuntu 24.04 with:
+
+```text
+build-essential meson ninja-build pkg-config
+libsctp-dev libssl-dev libgcrypt20-dev libmongoc-dev libbson-dev
+libyaml-dev libmicrohttpd-dev libcurl4-gnutls-dev libnghttp2-dev
+libtins-dev libtalloc-dev
+```
+
+## Build
+
+```bash
+./compile.sh                 # development build: build/ -> install/
+./compile.sh R50V208p1       # explicit version
+./lic_compile.sh R50V208p1   # delivery build: build-lic/ -> lic_install/ (stripped)
+```
+
+- Third-party dependencies (freeDiameter, libtins, prometheus-client-c, usrsctp)
+  are vendored under `subprojects/`; no network access is required.
+- Each daemon reports its product name and version via `-v`
+  (for example `xcloud-gnc-amf R50V208p1`).
+- SMF and UPF also build PGW-C/PGW-U variants (`pgwcd`, `pgwud`).
+
+## Deployment and Runtime
+
+- Daemons are started manually inside `screen` sessions; systemd is not used.
+- Binaries: `<prefix>/bin/` (`mmed`, `sgwcd`, `sgwud`, `smfd`, `upfd`, `amfd`, `ocsd`, ...)
+- Configuration: `<prefix>/etc/xcloud/`
+- Logs: `<prefix>/var/log/xcloud/`
+- Database: `mongodb://localhost/xcloud`
+
+## Configuration
+
+- `configs/xcloud/*.yaml.in`: per-network-element configuration templates
+- `configs/freeDiameter/*.conf.in`: Diameter configuration templates
+- `configs/systemd/xcloud-<series>-<ne>.service.in`: systemd unit templates
+
+## Testing
+
+- Unit and integration suites: `ninja -C build test`
+- OCS regression scripts: `misc/tools/ocs/`
+
+## Documentation
+
+- OCS documentation: `docs/ocs/`
+- OCS operations tooling: `misc/tools/ocs/README-OCS.md`
+
+## Delivery Packaging
+
+Delivery artifacts are produced by `lic_compile.sh` into `lic_install/` and packaged
+with the separate packaging repository.
