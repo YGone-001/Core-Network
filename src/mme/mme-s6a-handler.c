@@ -74,6 +74,23 @@ uint8_t mme_s6a_handle_ula(
         return emm_cause_from_diameter(s6a_message->err, s6a_message->exp_err);
     }
 
+    /*
+     * 3GPP TS 29.272 Access-Restriction-Data:
+     * bit 4 (0x10) = WB-E-UTRAN not allowed.
+     * Reject the EPS Attach/TAU so a subscriber barred from E-UTRAN cannot
+     * fall back to 4G (e.g. during 5G SA / VoNR testing).
+     */
+    if (subscription_data->access_restriction_data
+            & OGS_ACCESS_RESTRICTION_WB_E_UTRAN_NOT_ALLOWED) {
+        ogs_warn("[%s] Access-Restriction-Data[0x%x]: WB-E-UTRAN not "
+                 "allowed, reject %s",
+                mme_ue->imsi_bcd,
+                subscription_data->access_restriction_data,
+                mme_ue->nas_eps.type == MME_EPS_TYPE_ATTACH_REQUEST
+                        ? "Attach" : "TAU");
+        return OGS_NAS_EMM_CAUSE_NO_SUITABLE_CELLS_IN_TRACKING_AREA;
+    }
+
     ogs_assert(subscription_data->num_of_slice == 1);
     slice_data = &subscription_data->slice[0];
 
