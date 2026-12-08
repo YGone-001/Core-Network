@@ -40,6 +40,11 @@ const uint8_t proxy_mac_addr[] = { 0x0e, 0x00, 0x00, 0x00, 0x00, 0x01 };
 
 static ogs_pkbuf_pool_t *packet_pool = NULL;
 
+static bool upf_trace_enabled(void)
+{
+    return ogs_log_get_domain_level(OGS_LOG_DOMAIN) >= OGS_LOG_TRACE;
+}
+
 static void upf_gtp_handle_multicast(ogs_pkbuf_t *recvbuf);
 
 static int check_framed_routes(upf_sess_t *sess, int family, uint32_t *addr)
@@ -323,8 +328,9 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
         goto cleanup;
     }
 
-    ogs_trace("[RECV] GPU-U Type [%d] from [%s] : TEID[0x%x]",
-            header_desc.type, OGS_ADDR(&from, buf1), header_desc.teid);
+    if (upf_trace_enabled())
+        ogs_trace("[RECV] GPU-U Type [%d] from [%s] : TEID[0x%x]",
+                header_desc.type, OGS_ADDR(&from, buf1), header_desc.teid);
 
     /* Remove GTP header and send packets to TUN interface */
     ogs_assert(ogs_pkbuf_pull(pkbuf, len));
