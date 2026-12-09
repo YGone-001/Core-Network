@@ -935,6 +935,7 @@ pcf_sess_t *pcf_sess_find_by_ipv6addr(char *ipv6addr_string)
         uint8_t len;
         uint8_t addr6[OGS_IPV6_LEN];
     } ipv6prefix;
+    pcf_sess_t *sess = NULL;
 
     ogs_assert(ipv6addr_string);
 
@@ -947,8 +948,32 @@ pcf_sess_t *pcf_sess_find_by_ipv6addr(char *ipv6addr_string)
     memcpy(ipv6prefix.addr6, tmp.sin6.sin6_addr.s6_addr, OGS_IPV6_LEN);
     ipv6prefix.len = OGS_IPV6_128_PREFIX_LEN;
 
-    return ogs_hash_get(self.ipv6prefix_hash,
+    sess = ogs_hash_get(self.ipv6prefix_hash,
             &ipv6prefix, (ipv6prefix.len >> 3) + 1);
+    if (sess)
+        return sess;
+
+    /*
+     * 5G 下 SMF 分配的 IMS IPv6 是 /64 前缀,UE 用 SLAAC 生成的接口标识
+     * 与实际出现在 SIP/SDP 中的地址后缀往往不同,导致该地址与 SMF 记录到
+     * PCF 的会话地址同前缀但不同后缀。此时精确 /128 匹配会落空,N5 AAR
+     * 返回 404。这里按 /64 前缀再匹配一次,把 AF 实际使用的 UE 地址关联
+     * 到对应的 SM 策略会话。
+     */
+    if (ipv6prefix.len >= 64) {
+        pcf_ue_sm_t *pcf_ue_sm = NULL;
+
+        ogs_list_for_each(&self.pcf_ue_sm_list, pcf_ue_sm) {
+            ogs_list_for_each(&pcf_ue_sm->sess_list, sess) {
+                if (sess->ipv6prefix.len >= 64 &&
+                        memcmp(sess->ipv6prefix.addr6,
+                            ipv6prefix.addr6, 8) == 0)
+                    return sess;
+            }
+        }
+    }
+
+    return NULL;
 }
 
 pcf_sess_t *pcf_sess_find_by_ipv6prefix(char *ipv6prefix_string)
