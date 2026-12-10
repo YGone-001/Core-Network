@@ -1855,10 +1855,33 @@ void amf_ue_fsm_fini(amf_ue_t *amf_ue)
 
 amf_ue_t *amf_ue_find_by_guti(ogs_nas_5gs_guti_t *guti)
 {
+    amf_ue_t *amf_ue = NULL;
+
     ogs_assert(guti);
 
-    return (amf_ue_t *)ogs_hash_get(
+    amf_ue = (amf_ue_t *)ogs_hash_get(
             self.guti_ue_hash, guti, sizeof(ogs_nas_5gs_guti_t));
+    if (amf_ue)
+        return amf_ue;
+
+    /*
+     * Fallback: the UE may be using a GUTI that the AMF has just allocated
+     * (next.guti, sent via Configuration Update Command / Registration
+     * Accept) but has not yet confirmed into the index via
+     * amf_ue_confirm_guti(). Without this, such a Registration is treated
+     * as an unknown UE: a shadow context is created, the colliding old
+     * context is released, and the carried-over IMS PDU session is torn
+     * down (new IP, IMS drops ~15-25s). Matching the pending next.guti of
+     * an existing context avoids creating the shadow context at all.
+     */
+    ogs_list_for_each(&self.amf_ue_list, amf_ue) {
+        if (amf_ue->next.m_tmsi &&
+                memcmp(&amf_ue->next.guti, guti,
+                    sizeof(ogs_nas_5gs_guti_t)) == 0)
+            return amf_ue;
+    }
+
+    return NULL;
 }
 
 amf_ue_t *amf_ue_find_by_suci(char *suci)
