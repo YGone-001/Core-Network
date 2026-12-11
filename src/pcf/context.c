@@ -962,15 +962,48 @@ pcf_sess_t *pcf_sess_find_by_ipv6addr(char *ipv6addr_string)
      */
     if (ipv6prefix.len >= 64) {
         pcf_ue_sm_t *pcf_ue_sm = NULL;
+        pcf_sess_t *cand = NULL;
+        int i, nonzero = 0, matches = 0;
 
-        ogs_list_for_each(&self.pcf_ue_sm_list, pcf_ue_sm) {
-            ogs_list_for_each(&pcf_ue_sm->sess_list, sess) {
-                if (sess->ipv6prefix.len >= 64 &&
-                        memcmp(sess->ipv6prefix.addr6,
-                            ipv6prefix.addr6, 8) == 0)
-                    return sess;
+        /* Reject an all-zero /64 (invalid address) before prefix matching. */
+        for (i = 0; i < 8; i++) {
+            if (ipv6prefix.addr6[i] != 0) {
+                nonzero = 1;
+                break;
             }
         }
+
+        if (nonzero) {
+            ogs_list_for_each(&self.pcf_ue_sm_list, pcf_ue_sm) {
+                ogs_list_for_each(&pcf_ue_sm->sess_list, cand) {
+                    if (cand->ipv6prefix.len >= 64 &&
+                            memcmp(cand->ipv6prefix.addr6,
+                                ipv6prefix.addr6, 8) == 0) {
+                        /*
+                         * Skip sessions whose owning UE-SM context is no
+                         * longer resolvable (stale/dangling session). Matching
+                         * such a session leads to a NULL pcf_ue_sm downstream
+                         * and an abort during N5 app-session creation.
+                         */
+                        if (pcf_ue_sm_find_by_id(cand->pcf_ue_sm_id) == NULL)
+                            continue;
+                        sess = cand;
+                        matches++;
+                        if (matches > 1)
+                            break;
+                    }
+                }
+                if (matches > 1)
+                    break;
+            }
+        }
+
+        if (matches == 1)
+            return sess;
+
+        if (matches > 1)
+            ogs_error("Ambiguous IPv6 /64 match (%d candidates) for [%s], "
+                    "skipping prefix fallback", matches, ipv6addr_string);
     }
 
     return NULL;
@@ -1043,9 +1076,27 @@ pcf_app_t *pcf_app_add(pcf_sess_t *sess)
 int pcf_app_remove(pcf_app_t *app)
 {
     int i;
+    int found = 0;
+    pcf_app_t *it = NULL;
 
     ogs_assert(app);
     ogs_assert(app->sess);
+
+    /*
+     * Idempotent removal: a duplicate app-session DELETE (or a delete-notify
+     * callback overlapping another removal) can invoke this twice for the
+     * same app. Freeing app->notif_uri / the pool object twice aborts the
+     * whole PCF under talloc. Only proceed if the app is still linked in the
+     * session; otherwise it has already been removed.
+     */
+    ogs_list_for_each(&app->sess->app_list, it) {
+        if (it == app) {
+            found = 1;
+            break;
+        }
+    }
+    if (found == 0)
+        return OGS_OK;
 
     ogs_list_remove(&app->sess->app_list, app);
 
@@ -1053,8 +1104,10 @@ int pcf_app_remove(pcf_app_t *app)
         OGS_PCC_RULE_FREE(&app->pcc_rule[i]);
     }
 
-    if (app->notif_uri)
+    if (app->notif_uri) {
         ogs_free(app->notif_uri);
+        app->notif_uri = NULL;
+    }
     if (app->naf.client)
         ogs_sbi_client_remove(app->naf.client);
 
