@@ -1,4 +1,5 @@
 #include "context.h"
+#include "nchf.h"
 #include "gtp-path.h"
 #include "fd-path.h"
 #include "pfcp-path.h"
@@ -350,6 +351,28 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         OGS_SESSION_DATA_FREE(&gx_message->session_data);
         ogs_free(gx_message);
         break;
+
+    case SMF_EVT_NCHF_MESSAGE:
+    {
+        smf_nchf_message_t *nchf_msg = e->nchf_message;
+
+        ogs_assert(e);
+        ogs_assert(nchf_msg);
+        sess = smf_sess_find_by_id(e->sess_id);
+        if (!sess) {
+            ogs_error("[nchf] session already removed");
+            ogs_free(nchf_msg->gy_message);
+            ogs_free(nchf_msg);
+            break;
+        }
+        smf_nchf_adopt(sess, nchf_msg);
+        e->gy_message = nchf_msg->gy_message;
+        e->h.id = SMF_EVT_GY_MESSAGE;
+        ogs_fsm_dispatch(&sess->sm, e);
+        ogs_free(nchf_msg->gy_message);
+        ogs_free(nchf_msg);
+        break;
+    }
 
     case SMF_EVT_GY_MESSAGE:
         ogs_assert(e);

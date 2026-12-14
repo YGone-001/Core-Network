@@ -1,11 +1,15 @@
 #include "context.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
+#include "nchf.h"
 
 int smf_sbi_open(void)
 {
     ogs_sbi_nf_instance_t *nf_instance = NULL;
     ogs_sbi_nf_service_t *service = NULL;
+
+    if (smf_nchf_init() != OGS_OK)
+        ogs_error("[nchf] client initialisation failed");
 
     /*
      * SMF can only run to support 4G EPC mode.
@@ -63,6 +67,7 @@ int smf_sbi_open(void)
 
 void smf_sbi_close(void)
 {
+    smf_nchf_final();
     ogs_sbi_client_stop_all();
     ogs_sbi_server_stop_all();
 }

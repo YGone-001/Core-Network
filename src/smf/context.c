@@ -143,6 +143,11 @@ smf_context_t *smf_self(void)
 
 static int smf_context_prepare(void)
 {
+    smf_self()->charging.nchf_timeout_ms = 3000;
+    smf_self()->charging.nchf_retries = 2;
+    smf_self()->charging.nchf_initial_grant = 1048576;
+    smf_self()->charging.nchf_rating_group = 0;
+
     self.diam_config->cnf_port = DIAMETER_PORT;
     self.diam_config->cnf_port_tls = DIAMETER_SECURE_PORT;
 
@@ -303,7 +308,61 @@ int smf_context_parse_config(void)
             while (ogs_yaml_iter_next(&smf_iter)) {
                 const char *smf_key = ogs_yaml_iter_key(&smf_iter);
                 ogs_assert(smf_key);
-                if (!strcmp(smf_key, "freeDiameter")) {
+                if (!strcmp(smf_key, "charging")) {
+                    ogs_yaml_iter_t ch_iter;
+                    ogs_yaml_iter_recurse(&smf_iter, &ch_iter);
+                    while (ogs_yaml_iter_next(&ch_iter)) {
+                        const char *ch_key = ogs_yaml_iter_key(&ch_iter);
+                        if (!strcmp(ch_key, "path")) {
+                            const char *v = ogs_yaml_iter_value(&ch_iter);
+                            if (v && !strcmp(v, "nchf"))
+                                smf_self()->charging.path = 1;
+                            else if (v && strcmp(v, "gy")) {
+                                ogs_error("Unknown charging.path '%s'", v);
+                                return OGS_ERROR;
+                            }
+                        } else if (!strcmp(ch_key, "dnn_paths")) {
+                            ogs_yaml_iter_t arr, item;
+                            ogs_yaml_iter_recurse(&ch_iter, &arr);
+                            if (ogs_yaml_iter_type(&arr) != YAML_SEQUENCE_NODE)
+                                continue;
+                            do {
+                                if (!ogs_yaml_iter_next(&arr))
+                                    break;
+                                ogs_yaml_iter_recurse(&arr, &item);
+                                if (ogs_yaml_iter_type(&item) != YAML_SCALAR_NODE)
+                                    continue;
+                                if (smf_self()->charging.num_of_nchf_dnn >= 8) {
+                                    ogs_error("Too many charging.dnn_paths");
+                                    return OGS_ERROR;
+                                }
+                                snprintf(smf_self()->charging.nchf_dnn[
+                                        smf_self()->charging.num_of_nchf_dnn++],
+                                        100, "%s", ogs_yaml_iter_value(&item));
+                            } while (ogs_yaml_iter_type(&arr) ==
+                                    YAML_SEQUENCE_NODE);
+                        } else if (!strcmp(ch_key, "nchf")) {
+                            ogs_yaml_iter_t nchf_iter;
+                            ogs_yaml_iter_recurse(&ch_iter, &nchf_iter);
+                            while (ogs_yaml_iter_next(&nchf_iter)) {
+                                const char *nk = ogs_yaml_iter_key(&nchf_iter);
+                                const char *v = ogs_yaml_iter_value(&nchf_iter);
+                                if (!strcmp(nk, "uri") && v)
+                                    snprintf(smf_self()->charging.nchf_uri,
+                                            sizeof(smf_self()->charging.nchf_uri),
+                                            "%s", v);
+                                else if (!strcmp(nk, "timeout_ms") && v)
+                                    smf_self()->charging.nchf_timeout_ms = atoi(v);
+                                else if (!strcmp(nk, "retries") && v)
+                                    smf_self()->charging.nchf_retries = atoi(v);
+                                else if (!strcmp(nk, "initial_grant_bytes") && v)
+                                    smf_self()->charging.nchf_initial_grant = strtoull(v, NULL, 10);
+                                else if (!strcmp(nk, "rating_group") && v)
+                                    smf_self()->charging.nchf_rating_group = atoi(v);
+                            }
+                        }
+                    }
+                } else if (!strcmp(smf_key, "freeDiameter")) {
                     yaml_node_t *node =
                         yaml_document_get_node(document, smf_iter.pair->value);
                     ogs_assert(node);

@@ -112,6 +112,21 @@ typedef struct smf_context_s {
 
     smf_ctf_config_t    ctf_config;
     const char*         diam_conf_path;   /* SMF Diameter conf path */
+
+    /*
+     * Explicit charging path selection. Gy is the default and is never
+     * replaced implicitly; Nchf is opt-in per DNN or globally.
+     */
+    struct {
+        int path;                       /* 0 = gy, 1 = nchf */
+        char nchf_uri[256];
+        int nchf_timeout_ms;
+        int nchf_retries;
+        uint64_t nchf_initial_grant;
+        uint32_t nchf_rating_group;
+        int num_of_nchf_dnn;
+        char nchf_dnn[8][100];
+    } charging;
     ogs_diam_config_t   *diam_config;     /* SMF Diameter config */
 
 #define MAX_NUM_OF_DNS              2
@@ -580,6 +595,14 @@ typedef struct smf_sess_s {
     } gtp; /* Saved from S5-C/Gn */
 
     struct {
+        bool active;                  /* Nchf selected for this session */
+        char ref[128];                /* ChargingDataRef */
+        uint32_t seq;                 /* last invocation sequence */
+        uint32_t charging_id;
+        bool create_sent;
+    } nchf;
+
+    struct {
         uint64_t ul_octets;
         uint64_t dl_octets;
         ogs_time_t duration;
@@ -721,6 +744,9 @@ smf_context_t *smf_self(void);
 int smf_context_parse_config(void);
 
 int smf_use_gy_iface(void);
+bool smf_sess_uses_nchf(smf_sess_t *sess);
+void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
+        uint32_t cc_request_type);
 
 smf_gtp_node_t *smf_gtp_node_new(ogs_gtp_node_t *gnode);
 void smf_gtp_node_free(smf_gtp_node_t *smf_gnode);

@@ -61,6 +61,20 @@ smf:
 #    enabled: auto   # auto(default)|yes|no
   freeDiameter: @sysconfdir@/freeDiameter/smf.conf
 
+  # Explicit online charging path. Gy is the default and is never replaced
+  # implicitly. Nchf is opt-in per DNN (or globally) and must never run for the
+  # same PDU session as Gy.
+#  charging:
+#    path: gy                     # gy (default) | nchf
+#    dnn_paths:                   # DNNs that select Nchf while path=gy
+#      - internet
+#    nchf:
+#      uri: http://127.0.0.1:7777 # CHF SBI root (no /nchf path)
+#      timeout_ms: 3000
+#      retries: 2
+#      initial_grant_bytes: 1048576
+#      rating_group: 0
+
 ################################################################################
 # SMF Info
 ################################################################################

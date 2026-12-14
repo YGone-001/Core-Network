@@ -1799,7 +1799,17 @@ uint8_t smf_n4_handle_session_report_request(
             sess->gy.reporting_reason =
                 smf_pfcp_urr_usage_report_trigger2diam_gy_reporting_reason(&rep_trig);
         }
-        switch (smf_use_gy_iface()) {
+        if (smf_sess_uses_nchf(sess)) {
+            if (!sess->gy.final_unit) {
+                smf_gy_send_ccr(
+                        sess, pfcp_xact->id,
+                        OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST);
+            } else {
+                ogs_debug("[%s:%s] Rx PFCP report after Nchf Final Unit "
+                          "Indication", smf_ue->imsi_bcd, sess->session.name);
+                cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
+            }
+        } else switch (smf_use_gy_iface()) {
         case 1:
             if (!sess->gy.final_unit) {
                 smf_gy_send_ccr(

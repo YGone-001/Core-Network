@@ -47,6 +47,7 @@ libsmf_sources = files('''
     fd-path.h
     gx-handler.h
     gy-handler.h
+    nchf.h
     pfcp-path.h
     n4-build.h
     n4-handler.h
@@ -90,6 +91,7 @@ libsmf_sources = files('''
     s6b-path.c
     gx-handler.c
     gy-handler.c
+    nchf.c
     pfcp-path.c
     n4-build.c
     n4-handler.c

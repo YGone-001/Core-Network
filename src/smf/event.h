@@ -32,6 +32,7 @@ typedef enum {
     SMF_EVT_GN_MESSAGE,
     SMF_EVT_GX_MESSAGE,
     SMF_EVT_GY_MESSAGE,
+    SMF_EVT_NCHF_MESSAGE,
 
     SMF_EVT_N4_MESSAGE,
     SMF_EVT_N4_TIMER,
@@ -49,6 +50,8 @@ typedef enum {
 
 } smf_event_e;
 
+struct smf_nchf_message_s;
+
 typedef struct smf_event_s {
     ogs_event_t h;
 
@@ -65,6 +68,8 @@ typedef struct smf_event_s {
         ogs_gtp1_message_t *gtp1_message;
         ogs_gtp2_message_t *gtp2_message;
     };
+
+    struct smf_nchf_message_s *nchf_message;
 
     union {
         ogs_diam_gx_message_t *gx_message;

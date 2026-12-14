@@ -73,8 +73,9 @@ static void send_gtp_delete_err_msg(const smf_sess_t *sess,
 static bool send_ccr_init_req_gx_gy(smf_sess_t *sess, ogs_gtp_xact_t *gtp_xact)
 {
     int use_gy = smf_use_gy_iface();
+    bool use_nchf = smf_sess_uses_nchf(sess);
 
-    if (use_gy == -1) {
+    if (!use_nchf && use_gy == -1) {
         ogs_error("No Gy Diameter Peer");
         /* TODO: drop Gx connection here,
          * possibly move to another "releasing" state! */
@@ -90,7 +91,12 @@ static bool send_ccr_init_req_gx_gy(smf_sess_t *sess, ogs_gtp_xact_t *gtp_xact)
             sess, gtp_xact ? gtp_xact->id : OGS_INVALID_POOL_ID,
             OGS_DIAM_GX_CC_REQUEST_TYPE_INITIAL_REQUEST);
 
-    if (use_gy == 1) {
+    if (use_nchf) {
+        sess->sm_data.gy_ccr_init_in_flight = true;
+        smf_gy_send_ccr(
+                sess, gtp_xact ? gtp_xact->id : OGS_INVALID_POOL_ID,
+                OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST);
+    } else if (use_gy == 1) {
         /* Gy is available,
          * set up session for the bearer before accepting it towards the UE */
         sess->sm_data.gy_ccr_init_in_flight = true;
@@ -107,8 +113,9 @@ static bool send_ccr_termination_req_gx_gy_s6b(
     /* TODO: we should take into account here whether "sess" has an active Gy
        session created, not whether one was supposedly created as per policy */
     int use_gy = smf_use_gy_iface();
+    bool use_nchf = smf_sess_uses_nchf(sess);
 
-    if (use_gy == -1) {
+    if (!use_nchf && use_gy == -1) {
         ogs_error("No Gy Diameter Peer");
         /* TODO: drop Gx connection here,
          * possibly move to another "releasing" state! */
@@ -130,7 +137,12 @@ static bool send_ccr_termination_req_gx_gy_s6b(
             sess, gtp_xact ? gtp_xact->id : OGS_INVALID_POOL_ID,
             OGS_DIAM_GX_CC_REQUEST_TYPE_TERMINATION_REQUEST);
 
-    if (use_gy == 1) {
+    if (use_nchf) {
+        sess->sm_data.gy_ccr_term_in_flight = true;
+        smf_gy_send_ccr(
+                sess, gtp_xact ? gtp_xact->id : OGS_INVALID_POOL_ID,
+                OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST);
+    } else if (use_gy == 1) {
         /* Gy is available,
          * set up session for the bearer before accepting it towards the UE */
         sess->sm_data.gy_ccr_term_in_flight = true;

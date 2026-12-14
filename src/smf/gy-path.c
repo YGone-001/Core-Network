@@ -634,6 +634,16 @@ static void fill_service_information_ccr(smf_sess_t *sess,
 void smf_gy_send_ccr(smf_sess_t *sess, ogs_pool_id_t xact_id,
         uint32_t cc_request_type)
 {
+    /*
+     * One PDU session has exactly one online charging authority. When Nchf is
+     * selected, the call sites still use this entry point but no Diameter
+     * message may leave the SMF.
+     */
+    if (smf_sess_uses_nchf(sess)) {
+        smf_nchf_send(sess, xact_id, cc_request_type);
+        return;
+    }
+
 
     int ret;
     smf_ue_t *smf_ue = NULL;
