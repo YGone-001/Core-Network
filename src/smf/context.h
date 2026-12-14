@@ -120,6 +120,7 @@ typedef struct smf_context_s {
     struct {
         int path;                       /* 0 = gy, 1 = nchf */
         char nchf_uri[256];
+        char nchf_scp_uri[256];
         int nchf_timeout_ms;
         int nchf_retries;
         uint64_t nchf_initial_grant;
@@ -597,6 +598,8 @@ typedef struct smf_sess_s {
     struct {
         bool active;                  /* Nchf selected for this session */
         char ref[128];                /* ChargingDataRef */
+        char producer_id[64];         /* 3gpp-Sbi-Producer-Id */
+        char target_apiroot[256];     /* bound CHF api root */
         uint32_t seq;                 /* last invocation sequence */
         uint32_t charging_id;
         bool create_sent;

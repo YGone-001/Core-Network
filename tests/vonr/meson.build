@@ -16,3 +16,8 @@ test('vonr',
     test5gc_vonr_exe,
     is_parallel : false,
     suite: '5gc')
+
+test5gc_vonr_simple_exe = executable('vonr-simple',
+    sources : files('abts-simple-main.c', 'simple-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libtest5gc_dep)

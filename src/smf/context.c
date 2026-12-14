@@ -351,6 +351,10 @@ int smf_context_parse_config(void)
                                     snprintf(smf_self()->charging.nchf_uri,
                                             sizeof(smf_self()->charging.nchf_uri),
                                             "%s", v);
+                                else if (!strcmp(nk, "scp_uri") && v)
+                                    snprintf(smf_self()->charging.nchf_scp_uri,
+                                            sizeof(smf_self()->charging.nchf_scp_uri),
+                                            "%s", v);
                                 else if (!strcmp(nk, "timeout_ms") && v)
                                     smf_self()->charging.nchf_timeout_ms = atoi(v);
                                 else if (!strcmp(nk, "retries") && v)

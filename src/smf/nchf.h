@@ -12,6 +12,8 @@ typedef struct smf_sess_s smf_sess_t;
 typedef struct smf_nchf_message_s {
     ogs_diam_gy_message_t *gy_message;
     char ref[128];
+    char producer_id[64];
+    char target_apiroot[256];
     uint32_t seq;
 } smf_nchf_message_t;
 
