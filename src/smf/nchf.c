@@ -341,7 +341,8 @@ static ogs_diam_gy_message_t *make_gy(uint32_t type, uint32_t rc,
         gy->cca.granted.cc_total_octets = granted;
         gy->cca.validity_time = validity;
         /* Ask UPF to report at 90% of the granted volume. */
-        gy->cca.volume_threshold = (uint32_t)(granted / 10);
+        if (granted / 10 <= UINT32_MAX)
+            gy->cca.volume_threshold = (uint32_t)(granted / 10);
         if (final_unit) {
             gy->cca.final.cc_final_action_present = true;
             gy->cca.final.cc_final_action =
@@ -406,8 +407,10 @@ static void process_job(nchf_job_t *job)
                     job->type == 2 ? "Update" : "Release", attempt + 1);
             continue;
         }
-        if (job->type == 3 && status == 204) {
+        if (job->type == 3 && (status == 204 || status == 410)) {
+            /* A repeated Release of an already released resource is success. */
             ok = true;
+            unit_rc = 2001;
         } else if (job->type == 1 && (status == 201 || status == 403)) {
             if (status == 201 && resp.location[0]) {
                 const char *slash = strrchr(resp.location, '/');
@@ -595,8 +598,12 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
         cur = ul + dl;
-        used = cur - (sess->gy.last_report.ul_octets +
-                      sess->gy.last_report.dl_octets);
+        if (cur >= (sess->gy.last_report.ul_octets +
+                    sess->gy.last_report.dl_octets))
+            used = cur - (sess->gy.last_report.ul_octets +
+                          sess->gy.last_report.dl_octets);
+        else
+            used = 0;
         sess->gy.last_report.ul_octets = ul;
         sess->gy.last_report.dl_octets = dl;
         job->used = used;
