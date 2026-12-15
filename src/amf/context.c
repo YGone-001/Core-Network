@@ -1875,7 +1875,16 @@ amf_ue_t *amf_ue_find_by_guti(ogs_nas_5gs_guti_t *guti)
      * an existing context avoids creating the shadow context at all.
      */
     ogs_list_for_each(&self.amf_ue_list, amf_ue) {
+        /*
+         * Only a context that is still actively registered (or waiting for
+         * the initial context setup to complete) may be matched through its
+         * unconfirmed next GUTI.  A de-registered/exception context can
+         * still linger with next.guti populated; matching it would bypass
+         * the identity/authentication procedure and accept a stale UE.
+         */
         if (amf_ue->next.m_tmsi &&
+                (OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered) ||
+                 OGS_FSM_CHECK(&amf_ue->sm, gmm_state_initial_context_setup)) &&
                 memcmp(&amf_ue->next.guti, guti,
                     sizeof(ogs_nas_5gs_guti_t)) == 0)
             return amf_ue;

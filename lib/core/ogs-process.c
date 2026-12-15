@@ -48,6 +48,10 @@
 #include <unistd.h>
 #endif
 
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
+
 #include "ogs-core.h"
 
 int ogs_proc_create(const char *const commandLine[], int options,
@@ -252,6 +256,8 @@ int ogs_proc_create(const char *const commandLine[], int options,
         }
     }
 
+    pid_t parent_pid = getpid();
+
     child = fork();
 
     if (-1 == child) {
@@ -259,6 +265,16 @@ int ogs_proc_create(const char *const commandLine[], int options,
     }
 
     if (0 == child) {
+#if defined(__linux__)
+        /*
+         * Test/helper subprocesses must not outlive their spawning process.
+         * Without this, a killed test binary leaves orphan NFs holding fixed
+         * loopback ports and leaking into later tests and runner cleanup.
+         */
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != parent_pid)
+            _exit(127);
+#endif
         // Close the stdin write end
         close(stdinfd[1]);
         // Map the read end to stdin

@@ -57,36 +57,40 @@ void test_app_run(int argc, const char *const argv[],
 #define MAX_CHILD_PROCESS               32
 #define OGS_ARG_MAX                     256
 
+typedef struct {
+    thread_data_t thread_data;
+    int slot;
+    const char *commandLine[OGS_ARG_MAX];
+    char command[OGS_MAX_FILEPATH_LEN];
+} child_thread_arg_t;
+
 static ogs_proc_t process[MAX_CHILD_PROCESS];
 static int process_num = 0;
 
 static void child_main(void *data)
 {
-    thread_data_t *thread_data = data;
-    const char **commandLine = thread_data->commandLine;
+    child_thread_arg_t *arg = data;
+    thread_data_t *thread_data = &arg->thread_data;
     ogs_proc_t *current = NULL;
     FILE *out = NULL;
     char buf[OGS_HUGE_LEN];
     int ret = 0, out_return_code = 0;
 
-    current = &process[process_num++];
+    current = &process[arg->slot];
 
     // get name and index of NF into the process.
-    current->nf_name =  ogs_strdup(thread_data->nf_name);
+    current->nf_name = ogs_strdup(thread_data->nf_name);
     current->index = thread_data->index;
 
-    if (process_num > MAX_CHILD_PROCESS) {
-        ogs_fatal("Process limit reached");
-        ogs_assert_if_reached();
-    }
-
-    ret = ogs_proc_create(commandLine,
+    ret = ogs_proc_create(arg->commandLine,
             ogs_proc_option_combined_stdout_stderr|
             ogs_proc_option_inherit_environment,
             current);
     ogs_assert(ret == 0);
     out = ogs_proc_stdout(current);
     ogs_assert(out);
+
+    ogs_free(arg);
 
     while(fgets(buf, OGS_HUGE_LEN, out)) {
         printf("%s", buf);
@@ -103,31 +107,37 @@ static void child_main(void *data)
 ogs_thread_t *test_child_create(const char *name, int index, const char *const argv[])
 {
     ogs_thread_t *child = NULL;
-    thread_data_t thread_data;
+    child_thread_arg_t *arg = NULL;
 
-    const char *commandLine[OGS_ARG_MAX];
-    int i = 0;
-    char command[OGS_MAX_FILEPATH_LEN];
+    int i = 0, slot;
 
-    memset(&thread_data, 0, sizeof(thread_data));
+    if (process_num >= MAX_CHILD_PROCESS) {
+        ogs_fatal("Process limit reached");
+        ogs_assert_if_reached();
+    }
+
+    slot = process_num++;
+    arg = ogs_calloc(1, sizeof(*arg));
+    ogs_assert(arg);
 
     while(argv[i] && i < 32) {
-        commandLine[i] = argv[i];
+        arg->commandLine[i] = argv[i];
         i++;
     }
-    commandLine[i] = NULL;
+    arg->commandLine[i] = NULL;
 
     /* buildroot/src/mme/mmed */
-    ogs_snprintf(command, sizeof command, "%s%s%s%sd",
+    ogs_snprintf(arg->command, sizeof(arg->command), "%s%s%s%sd",
             MESON_BUILD_ROOT OGS_DIR_SEPARATOR_S "src" OGS_DIR_SEPARATOR_S,
             name, OGS_DIR_SEPARATOR_S, name);
-    commandLine[0] = command;
+    arg->commandLine[0] = arg->command;
 
-    thread_data.commandLine = commandLine;
-    thread_data.nf_name = name;
-    thread_data.index = index;
+    arg->slot = slot;
+    arg->thread_data.commandLine = arg->commandLine;
+    arg->thread_data.nf_name = name;
+    arg->thread_data.index = index;
 
-    child = ogs_thread_create(child_main, &thread_data);
+    child = ogs_thread_create(child_main, arg);
 
     ogs_msleep(50);
 
@@ -138,11 +148,27 @@ void test_child_terminate(void)
 {
     int i;
     ogs_proc_t *current = NULL;
+
     for (i = 0; i < process_num; i++) {
         current = &process[i];
 
         if (current->stdin_file != 0 &&  current->child != 0) {
             ogs_proc_terminate(current);
+        }
+    }
+
+    /*
+     * Give the child NFs a bounded grace period to exit, then make sure no
+     * test process can outlive teardown.  A stuck/blocked NF used to keep the
+     * child_main thread alive past ogs_thread_destroy()'s deadline and leak
+     * an orphan process.
+     */
+    ogs_msleep(300);
+    for (i = 0; i < process_num; i++) {
+        current = &process[i];
+
+        if (current->stdin_file != 0 && current->child != 0) {
+            ogs_proc_kill(current);
         }
     }
 }
@@ -160,6 +186,6 @@ void test_child_terminate_with_name(char *name, int index)
                 current->child != 0) {
                 ogs_proc_terminate(current);
                 break;
-        }
+            }
     }
 }
