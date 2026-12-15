@@ -1,0 +1,78 @@
+# SMF PFCP Recovery and Charging Exposure Operations
+
+This document describes the supported recovery and operator inspection contract for SMF 5GC Nchf charging after interruption. Full active PDU Session restoration is not implemented.
+
+## 1. Charging-path restoration compatibility
+
+On an SMF restart detected by the UPF (new CP Recovery Time Stamp), the UPF retains existing PFCP sessions, stops URR accounting timers, sets all FARs to DROP (fail-closed forwarding gate), and arms a bounded 300-second retention timer. The SMF recovery owner determines disposition:
+
+- 5GC Nchf/charged sessions with S-NSSAI and a quota-bearing URR (vol_quota.tovol): the SMF durable charging recovery coordinator replays pending durable Nchf operations, combines Query URR with FAR DROP, settles unreported usage via an Update on the original ChargingDataRef, deletes the PFCP session and completes Nchf Release. Stale grants are never restored after a UPF restart.
+- EPC Gy (no S-NSSAI) and non-charged 5GC sessions (no quota-bearing URR): the UPF removes them immediately on SMF restart, preserving legacy deletion behavior. On a live UPF-restart restoration, a legacy Restoration-Indication establishment request also deletes any retained gated session with the same CP F-SEID before recreating it, preventing duplicate PFCP rules.
+- Unrelated sessions/different SMF nodes: restoration matches only sessions owned by the re-associating PFCP node; recovery journals bind CP/UP F-SEIDs, endpoint, PFCP Node ID and association generation and refuse mismatch.
+- Retention expiry: if no recovery owner cleans a gated session within the bounded retention period, the UPF removes the retained session (forwarding was inactive while gated).
+
+## 2. PFCP identity and generation binding
+
+Journal schema v2 persists CP/UP F-SEIDs, textual PFCP peer endpoint, UPF PFCP Node ID type/value (IPv4/IPv6/lower-case FQDN), local SMF CP Node ID type/value, association generation (UPF Recovery Time Stamp at establishment), URR ID, UL/DL FAR IDs, UR-SEQN and validity. Schema v1 records remain readable. Older v2 records missing Node-ID fields use a logged legacy endpoint fallback and are not treated as modern Node-ID identity proof.
+
+Recovery requires identity verification before gating, deletion or settlement: UPF Node ID mismatch -> UPF_IDENTITY_MISMATCH; CP owner mismatch -> RECOVERY_OWNER_MISMATCH; generation mismatch -> UPF_RESTARTED. Mismatches fail closed and preserve the active reservation.
+
+## 3. Unknown PFCP establishment outcome
+
+Standard PFCP has no generic remote session enumeration or lookup by CP F-SEID. If PFCP Session Establishment was dispatched but the UP F-SEID was not durably recorded, the SMF cannot safely query or delete the unknown UPF session. It persists UNRESOLVED class=UNKNOWN_ESTABLISHMENT and leaves the CHF reservation active as visible exposure. It does not invent a session-list procedure or force a global UPF reset. If establishment was never dispatched, legacy cleanup Release remains the safe path.
+
+## 4. Final Usage and PFCP deletion durability
+
+The UPF keeps a bounded identity-scoped deletion-response tombstone (fixed capacity 1024 entries, 300-second TTL, keyed by peer PFCP node, UP-SEID, CP-SEID and local UPF recovery/generation). When a PFCP Session Deletion Request is processed, final usage is snapshotted before the UPF session is removed and stored in the tombstone. Duplicate deletion requests or deletion-response replay return the cached final usage response; a deletion request for an absent session without a tombstone returns Cause 65.
+
+SMF recovery semantics:
+
+- A durable Query URR snapshot (recovery_final_usage_frozen=true) is persisted before recovery Update/Release; deletion Cause 65 after that frozen snapshot is accepted as confirmed absence with durable final usage.
+- Cause 65 without durable final usage is not treated as financial closure. Recovery probes with a Session Deletion Request; a tombstone response with a usage report is settled by another Update on the original resource.
+- Cause 65 without tombstone/usage and without a durable frozen snapshot is classified UNRESOLVED class=MISSING_FINAL_USAGE and is not released.
+- A deletion response accepted with no usage report and no frozen snapshot is also classified MISSING_FINAL_USAGE.
+- Additional deletion/tombstone usage is UR-SEQN deduplicated and settled by a recovery Update before final Release.
+
+## 5. Durable deduplication and journal compaction
+
+A per-session deterministic UR-SEQN summary record (SMF_JOP_UR_SEQN_SUMMARY) persists the maximum observed report sequence, epoch and identity scope (charging session, CP/UP F-SEIDs, Node ID, association generation, URR ID). It uses 32-bit serial-number arithmetic for wrap handling and stays non-terminal while the session is open, so compaction retains it even when old terminal operation snapshots are pruned. On Release completion the summary becomes terminal and is pruned under bounded 512-terminal retention. Missing historical summaries fall back to exact identity-scoped journal operation matches. UNRESOLVED recovery records are non-terminal and are never removed by compaction.
+
+## 6. Supported usage counter range and invalid journal evidence
+
+Journal 64-bit amounts are stored as unsigned decimal strings; invalid decimal strings or negative/out-of-range values fail journal loading closed. UPF counters and SMF deltas use overflow-checked/saturating uint64 arithmetic. The supported Nchf financial volume range is 0..2^53-1 (exact JSON integer limit). Recovery or normal Nchf propagation of usage exceeding that range is rejected/quarantined as UNRESOLVED class=USAGE_RANGE_UNSUPPORTED (same-session PFCP counter regression is UNRESOLVED class=COUNTER_REGRESSION); it is never rounded down or converted through floating-point financial arithmetic. 32-bit PFCP unsigned fields and signed 64-bit journal persistence boundaries are preserved without truncation.
+
+## 7. Unresolved charging exposure lifecycle
+
+Recovery records use two operational states:
+
+- RECOVERY_REQUIRED: transient state eligible for automatic retry on association/SMF restart with a bounded attempt limit (8 attempts).
+- UNRESOLVED: review-required state; permanent classes UPF_RESTARTED, SESSION_ABSENT, UNKNOWN_ESTABLISHMENT, UNRESOLVED_USAGE, UPF_IDENTITY_MISMATCH, RECOVERY_OWNER_MISMATCH, MISSING_FINAL_USAGE, USAGE_RANGE_UNSUPPORTED, COUNTER_REGRESSION are not automatically retried. Attempt-limit exhaustion uses RETRY_EXHAUSTED which can be re-armed only through an audited operator retry request after review.
+
+The SMF never invents usage, never settles unknown usage as zero, never automatically debits the entire reservation or releases by age/timeout alone, and never treats safe unresolved classification as successful financial recovery.
+
+## 8. Operator inspection and bounded retry
+
+Tool (read-only except an audited request file):
+
+  misc/tools/5gc/smf-charging-exposure.py --journal-dir <dir> [--ocs-url <url>] <command>
+    list [--all]
+    inspect <recovery_identity>
+    dry-run <recovery_identity>
+    retry <recovery_identity>
+    review <recovery_identity> [--output <file>]
+
+- list: lists unresolved and recovery-pending operations.
+- inspect: shows protected subscriber ref, ChargingDataRef, producer, charging path, PFCP identity/generation, last known grant (not authoritative reserved balance), confirmed/recovered usage, unknown-usage indicator, OCS read-only reservation correlation, last result, reason class, retry eligibility, last attempt timestamp and next action.
+- dry-run: read-only recovery assessment; never modifies financial state.
+- retry: only for eligible transient/RETRY_EXHAUSTED classes; writes a mode-0600 request file under <journal_dir>/operator_retry/<op_id>.req. SMF consumes and renames it to .done (or .rejected) on next controlled startup, resets attempts and retains original operation identities. It never mutates balances/reservations or OCS MongoDB.
+- review: produces an auditable unrecoverable-usage review package. It proposes no automatic financial adjustment; owner financial policy authorization is required and financial mutation authority remains in OCS.
+
+OCS correlation uses existing read-only HTTP endpoints /reservation-info?session_id=chf-<ChargingDataRef> and /usage-info?session_id=chf-<ChargingDataRef>. If OCS is unreachable the tool reports observed_source=unavailable and does not present the local last grant as authoritative reserved balance.
+
+## 9. Pending report / Query URR concurrency
+
+UPF Session Report Response commits a pending snapshot only when the response transaction's original report UR-SEQN matches the pending report; a delayed old acknowledgement cannot commit a newer pending report or overwrite a snapshot already advanced by Query URR. Query URR response cache is per URR (keyed by URR ID + Query URR Reference), holds up to two usage report entries, is overwritten by a new reference and cleared when the URR/session is removed.
+
+## 10. Authorization boundaries
+
+Isolated recovery qualification is authorized. Live SMF/UPF/SCP/NRF/PCF replacement, Nchf activation, subscriber charging-path changes, database index changes, direct balance adjustment, historical financial repair and forced reservation release require separate explicit authorization. OCS financial mutation authority remains in OCS/CHF.

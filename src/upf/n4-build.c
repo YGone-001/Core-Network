@@ -161,24 +161,33 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
     return pkbuf;
 }
 
+void upf_n4_collect_session_deletion_report(upf_sess_t *sess,
+        ogs_pfcp_user_plane_report_t *report)
+{
+    ogs_pfcp_urr_t *urr = NULL;
+    size_t num_of_reports = 0;
+
+    ogs_assert(sess);
+    ogs_assert(report);
+    memset(report, 0, sizeof(*report));
+    ogs_list_for_each(&sess->pfcp.urr_list, urr) {
+        ogs_assert(num_of_reports < OGS_ARRAY_SIZE(report->usage_report));
+        upf_sess_urr_acc_fill_usage_report(sess, urr, report, num_of_reports);
+        report->usage_report[num_of_reports].rep_trigger.termination_report = 1;
+        num_of_reports++;
+        upf_sess_urr_acc_snapshot(sess, urr);
+        sess->urr_acc[urr->id-1].report_pending = false;
+    }
+    report->num_of_usage_report = num_of_reports;
+}
+
 ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
         upf_sess_t *sess)
 {
-    ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_user_plane_report_t report;
-    size_t num_of_reports = 0;
+
     ogs_debug("Session Deletion Response");
-
-    memset(&report, 0, sizeof(report));
-    ogs_list_for_each(&sess->pfcp.urr_list, urr) {
-        ogs_assert(num_of_reports < OGS_ARRAY_SIZE(report.usage_report));
-        upf_sess_urr_acc_fill_usage_report(sess, urr, &report, num_of_reports);
-        report.usage_report[num_of_reports].rep_trigger.termination_report = 1;
-        num_of_reports++;
-        upf_sess_urr_acc_snapshot(sess, urr);
-    }
-    report.num_of_usage_report = num_of_reports;
-
-    return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
-                                                    &report);
+    upf_n4_collect_session_deletion_report(sess, &report);
+    return ogs_pfcp_build_session_deletion_response(type,
+            OGS_PFCP_CAUSE_REQUEST_ACCEPTED, &report);
 }

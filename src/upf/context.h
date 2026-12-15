@@ -151,6 +151,10 @@ typedef struct upf_sess_s {
     /* Accounting: */
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
     char            *apn_dnn;            /* APN/DNN Item */
+
+    /* Bounded retention timer for a session gated after SMF restart. */
+    ogs_timer_t     *t_retention;
+    bool            nssai_present;      /* 5GC session establishment marker */
 } upf_sess_t;
 
 void upf_context_init(void);
@@ -185,6 +189,17 @@ void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_prepare_report(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
         const ogs_pfcp_user_plane_report_t *report);
 void upf_sess_urr_acc_commit_pending(upf_sess_t *sess);
+void upf_sess_urr_acc_commit_pending_seqn(upf_sess_t *sess,
+        uint32_t seqn, bool valid);
+void upf_sess_arm_retention(upf_sess_t *sess);
+
+#define UPF_RETAINED_SESSION_TIMEOUT_SEC 300
+void upf_deletion_tombstone_store(ogs_pfcp_node_t *node,
+        uint64_t up_seid, uint64_t cp_seid,
+        const ogs_pfcp_user_plane_report_t *report);
+bool upf_deletion_tombstone_find(ogs_pfcp_node_t *node,
+        uint64_t up_seid, uint64_t *cp_seid,
+        ogs_pfcp_user_plane_report_t *report);
 bool upf_sess_urr_acc_query(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
         const uint8_t *ref, uint16_t ref_len,
         ogs_pfcp_user_plane_report_t *report);

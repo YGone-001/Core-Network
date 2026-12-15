@@ -9,6 +9,8 @@
  * event so the established PFCP URR, Final-Unit and session lifecycle
  * handling is reused unchanged. Gy and Nchf are mutually exclusive.
  */
+#include <arpa/inet.h>
+#include <ctype.h>
 #include <curl/curl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -23,6 +25,7 @@
 #include "event.h"
 #include "nchf.h"
 #include "charging-journal.h"
+#include "charging-recovery.h"
 
 #include "sbi/openapi/external/cJSON.h"
 
@@ -55,6 +58,11 @@ typedef struct nchf_job_s {
     uint64_t pfcp_up_seid;
     char pfcp_node_addr[128];
     uint32_t pfcp_upf_recovery;
+    uint32_t pfcp_assoc_generation;
+    uint32_t pfcp_node_id_type;
+    char pfcp_node_id_value[128];
+    uint32_t pfcp_cp_node_id_type;
+    char pfcp_cp_node_id_value[128];
     uint32_t pfcp_ul_far_id;
     uint32_t pfcp_dl_far_id;
     uint32_t pfcp_urr_id;
@@ -119,6 +127,52 @@ static void nchf_make_op_id(const char *session_id, uint32_t type,
     snprintf(material, sizeof(material), "%s|%u|%u",
             session_id, type, seq);
     nchf_hash_hex(material, out);
+}
+
+static void nchf_format_node_id(const ogs_pfcp_node_id_t *nid,
+        uint32_t *type_out, char *value, size_t size)
+{
+    char tmp[128] = {0};
+    size_t i;
+
+    if (!type_out || !value || !size)
+        return;
+    value[0] = '\0';
+    *type_out = 0;
+    if (!nid)
+        return;
+    *type_out = nid->type;
+    switch (nid->type) {
+    case OGS_PFCP_NODE_ID_IPV4:
+        if (inet_ntop(AF_INET, &nid->addr, tmp, sizeof(tmp)))
+            ogs_cpystrn(value, tmp, size);
+        break;
+    case OGS_PFCP_NODE_ID_IPV6:
+        if (inet_ntop(AF_INET6, nid->addr6, tmp, sizeof(tmp)))
+            ogs_cpystrn(value, tmp, size);
+        break;
+    case OGS_PFCP_NODE_ID_FQDN:
+        ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+        for (i = 0; tmp[i]; i++)
+            tmp[i] = (char)tolower((unsigned char)tmp[i]);
+        ogs_cpystrn(value, tmp, size);
+        break;
+    default:
+        break;
+    }
+}
+
+static void nchf_local_node_id(uint32_t *type_out, char *value, size_t size)
+{
+    ogs_pfcp_node_id_t nid;
+    int len = 0;
+
+    if (type_out)
+        *type_out = 0;
+    if (value && size)
+        value[0] = '\0';
+    if (ogs_pfcp_sockaddr_to_node_id(&nid, &len) == OGS_OK)
+        nchf_format_node_id(&nid, type_out, value, size);
 }
 
 static void nchf_timestamp_text(char out[40])
@@ -343,6 +397,14 @@ static char *build_body(const nchf_job_t *job)
 
     if (!root)
         return NULL;
+    if (job->used > NCHF_MAX_EXACT_INT ||
+            job->requested > NCHF_MAX_EXACT_INT) {
+        ogs_error("[nchf] unsupported volume range used=%llu requested=%llu",
+                (unsigned long long)job->used,
+                (unsigned long long)job->requested);
+        cJSON_Delete(root);
+        return NULL;
+    }
 
     cJSON_AddStringToObject(root, "invocationTimeStamp", job->timestamp);
     cJSON_AddNumberToObject(root, "invocationSequenceNumber",
@@ -637,6 +699,18 @@ static void nchf_journal_fill_op(const nchf_job_t *job, smf_journal_op_t *op)
                 sizeof(op->pfcp_node_addr));
     if (job->pfcp_upf_recovery)
         op->pfcp_upf_recovery = job->pfcp_upf_recovery;
+    if (job->pfcp_assoc_generation)
+        op->pfcp_assoc_generation = job->pfcp_assoc_generation;
+    if (job->pfcp_node_id_type)
+        op->pfcp_node_id_type = job->pfcp_node_id_type;
+    if (job->pfcp_node_id_value[0])
+        ogs_cpystrn(op->pfcp_node_id_value, job->pfcp_node_id_value,
+                sizeof(op->pfcp_node_id_value));
+    if (job->pfcp_cp_node_id_type)
+        op->pfcp_cp_node_id_type = job->pfcp_cp_node_id_type;
+    if (job->pfcp_cp_node_id_value[0])
+        ogs_cpystrn(op->pfcp_cp_node_id_value, job->pfcp_cp_node_id_value,
+                sizeof(op->pfcp_cp_node_id_value));
     if (job->pfcp_ul_far_id)
         op->pfcp_ul_far_id = job->pfcp_ul_far_id;
     if (job->pfcp_dl_far_id)
@@ -691,7 +765,17 @@ static bool nchf_journal_record(const nchf_job_t *job, uint32_t state,
     if (note)
         ogs_cpystrn(op.outcome_note, note, sizeof(op.outcome_note));
     op.updated_at = (uint64_t)time(NULL);
-    return smf_charging_journal_append(&op);
+    if (!smf_charging_journal_append(&op))
+        return false;
+    if (state == SMF_JOP_STATE_PREPARED && job->pfcp_ur_seqn_valid)
+        (void)smf_charging_journal_note_ur_seqn(
+                job->charging_session_id,
+                job->pfcp_cp_seid, job->pfcp_up_seid,
+                job->pfcp_node_id_type, job->pfcp_node_id_value,
+                job->pfcp_assoc_generation ? job->pfcp_assoc_generation :
+                    job->pfcp_upf_recovery,
+                job->pfcp_urr_id, job->pfcp_ur_seqn);
+    return true;
 }
 
 static bool nchf_build_request(nchf_job_t *job, char *url, size_t url_size,
@@ -861,6 +945,7 @@ static void nchf_finalize_after_release(const char *session_id)
         if (strcmp(op->charging_session_id, session_id))
             continue;
         if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY ||
                 op->op_type == SMF_JOP_RELEASE)
             continue;
         if (op->state == SMF_JOP_STATE_RESPONSE_RECEIVED ||
@@ -880,6 +965,7 @@ static void nchf_finalize_after_release(const char *session_id)
         }
     }
     smf_charging_journal_free_ops(all);
+    smf_charging_journal_close_ur_summary(session_id);
 }
 
 static void process_job(nchf_job_t *job)
@@ -1029,6 +1115,13 @@ static bool nchf_job_from_op(const smf_journal_op_t *op, nchf_job_t **out)
     ogs_cpystrn(job->pfcp_node_addr, op->pfcp_node_addr,
             sizeof(job->pfcp_node_addr));
     job->pfcp_upf_recovery = op->pfcp_upf_recovery;
+    job->pfcp_assoc_generation = op->pfcp_assoc_generation;
+    job->pfcp_node_id_type = op->pfcp_node_id_type;
+    ogs_cpystrn(job->pfcp_node_id_value, op->pfcp_node_id_value,
+            sizeof(job->pfcp_node_id_value));
+    job->pfcp_cp_node_id_type = op->pfcp_cp_node_id_type;
+    ogs_cpystrn(job->pfcp_cp_node_id_value, op->pfcp_cp_node_id_value,
+            sizeof(job->pfcp_cp_node_id_value));
     job->pfcp_ul_far_id = op->pfcp_ul_far_id;
     job->pfcp_dl_far_id = op->pfcp_dl_far_id;
     job->pfcp_urr_id = op->urr_id;
@@ -1145,7 +1238,8 @@ static void process_recovery_session(const char *session_id)
         nchf_job_t *job = NULL;
         nchf_result_t res;
 
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (op->state == SMF_JOP_STATE_COMPLETED) {
             if (op->op_type == SMF_JOP_RELEASE)
@@ -1428,7 +1522,8 @@ static bool nchf_session_has_pfcp_identity(const smf_journal_op_t *ops,
 
     for (i = 0; i < count; i++) {
         const smf_journal_op_t *op = &ops[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
@@ -1445,7 +1540,8 @@ static bool nchf_session_unknown_establishment(const smf_journal_op_t *ops,
 
     for (i = 0; i < count; i++) {
         const smf_journal_op_t *op = &ops[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
@@ -1464,7 +1560,8 @@ static void nchf_enqueue_recovery_sessions(void)
     if (!ops)
         return;
     for (i = 0; i < count; i++) {
-        if (ops[i].op_type == SMF_JOP_RECOVERY)
+        if (ops[i].op_type == SMF_JOP_RECOVERY ||
+                ops[i].op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (nchf_session_has_pfcp_identity(ops, count,
                     ops[i].charging_session_id))
@@ -1634,6 +1731,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
     smf_ue_t *smf_ue;
     uint64_t ul = 0, dl = 0, cur, used = 0;
     bool update_report = false;
+    bool counter_regression = false;
 
     if (!sess || !nchf.enabled)
         return;
@@ -1662,7 +1760,14 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
                 ogs_cpystrn(job->pfcp_node_addr, addr,
                         sizeof(job->pfcp_node_addr));
             job->pfcp_upf_recovery = sess->pfcp_node->remote_recovery;
+            job->pfcp_assoc_generation = sess->pfcp_node->remote_recovery;
+            nchf_format_node_id(&sess->pfcp_node->node_id,
+                    &job->pfcp_node_id_type, job->pfcp_node_id_value,
+                    sizeof(job->pfcp_node_id_value));
         }
+        nchf_local_node_id(&job->pfcp_cp_node_id_type,
+                job->pfcp_cp_node_id_value,
+                sizeof(job->pfcp_cp_node_id_value));
         if (bearer) {
             if (bearer->ul_pdr && bearer->ul_pdr->far)
                 job->pfcp_ul_far_id = bearer->ul_pdr->far->id;
@@ -1730,8 +1835,10 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
                     sess->gy.last_report.dl_octets))
             used = cur - (sess->gy.last_report.ul_octets +
                           sess->gy.last_report.dl_octets);
-        else
+        else {
             used = 0;
+            counter_regression = true;
+        }
         update_report = true;
         job->ul_octets = ul;
         job->dl_octets = dl;
@@ -1758,8 +1865,10 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
                     sess->gy.last_report.dl_octets))
             used = cur - (sess->gy.last_report.ul_octets +
                           sess->gy.last_report.dl_octets);
-        else
+        else {
             used = 0;
+            counter_regression = true;
+        }
         update_report = true;
         job->ul_octets = ul;
         job->dl_octets = dl;
@@ -1769,6 +1878,37 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
     }
 
+    if (counter_regression) {
+        ogs_error("[nchf] PFCP usage counter regression psi=%u "
+                  "cur=%llu last=%llu", sess->psi,
+                (unsigned long long)cur,
+                (unsigned long long)(sess->gy.last_report.ul_octets +
+                    sess->gy.last_report.dl_octets));
+        if (sess->nchf.session_id[0])
+            (void)smf_charging_recovery_mark_unresolved(
+                    sess->pfcp_node, sess->nchf.session_id,
+                    SMF_JOP_REC_CLASS_COUNTER_REGRESSION,
+                    "pfcp_usage_counter_regression");
+        ogs_free(job);
+        return;
+    }
+
+    if (ul > UINT64_MAX - dl ||
+            used > NCHF_MAX_EXACT_INT ||
+            job->requested > NCHF_MAX_EXACT_INT) {
+        ogs_error("[nchf] unsupported volume range psi=%u ul=%llu dl=%llu "
+                  "used=%llu requested=%llu", sess->psi,
+                (unsigned long long)ul, (unsigned long long)dl,
+                (unsigned long long)used,
+                (unsigned long long)job->requested);
+        if (sess->nchf.session_id[0])
+            (void)smf_charging_recovery_mark_unresolved(
+                    sess->pfcp_node, sess->nchf.session_id,
+                    SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED,
+                    "normal_usage_exceeds_supported_range");
+        ogs_free(job);
+        return;
+    }
     nchf_make_op_id(job->charging_session_id, job->type, job->seq,
             job->op_id);
     job->body = build_body(job);
@@ -1934,10 +2074,19 @@ void smf_nchf_on_pfcp_result(smf_sess_t *sess, bool success)
             if (addr)
                 ogs_cpystrn(op.pfcp_node_addr, addr,
                         sizeof(op.pfcp_node_addr));
-            if (sess->pfcp_node->remote_recovery)
+            if (sess->pfcp_node->remote_recovery) {
                 op.pfcp_upf_recovery =
                     sess->pfcp_node->remote_recovery;
+                op.pfcp_assoc_generation =
+                    sess->pfcp_node->remote_recovery;
+            }
+            nchf_format_node_id(&sess->pfcp_node->node_id,
+                    &op.pfcp_node_id_type, op.pfcp_node_id_value,
+                    sizeof(op.pfcp_node_id_value));
         }
+        nchf_local_node_id(&op.pfcp_cp_node_id_type,
+                op.pfcp_cp_node_id_value,
+                sizeof(op.pfcp_cp_node_id_value));
         if (op.pfcp_op_id[0] == '\0' && op.charging_session_id[0]) {
             char material[160];
             snprintf(material, sizeof(material), "%s|pfcp",
@@ -2053,7 +2202,8 @@ bool smf_nchf_recovery_meta(const char *session_id,
         return false;
     for (i = 0; i < count; i++) {
         smf_journal_op_t *op = &all[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
@@ -2098,6 +2248,15 @@ bool smf_nchf_recovery_meta(const char *session_id,
             ogs_cpystrn(meta->pfcp_node_addr, op->pfcp_node_addr,
                     sizeof(meta->pfcp_node_addr));
             meta->pfcp_upf_recovery = op->pfcp_upf_recovery;
+            meta->pfcp_assoc_generation = op->pfcp_assoc_generation;
+            meta->pfcp_node_id_type = op->pfcp_node_id_type;
+            ogs_cpystrn(meta->pfcp_node_id_value,
+                    op->pfcp_node_id_value,
+                    sizeof(meta->pfcp_node_id_value));
+            meta->pfcp_cp_node_id_type = op->pfcp_cp_node_id_type;
+            ogs_cpystrn(meta->pfcp_cp_node_id_value,
+                    op->pfcp_cp_node_id_value,
+                    sizeof(meta->pfcp_cp_node_id_value));
             meta->pfcp_ul_far_id = op->pfcp_ul_far_id;
             meta->pfcp_dl_far_id = op->pfcp_dl_far_id;
             if (op->urr_id)
@@ -2143,6 +2302,13 @@ static void nchf_recovery_op_fill_base(smf_journal_op_t *op,
     ogs_cpystrn(op->pfcp_node_addr, meta->pfcp_node_addr,
             sizeof(op->pfcp_node_addr));
     op->pfcp_upf_recovery = meta->pfcp_upf_recovery;
+    op->pfcp_assoc_generation = meta->pfcp_assoc_generation;
+    op->pfcp_node_id_type = meta->pfcp_node_id_type;
+    ogs_cpystrn(op->pfcp_node_id_value, meta->pfcp_node_id_value,
+            sizeof(op->pfcp_node_id_value));
+    op->pfcp_cp_node_id_type = meta->pfcp_cp_node_id_type;
+    ogs_cpystrn(op->pfcp_cp_node_id_value, meta->pfcp_cp_node_id_value,
+            sizeof(op->pfcp_cp_node_id_value));
     op->pfcp_ul_far_id = meta->pfcp_ul_far_id;
     op->pfcp_dl_far_id = meta->pfcp_dl_far_id;
     op->created_at = (uint64_t)time(NULL);
@@ -2274,6 +2440,13 @@ bool smf_nchf_recovery_dispatch(const smf_journal_op_t *op)
     ogs_cpystrn(job->pfcp_node_addr, op->pfcp_node_addr,
             sizeof(job->pfcp_node_addr));
     job->pfcp_upf_recovery = op->pfcp_upf_recovery;
+    job->pfcp_assoc_generation = op->pfcp_assoc_generation;
+    job->pfcp_node_id_type = op->pfcp_node_id_type;
+    ogs_cpystrn(job->pfcp_node_id_value, op->pfcp_node_id_value,
+            sizeof(job->pfcp_node_id_value));
+    job->pfcp_cp_node_id_type = op->pfcp_cp_node_id_type;
+    ogs_cpystrn(job->pfcp_cp_node_id_value, op->pfcp_cp_node_id_value,
+            sizeof(job->pfcp_cp_node_id_value));
     job->pfcp_ul_far_id = op->pfcp_ul_far_id;
     job->pfcp_dl_far_id = op->pfcp_dl_far_id;
     job->pfcp_urr_id = op->urr_id;

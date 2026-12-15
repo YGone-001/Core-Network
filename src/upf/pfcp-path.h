@@ -20,6 +20,9 @@ int upf_pfcp_send_session_modification_response(
         uint16_t query_ref_len);
 int upf_pfcp_send_session_deletion_response(ogs_pfcp_xact_t *xact,
         upf_sess_t *sess);
+int upf_pfcp_send_session_deletion_response_report(
+        ogs_pfcp_xact_t *xact, uint64_t cp_seid,
+        ogs_pfcp_user_plane_report_t *report);
 
 int upf_pfcp_send_session_report_request(
         upf_sess_t *sess, ogs_pfcp_user_plane_report_t *report);

@@ -182,6 +182,105 @@ int upf_context_parse_config(void)
     return OGS_OK;
 }
 
+#define UPF_DELETION_TOMBSTONE_MAX 1024
+#define UPF_DELETION_TOMBSTONE_TTL_SEC 300
+
+typedef struct {
+    bool valid;
+    ogs_pfcp_node_t *node;
+    uint64_t up_seid;
+    uint64_t cp_seid;
+    uint64_t local_recovery;
+    ogs_time_t stored_at;
+    ogs_pfcp_user_plane_report_t report;
+} upf_deletion_tombstone_t;
+
+static upf_deletion_tombstone_t g_tombstones[UPF_DELETION_TOMBSTONE_MAX];
+static size_t g_tombstone_next = 0;
+
+void upf_deletion_tombstone_store(ogs_pfcp_node_t *node,
+        uint64_t up_seid, uint64_t cp_seid,
+        const ogs_pfcp_user_plane_report_t *report)
+{
+    upf_deletion_tombstone_t *t;
+
+    if (!report)
+        return;
+    t = &g_tombstones[g_tombstone_next];
+    memset(t, 0, sizeof(*t));
+    t->valid = true;
+    t->node = node;
+    t->up_seid = up_seid;
+    t->cp_seid = cp_seid;
+    t->local_recovery = ogs_pfcp_self()->local_recovery;
+    t->stored_at = ogs_time_now();
+    t->report = *report;
+    g_tombstone_next = (g_tombstone_next + 1) % UPF_DELETION_TOMBSTONE_MAX;
+    ogs_info("[upf] stored deletion tombstone UP-SEID=0x%lx CP-SEID=0x%lx "
+             "urr_reports=%u", (long)up_seid, (long)cp_seid,
+            report->num_of_usage_report);
+}
+
+bool upf_deletion_tombstone_find(ogs_pfcp_node_t *node,
+        uint64_t up_seid, uint64_t *cp_seid,
+        ogs_pfcp_user_plane_report_t *report)
+{
+    size_t i;
+    ogs_time_t now = ogs_time_now();
+    ogs_time_t ttl = ogs_time_from_sec(UPF_DELETION_TOMBSTONE_TTL_SEC);
+
+    for (i = 0; i < UPF_DELETION_TOMBSTONE_MAX; i++) {
+        upf_deletion_tombstone_t *t =
+            &g_tombstones[(g_tombstone_next + UPF_DELETION_TOMBSTONE_MAX - 1 - i) %
+                          UPF_DELETION_TOMBSTONE_MAX];
+        if (!t->valid)
+            continue;
+        if (now - t->stored_at > ttl) {
+            t->valid = false;
+            continue;
+        }
+        if (t->node != node || t->local_recovery != ogs_pfcp_self()->local_recovery)
+            continue;
+        if (t->up_seid != up_seid)
+            continue;
+        if (cp_seid)
+            *cp_seid = t->cp_seid;
+        if (report)
+            *report = t->report;
+        return true;
+    }
+    return false;
+}
+
+static void upf_sess_retention_cb(void *data)
+{
+    upf_sess_t *sess = data;
+
+    if (!sess)
+        return;
+    if (!upf_sess_find_by_id(sess->id))
+        return;
+    ogs_warn("[upf] retained gated session expired after %d sec: "
+             "UP-SEID=0x%lx CP-SEID=0x%lx",
+            UPF_RETAINED_SESSION_TIMEOUT_SEC,
+            (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid);
+    upf_sess_remove(sess);
+}
+
+void upf_sess_arm_retention(upf_sess_t *sess)
+{
+    if (!sess)
+        return;
+    if (!sess->t_retention) {
+        sess->t_retention = ogs_timer_add(ogs_app()->timer_mgr,
+                upf_sess_retention_cb, sess);
+        ogs_assert(sess->t_retention);
+    }
+    ogs_timer_start(sess->t_retention,
+            ogs_time_from_sec(UPF_RETAINED_SESSION_TIMEOUT_SEC));
+}
+
+
 upf_sess_t *upf_sess_add(ogs_pfcp_f_seid_t *cp_f_seid)
 {
     upf_sess_t *sess = NULL;
@@ -230,6 +329,10 @@ int upf_sess_remove(upf_sess_t *sess)
 {
     ogs_assert(sess);
 
+    if (sess->t_retention) {
+        ogs_timer_delete(sess->t_retention);
+        sess->t_retention = NULL;
+    }
     upf_sess_urr_acc_remove_all(sess);
 
     ogs_list_remove(&self.sess_list, sess);
@@ -875,6 +978,33 @@ void upf_sess_urr_acc_commit_pending(upf_sess_t *sess)
     }
 }
 
+void upf_sess_urr_acc_commit_pending_seqn(upf_sess_t *sess,
+        uint32_t seqn, bool valid)
+{
+    unsigned int i;
+
+    if (!valid) {
+        upf_sess_urr_acc_commit_pending(sess);
+        return;
+    }
+    for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        upf_sess_urr_acc_t *urr_acc = &sess->urr_acc[i];
+
+        if (!urr_acc->report_pending)
+            continue;
+        if (urr_acc->pending_report.seqn != seqn)
+            continue;
+        urr_acc->last_report.total_octets = urr_acc->pending_report.total_octets;
+        urr_acc->last_report.ul_octets = urr_acc->pending_report.ul_octets;
+        urr_acc->last_report.dl_octets = urr_acc->pending_report.dl_octets;
+        urr_acc->last_report.total_pkts = urr_acc->pending_report.total_pkts;
+        urr_acc->last_report.ul_pkts = urr_acc->pending_report.ul_pkts;
+        urr_acc->last_report.dl_pkts = urr_acc->pending_report.dl_pkts;
+        urr_acc->last_report.timestamp = urr_acc->pending_report.timestamp;
+        urr_acc->report_pending = false;
+    }
+}
+
 bool upf_sess_urr_acc_query(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
         const uint8_t *ref, uint16_t ref_len,
         ogs_pfcp_user_plane_report_t *report)
@@ -1155,6 +1285,9 @@ void upf_sess_urr_acc_remove(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
         ogs_timer_delete(urr_acc->t_time_quota);
         urr_acc->t_time_quota = NULL;
     }
+    urr_acc->query_cache_valid = false;
+    urr_acc->query_num = 0;
+    urr_acc->report_pending = false;
 }
 
 void upf_sess_urr_acc_remove_all(upf_sess_t *sess)

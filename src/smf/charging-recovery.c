@@ -13,6 +13,11 @@
  * Unresolved states fail closed and preserve the journal/CHF exposure; they
  * never silently release a reservation with unknown usage.
  */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "context.h"
@@ -42,6 +47,7 @@ typedef struct rec_ctx_s {
 } rec_ctx_t;
 
 static rec_ctx_t *g_ctxs = NULL;
+#define SMF_RECOVERY_MAX_ATTEMPTS 8
 
 static uint64_t rec_sat_add(uint64_t a, uint64_t b)
 {
@@ -84,6 +90,13 @@ static void rec_record_base(rec_ctx_t *ctx)
     ogs_cpystrn(r->pfcp_node_addr, m->pfcp_node_addr,
             sizeof(r->pfcp_node_addr));
     r->pfcp_upf_recovery = m->pfcp_upf_recovery;
+    r->pfcp_assoc_generation = m->pfcp_assoc_generation;
+    r->pfcp_node_id_type = m->pfcp_node_id_type;
+    ogs_cpystrn(r->pfcp_node_id_value, m->pfcp_node_id_value,
+            sizeof(r->pfcp_node_id_value));
+    r->pfcp_cp_node_id_type = m->pfcp_cp_node_id_type;
+    ogs_cpystrn(r->pfcp_cp_node_id_value, m->pfcp_cp_node_id_value,
+            sizeof(r->pfcp_cp_node_id_value));
     r->pfcp_ul_far_id = m->pfcp_ul_far_id;
     r->pfcp_dl_far_id = m->pfcp_dl_far_id;
     ogs_cpystrn(r->pfcp_op_id, r->op_id, sizeof(r->pfcp_op_id));
@@ -126,6 +139,18 @@ static void rec_merge_meta(rec_ctx_t *ctx)
                 sizeof(r->pfcp_node_addr));
     if (!r->pfcp_upf_recovery)
         r->pfcp_upf_recovery = m->pfcp_upf_recovery;
+    if (!r->pfcp_assoc_generation)
+        r->pfcp_assoc_generation = m->pfcp_assoc_generation;
+    if (!r->pfcp_node_id_type)
+        r->pfcp_node_id_type = m->pfcp_node_id_type;
+    if (!r->pfcp_node_id_value[0])
+        ogs_cpystrn(r->pfcp_node_id_value, m->pfcp_node_id_value,
+                sizeof(r->pfcp_node_id_value));
+    if (!r->pfcp_cp_node_id_type)
+        r->pfcp_cp_node_id_type = m->pfcp_cp_node_id_type;
+    if (!r->pfcp_cp_node_id_value[0])
+        ogs_cpystrn(r->pfcp_cp_node_id_value, m->pfcp_cp_node_id_value,
+                sizeof(r->pfcp_cp_node_id_value));
     if (!r->pfcp_ul_far_id)
         r->pfcp_ul_far_id = m->pfcp_ul_far_id;
     if (!r->pfcp_dl_far_id)
@@ -191,6 +216,96 @@ static void rec_unresolve(rec_ctx_t *ctx, uint32_t cls, const char *note)
     ctx->active = false;
 }
 
+static void rec_format_node_id(const ogs_pfcp_node_id_t *nid,
+        uint32_t *type_out, char *value, size_t size)
+{
+    char tmp[128] = {0};
+    size_t i;
+
+    if (!type_out || !value || !size)
+        return;
+    value[0] = '\0';
+    *type_out = 0;
+    if (!nid)
+        return;
+    *type_out = nid->type;
+    switch (nid->type) {
+    case OGS_PFCP_NODE_ID_IPV4:
+        if (inet_ntop(AF_INET, &nid->addr, tmp, sizeof(tmp)))
+            ogs_cpystrn(value, tmp, size);
+        break;
+    case OGS_PFCP_NODE_ID_IPV6:
+        if (inet_ntop(AF_INET6, nid->addr6, tmp, sizeof(tmp)))
+            ogs_cpystrn(value, tmp, size);
+        break;
+    case OGS_PFCP_NODE_ID_FQDN:
+        ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+        for (i = 0; tmp[i]; i++)
+            tmp[i] = (char)tolower((unsigned char)tmp[i]);
+        ogs_cpystrn(value, tmp, size);
+        break;
+    default:
+        break;
+    }
+}
+
+static void rec_current_upf_identity(const rec_ctx_t *ctx,
+        uint32_t *type_out, char *value, size_t size)
+{
+    if (!ctx || !ctx->node) {
+        if (type_out)
+            *type_out = 0;
+        if (value && size)
+            value[0] = '\0';
+        return;
+    }
+    rec_format_node_id(&ctx->node->node_id, type_out, value, size);
+}
+
+static void rec_current_smf_identity(uint32_t *type_out, char *value,
+        size_t size)
+{
+    ogs_pfcp_node_id_t nid;
+    int len = 0;
+
+    if (type_out)
+        *type_out = 0;
+    if (value && size)
+        value[0] = '\0';
+    if (ogs_pfcp_sockaddr_to_node_id(&nid, &len) == OGS_OK)
+        rec_format_node_id(&nid, type_out, value, size);
+}
+
+static uint32_t rec_identity_failure(const rec_ctx_t *ctx, bool *legacy)
+{
+    uint32_t upf_type = 0, cp_type = 0;
+    char upf_value[128] = {0}, cp_value[128] = {0};
+    const smf_journal_op_t *r = &ctx->record;
+
+    if (legacy)
+        *legacy = false;
+    if (!r->pfcp_node_id_value[0]) {
+        if (legacy)
+            *legacy = true;
+        return 0; /* old v2 record: endpoint + generation fallback */
+    }
+    rec_current_upf_identity(ctx, &upf_type, upf_value, sizeof(upf_value));
+    if (upf_type != r->pfcp_node_id_type ||
+            strcmp(upf_value, r->pfcp_node_id_value))
+        return SMF_JOP_REC_CLASS_UPF_IDENTITY_MISMATCH;
+    if (r->pfcp_cp_node_id_value[0]) {
+        rec_current_smf_identity(&cp_type, cp_value, sizeof(cp_value));
+        if (cp_type != r->pfcp_cp_node_id_type ||
+                strcmp(cp_value, r->pfcp_cp_node_id_value))
+            return SMF_JOP_REC_CLASS_RECOVERY_OWNER_MISMATCH;
+    }
+    if (r->pfcp_assoc_generation && ctx->node &&
+            ctx->node->remote_recovery &&
+            r->pfcp_assoc_generation != ctx->node->remote_recovery)
+        return SMF_JOP_REC_CLASS_UPF_RESTARTED;
+    return 0;
+}
+
 static bool rec_node_matches(ogs_pfcp_node_t *node, const char *stored)
 {
     const char *cur;
@@ -232,6 +347,20 @@ static void rec_refresh_meta(rec_ctx_t *ctx)
             ctx->meta.pfcp_dl_far_id = old.pfcp_dl_far_id;
         if (!ctx->meta.pfcp_upf_recovery)
             ctx->meta.pfcp_upf_recovery = old.pfcp_upf_recovery;
+        if (!ctx->meta.pfcp_assoc_generation)
+            ctx->meta.pfcp_assoc_generation = old.pfcp_assoc_generation;
+        if (!ctx->meta.pfcp_node_id_type)
+            ctx->meta.pfcp_node_id_type = old.pfcp_node_id_type;
+        if (!ctx->meta.pfcp_node_id_value[0])
+            ogs_cpystrn(ctx->meta.pfcp_node_id_value,
+                    old.pfcp_node_id_value,
+                    sizeof(ctx->meta.pfcp_node_id_value));
+        if (!ctx->meta.pfcp_cp_node_id_type)
+            ctx->meta.pfcp_cp_node_id_type = old.pfcp_cp_node_id_type;
+        if (!ctx->meta.pfcp_cp_node_id_value[0])
+            ogs_cpystrn(ctx->meta.pfcp_cp_node_id_value,
+                    old.pfcp_cp_node_id_value,
+                    sizeof(ctx->meta.pfcp_cp_node_id_value));
         rec_merge_meta(ctx);
     }
 }
@@ -256,7 +385,8 @@ static bool rec_find_pending(const char *session_id, bool release,
         return false;
     for (i = 0; i < count; i++) {
         smf_journal_op_t *op = &all[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
@@ -414,46 +544,45 @@ static bool rec_send_pfcp_delete(rec_ctx_t *ctx)
     return rv == OGS_OK;
 }
 
-static bool rec_seqn_in_journal(const char *session_id, uint32_t seqn)
+static bool rec_seqn_seen(const rec_ctx_t *ctx, uint32_t seqn)
 {
-    smf_journal_op_t *all;
-    size_t count = 0, i;
-    bool found = false;
+    const smf_nchf_recovery_meta_t *m = &ctx->meta;
+    uint32_t generation = m->pfcp_assoc_generation ?
+        m->pfcp_assoc_generation : m->pfcp_upf_recovery;
 
-    all = smf_charging_journal_get_all(&count);
-    if (!all)
-        return false;
-    for (i = 0; i < count; i++) {
-        smf_journal_op_t *op = &all[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
-            continue;
-        if (op->op_type != SMF_JOP_CREATE &&
-                op->op_type != SMF_JOP_UPDATE)
-            continue;
-        if (strcmp(op->charging_session_id, session_id))
-            continue;
-        if (op->pfcp_ur_seqn_valid && op->pfcp_ur_seqn == seqn) {
-            found = true;
-            break;
-        }
+    if (ctx->record.pfcp_ur_seqn_valid) {
+        if (seqn == ctx->record.pfcp_ur_seqn ||
+                (uint32_t)(ctx->record.pfcp_ur_seqn - seqn) <
+                    0x80000000u)
+            return true;
     }
-    smf_charging_journal_free_ops(all);
-    return found;
+    return smf_charging_journal_seqn_seen(ctx->session_id,
+            m->pfcp_cp_seid, m->pfcp_up_seid,
+            m->pfcp_node_id_type, m->pfcp_node_id_value,
+            generation, m->urr_id, seqn);
 }
 
-static bool rec_parse_mod_usage(const char *session_id,
-        ogs_pfcp_session_modification_response_t *rsp, uint32_t urr_id,
-        bool *present, uint64_t *ul, uint64_t *dl)
+typedef struct {
+    bool present;
+    uint64_t ul;
+    uint64_t dl;
+    bool new_seqn_valid;
+    uint32_t new_seqn;
+} rec_usage_sum_t;
+
+static bool rec_parse_mod_usage(rec_ctx_t *ctx,
+        ogs_pfcp_session_modification_response_t *rsp,
+        rec_usage_sum_t *sum)
 {
     unsigned int i;
+    uint32_t urr_id = ctx->meta.urr_id;
 
-    *present = false;
-    *ul = 0;
-    *dl = 0;
+    memset(sum, 0, sizeof(*sum));
     for (i = 0; i < OGS_ARRAY_SIZE(rsp->usage_report); i++) {
         ogs_pfcp_tlv_usage_report_session_modification_response_t *ur =
             &rsp->usage_report[i];
         ogs_pfcp_volume_measurement_t vol;
+        bool seen = false;
         int16_t decoded;
 
         if (!ur->presence)
@@ -470,35 +599,45 @@ static bool rec_parse_mod_usage(const char *session_id,
             ogs_error("[recovery] invalid volume measurement in Query URR");
             return false;
         }
-        if (ur->ur_seqn.presence &&
-                rec_seqn_in_journal(session_id, ur->ur_seqn.u32)) {
+        if (ur->ur_seqn.presence)
+            seen = rec_seqn_seen(ctx, ur->ur_seqn.u32);
+        if (seen) {
             ogs_info("[recovery] session=%s skipping already-durable "
                      "UR-SEQN=%u report in Query URR response",
-                    session_id, ur->ur_seqn.u32);
+                    ctx->session_id, ur->ur_seqn.u32);
+            sum->present = true;
             continue;
         }
         if (vol.ulvol)
-            *ul = rec_sat_add(*ul, vol.uplink_volume);
+            sum->ul = rec_sat_add(sum->ul, vol.uplink_volume);
         if (vol.dlvol)
-            *dl = rec_sat_add(*dl, vol.downlink_volume);
-        *present = true;
+            sum->dl = rec_sat_add(sum->dl, vol.downlink_volume);
+        sum->present = true;
+        if (ur->ur_seqn.presence) {
+            if (!sum->new_seqn_valid ||
+                    (uint32_t)(ur->ur_seqn.u32 - sum->new_seqn) <
+                        0x80000000u) {
+                sum->new_seqn_valid = true;
+                sum->new_seqn = ur->ur_seqn.u32;
+            }
+        }
     }
     return true;
 }
 
-static bool rec_parse_delete_usage(
-        ogs_pfcp_session_deletion_response_t *rsp, uint32_t urr_id,
-        bool *present, uint64_t *ul, uint64_t *dl)
+static bool rec_parse_delete_usage(rec_ctx_t *ctx,
+        ogs_pfcp_session_deletion_response_t *rsp,
+        rec_usage_sum_t *sum)
 {
     unsigned int i;
+    uint32_t urr_id = ctx->meta.urr_id;
 
-    *present = false;
-    *ul = 0;
-    *dl = 0;
+    memset(sum, 0, sizeof(*sum));
     for (i = 0; i < OGS_ARRAY_SIZE(rsp->usage_report); i++) {
         ogs_pfcp_tlv_usage_report_session_deletion_response_t *ur =
             &rsp->usage_report[i];
         ogs_pfcp_volume_measurement_t vol;
+        bool seen = false;
         int16_t decoded;
 
         if (!ur->presence)
@@ -513,11 +652,28 @@ static bool rec_parse_delete_usage(
                 &vol, &ur->volume_measurement);
         if (decoded != ur->volume_measurement.len)
             return false;
+        if (ur->ur_seqn.presence)
+            seen = rec_seqn_seen(ctx, ur->ur_seqn.u32);
+        if (seen) {
+            ogs_info("[recovery] session=%s skipping already-durable "
+                     "UR-SEQN=%u report in deletion response",
+                    ctx->session_id, ur->ur_seqn.u32);
+            sum->present = true;
+            continue;
+        }
         if (vol.ulvol)
-            *ul = rec_sat_add(*ul, vol.uplink_volume);
+            sum->ul = rec_sat_add(sum->ul, vol.uplink_volume);
         if (vol.dlvol)
-            *dl = rec_sat_add(*dl, vol.downlink_volume);
-        *present = true;
+            sum->dl = rec_sat_add(sum->dl, vol.downlink_volume);
+        sum->present = true;
+        if (ur->ur_seqn.presence) {
+            if (!sum->new_seqn_valid ||
+                    (uint32_t)(ur->ur_seqn.u32 - sum->new_seqn) <
+                        0x80000000u) {
+                sum->new_seqn_valid = true;
+                sum->new_seqn = ur->ur_seqn.u32;
+            }
+        }
     }
     return true;
 }
@@ -580,6 +736,7 @@ static void rec_finalize_response_known_ops(rec_ctx_t *ctx)
     for (i = 0; i < count; i++) {
         smf_journal_op_t *op = &all[i];
         if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY ||
                 op->op_type == SMF_JOP_RELEASE)
             continue;
         if (strcmp(op->charging_session_id, ctx->session_id))
@@ -638,6 +795,14 @@ static void rec_advance(rec_ctx_t *ctx)
         bool has_release_pending, has_other_pending;
 
         rec_refresh_meta(ctx);
+        if (ctx->record.recovery_attempts >= SMF_RECOVERY_MAX_ATTEMPTS &&
+                ctx->record.state != SMF_JOP_STATE_COMPLETED &&
+                ctx->record.state != SMF_JOP_STATE_UNRESOLVED) {
+            rec_unresolve(ctx, SMF_JOP_REC_CLASS_RETRY_EXHAUSTED,
+                    "recovery_retry_limit_exceeded");
+            rec_finish(ctx);
+            return;
+        }
 
         switch (ctx->record.recovery_stage) {
         case SMF_JOP_REC_STAGE_STARTED:
@@ -649,6 +814,25 @@ static void rec_advance(rec_ctx_t *ctx)
                         "association_unavailable");
                 rec_finish(ctx);
                 return;
+            }
+            {
+                bool legacy = false;
+                uint32_t idfail = rec_identity_failure(ctx, &legacy);
+                if (legacy) {
+                    ogs_warn("[recovery] legacy v2 identity fallback "
+                             "session=%s (node-id fields absent)",
+                            ctx->session_id);
+                }
+                if (idfail) {
+                    rec_unresolve(ctx, idfail,
+                            idfail == SMF_JOP_REC_CLASS_UPF_RESTARTED ?
+                                "upf_association_generation_changed" :
+                                idfail == SMF_JOP_REC_CLASS_RECOVERY_OWNER_MISMATCH ?
+                                "recovery_owner_mismatch" :
+                                "upf_identity_mismatch");
+                    rec_finish(ctx);
+                    return;
+                }
             }
             if (ctx->meta.pfcp_upf_recovery &&
                     ctx->node->remote_recovery &&
@@ -839,6 +1023,17 @@ static void rec_advance(rec_ctx_t *ctx)
                 uint64_t dl_cum = rec_sat_add(ctx->meta.last_dl_octets,
                         ctx->record.recovered_dl_octets);
 
+                if (ctx->record.recovered_ul_octets > 9007199254740991ULL ||
+                        ctx->record.recovered_dl_octets > 9007199254740991ULL ||
+                        ctx->record.recovered_ul_octets >
+                            UINT64_MAX - ctx->record.recovered_dl_octets ||
+                        used > 9007199254740991ULL) {
+                    rec_unresolve(ctx,
+                            SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED,
+                            "persisted_usage_exceeds_supported_range");
+                    rec_finish(ctx);
+                    return;
+                }
                 if (!smf_nchf_recovery_prepare_update(ctx->session_id,
                             ctx->record.seq, used, ul_cum, dl_cum, &op)) {
                     rec_unresolve(ctx,
@@ -929,6 +1124,7 @@ static void rec_advance(rec_ctx_t *ctx)
                             SMF_JOP_REC_CLASS_RECOVERED,
                             SMF_JOP_STATE_COMPLETED,
                             "recovery_completed");
+                    smf_charging_journal_close_ur_summary(ctx->session_id);
                     smf_test_failpoint("after-recovery-complete");
                     ogs_info("[recovery] COMPLETED session=%s ref=%s",
                             ctx->session_id, ctx->record.ref);
@@ -985,8 +1181,7 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
         ogs_pfcp_xact_t *xact, ogs_pfcp_message_t *message)
 {
     rec_ctx_t *ctx;
-    bool present = false;
-    uint64_t ul = 0, dl = 0;
+    rec_usage_sum_t sum;
 
     if (!xact || xact->app_recovery != 1 || !message)
         return;
@@ -1008,9 +1203,20 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
         smf_test_failpoint("after-recovery-query-response");
         ctx->record.pfcp_last_cause = cause;
         if (cause == OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND) {
-            rec_unresolve(ctx, SMF_JOP_REC_CLASS_SESSION_ABSENT,
-                    "pfcp_session_confirmed_absent");
-            rec_finish(ctx);
+            /* Absence is not proof that final usage was settled.  Probe with
+             * identity-scoped deletion tombstone before any release decision. */
+            ctx->record.recovery_final_usage_frozen = false;
+            ctx->record.recovery_stage = SMF_JOP_REC_STAGE_DELETE_PENDING;
+            ctx->record.recovery_class = SMF_JOP_REC_CLASS_SESSION_ABSENT;
+            ctx->record.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+            ctx->record.pfcp_pending = 2;
+            ctx->record.pfcp_tx_state = 3;
+            ogs_cpystrn(ctx->record.outcome_note,
+                    "query_absent_probe_final_usage",
+                    sizeof(ctx->record.outcome_note));
+            (void)rec_save(ctx);
+            ctx->wait_kind = REC_WAIT_NONE;
+            rec_advance(ctx);
             return;
         }
         if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
@@ -1019,25 +1225,38 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
             rec_finish(ctx);
             return;
         }
-        if (!rec_parse_mod_usage(ctx->session_id, rsp, ctx->meta.urr_id,
-                    &present, &ul, &dl)) {
+        if (!rec_parse_mod_usage(ctx, rsp, &sum)) {
             rec_unresolve(ctx, SMF_JOP_REC_CLASS_URR_QUERY_FAILED,
                     "query_urr_parse_failed");
             rec_finish(ctx);
             return;
         }
         rec_refresh_meta(ctx);
-        ctx->record.recovered_ul_octets = ul;
-        ctx->record.recovered_dl_octets = dl;
+        if (sum.ul > UINT64_MAX - sum.dl ||
+                sum.ul > 9007199254740991ULL ||
+                sum.dl > 9007199254740991ULL ||
+                sum.ul + sum.dl > 9007199254740991ULL) {
+            rec_unresolve(ctx, SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED,
+                    "recovered_usage_out_of_supported_range");
+            rec_finish(ctx);
+            return;
+        }
+        ctx->record.recovered_ul_octets = sum.ul;
+        ctx->record.recovered_dl_octets = sum.dl;
+        if (sum.new_seqn_valid) {
+            ctx->record.pfcp_ur_seqn = sum.new_seqn;
+            ctx->record.pfcp_ur_seqn_valid = true;
+        }
         ctx->record.pfcp_tx_state = 2;
         ctx->record.pfcp_pending = 0;
+        ctx->record.recovery_final_usage_frozen = true;
         ctx->record.recovery_class = SMF_JOP_REC_CLASS_UPF_ALIVE;
         ctx->record.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
-        if (!present) {
+        if (!sum.present) {
             ogs_info("[recovery] session=%s Query URR accepted with no "
                      "usage report (confirmed zero delta)", ctx->session_id);
         }
-        if (ul == 0 && dl == 0) {
+        if (sum.ul == 0 && sum.dl == 0) {
             ctx->record.recovery_financial_settled = true;
             ctx->record.recovery_stage =
                 SMF_JOP_REC_STAGE_FINANCIAL_SETTLED;
@@ -1046,15 +1265,34 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
                     "confirmed_zero_recovered_usage",
                     sizeof(ctx->record.outcome_note));
             (void)rec_save(ctx);
+            if (sum.new_seqn_valid)
+                (void)smf_charging_journal_note_ur_seqn(
+                        ctx->session_id, ctx->meta.pfcp_cp_seid,
+                        ctx->meta.pfcp_up_seid, ctx->meta.pfcp_node_id_type,
+                        ctx->meta.pfcp_node_id_value,
+                        ctx->meta.pfcp_assoc_generation ?
+                            ctx->meta.pfcp_assoc_generation :
+                            ctx->meta.pfcp_upf_recovery,
+                        ctx->meta.urr_id, sum.new_seqn);
             smf_test_failpoint("after-recovery-usage-persisted");
             rec_advance(ctx);
             return;
         }
         {
-            uint64_t ul_cum = rec_sat_add(ctx->meta.last_ul_octets, ul);
-            uint64_t dl_cum = rec_sat_add(ctx->meta.last_dl_octets, dl);
-            rec_plan_update_after_volume(ctx, rec_sat_add(ul, dl),
+            uint64_t ul_cum = rec_sat_add(ctx->meta.last_ul_octets, sum.ul);
+            uint64_t dl_cum = rec_sat_add(ctx->meta.last_dl_octets, sum.dl);
+            ctx->record.recovery_final_usage_frozen = true;
+            rec_plan_update_after_volume(ctx, rec_sat_add(sum.ul, sum.dl),
                     ul_cum, dl_cum);
+            if (sum.new_seqn_valid)
+                (void)smf_charging_journal_note_ur_seqn(
+                        ctx->session_id, ctx->meta.pfcp_cp_seid,
+                        ctx->meta.pfcp_up_seid, ctx->meta.pfcp_node_id_type,
+                        ctx->meta.pfcp_node_id_value,
+                        ctx->meta.pfcp_assoc_generation ?
+                            ctx->meta.pfcp_assoc_generation :
+                            ctx->meta.pfcp_upf_recovery,
+                        ctx->meta.urr_id, sum.new_seqn);
         }
         smf_test_failpoint("after-recovery-usage-persisted");
         rec_advance(ctx);
@@ -1078,42 +1316,105 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
             rec_finish(ctx);
             return;
         }
-        ctx->record.recovery_pfcp_deleted = true;
-        ctx->record.pfcp_tx_state = 4;
-        ctx->record.pfcp_pending = 0;
-        if (!rec_parse_delete_usage(rsp, ctx->meta.urr_id,
-                    &present, &ul, &dl)) {
+        if (cause == OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND) {
+            if (!ctx->record.recovery_final_usage_frozen) {
+                rec_unresolve(ctx, SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                        "cause65_without_durable_final_usage");
+                rec_finish(ctx);
+                return;
+            }
+            ctx->record.recovery_pfcp_deleted = true;
+            ctx->record.pfcp_tx_state = 4;
+            ctx->record.pfcp_pending = 0;
+            ctx->record.recovery_stage = SMF_JOP_REC_STAGE_PFCP_DELETED;
+            ctx->record.recovery_class = SMF_JOP_REC_CLASS_UPF_ALIVE;
+            ctx->record.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+            ogs_cpystrn(ctx->record.outcome_note,
+                    "pfcp_absent_with_durable_final_usage",
+                    sizeof(ctx->record.outcome_note));
+            (void)rec_save(ctx);
+            rec_advance(ctx);
+            return;
+        }
+        if (!rec_parse_delete_usage(ctx, rsp, &sum)) {
             rec_unresolve(ctx, SMF_JOP_REC_CLASS_URR_QUERY_FAILED,
                     "delete_usage_parse_failed");
             rec_finish(ctx);
             return;
         }
-        if (present && (ul > 0 || dl > 0)) {
-            /* Additional usage captured before the gate took effect:
-             * settle it with another Update before closing. */
-            ctx->record.recovered_ul_octets =
-                rec_sat_add(ctx->record.recovered_ul_octets, ul);
-            ctx->record.recovered_dl_octets =
-                rec_sat_add(ctx->record.recovered_dl_octets, dl);
-            ctx->record.recovery_pfcp_deleted = true;
-            rec_refresh_meta(ctx);
-            {
-                uint64_t ul_cum = rec_sat_add(ctx->meta.last_ul_octets, ul);
-                uint64_t dl_cum = rec_sat_add(ctx->meta.last_dl_octets, dl);
-                rec_plan_update_after_volume(ctx, rec_sat_add(ul, dl),
-                        ul_cum, dl_cum);
-            }
-            ctx->record.recovery_pfcp_deleted = true;
-            (void)rec_save(ctx);
-            rec_advance(ctx);
+        if (!sum.present && !ctx->record.recovery_final_usage_frozen) {
+            rec_unresolve(ctx, SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                    "deletion_response_without_usage_evidence");
+            rec_finish(ctx);
             return;
         }
+        if (sum.present) {
+            if (sum.ul > UINT64_MAX - sum.dl ||
+                    sum.ul > 9007199254740991ULL ||
+                    sum.dl > 9007199254740991ULL ||
+                    sum.ul + sum.dl > 9007199254740991ULL) {
+                rec_unresolve(ctx, SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED,
+                        "deletion_usage_out_of_supported_range");
+                rec_finish(ctx);
+                return;
+            }
+            ctx->record.recovery_final_usage_frozen = true;
+            if (sum.new_seqn_valid) {
+                ctx->record.pfcp_ur_seqn = sum.new_seqn;
+                ctx->record.pfcp_ur_seqn_valid = true;
+            }
+            if (sum.ul > 0 || sum.dl > 0) {
+                /* Additional usage captured by deletion/tombstone:
+                 * settle it with another Update before closing. */
+                ctx->record.recovered_ul_octets =
+                    rec_sat_add(ctx->record.recovered_ul_octets, sum.ul);
+                ctx->record.recovered_dl_octets =
+                    rec_sat_add(ctx->record.recovered_dl_octets, sum.dl);
+                ctx->record.recovery_pfcp_deleted = true;
+                rec_refresh_meta(ctx);
+                {
+                    uint64_t ul_cum = rec_sat_add(
+                            ctx->meta.last_ul_octets, sum.ul);
+                    uint64_t dl_cum = rec_sat_add(
+                            ctx->meta.last_dl_octets, sum.dl);
+                    rec_plan_update_after_volume(ctx,
+                            rec_sat_add(sum.ul, sum.dl),
+                            ul_cum, dl_cum);
+                }
+                ctx->record.recovery_pfcp_deleted = true;
+                (void)rec_save(ctx);
+                if (sum.new_seqn_valid)
+                    (void)smf_charging_journal_note_ur_seqn(
+                            ctx->session_id, ctx->meta.pfcp_cp_seid,
+                            ctx->meta.pfcp_up_seid,
+                            ctx->meta.pfcp_node_id_type,
+                            ctx->meta.pfcp_node_id_value,
+                            ctx->meta.pfcp_assoc_generation ?
+                                ctx->meta.pfcp_assoc_generation :
+                                ctx->meta.pfcp_upf_recovery,
+                            ctx->meta.urr_id, sum.new_seqn);
+                rec_advance(ctx);
+                return;
+            }
+        }
+        ctx->record.recovery_pfcp_deleted = true;
+        ctx->record.pfcp_tx_state = 4;
+        ctx->record.pfcp_pending = 0;
         ctx->record.recovery_stage = SMF_JOP_REC_STAGE_PFCP_DELETED;
         ctx->record.recovery_class = SMF_JOP_REC_CLASS_UPF_ALIVE;
         ctx->record.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
         ogs_cpystrn(ctx->record.outcome_note, "pfcp_session_deleted",
                 sizeof(ctx->record.outcome_note));
         (void)rec_save(ctx);
+        if (sum.new_seqn_valid)
+            (void)smf_charging_journal_note_ur_seqn(
+                    ctx->session_id, ctx->meta.pfcp_cp_seid,
+                    ctx->meta.pfcp_up_seid, ctx->meta.pfcp_node_id_type,
+                    ctx->meta.pfcp_node_id_value,
+                    ctx->meta.pfcp_assoc_generation ?
+                        ctx->meta.pfcp_assoc_generation :
+                        ctx->meta.pfcp_upf_recovery,
+                    ctx->meta.urr_id, sum.new_seqn);
         rec_advance(ctx);
         return;
     }
@@ -1180,6 +1481,7 @@ void smf_charging_recovery_on_nchf(const smf_nchf_message_t *msg)
             rec_set_state(ctx, SMF_JOP_REC_STAGE_COMPLETED,
                     SMF_JOP_REC_CLASS_RECOVERED,
                     SMF_JOP_STATE_COMPLETED, "recovery_completed");
+            smf_charging_journal_close_ur_summary(ctx->session_id);
             smf_test_failpoint("after-recovery-complete");
             ogs_info("[recovery] COMPLETED session=%s ref=%s",
                     ctx->session_id, ctx->record.ref);
@@ -1366,6 +1668,22 @@ static rec_ctx_t *rec_load_or_create(const char *session_id,
         return NULL;
     }
 
+    if (ctx->record.recovery_attempts >= SMF_RECOVERY_MAX_ATTEMPTS) {
+        ctx->record.pfcp_pending = 0;
+        rec_set_state(ctx, SMF_JOP_REC_STAGE_UNRESOLVED,
+                SMF_JOP_REC_CLASS_RETRY_EXHAUSTED,
+                SMF_JOP_STATE_UNRESOLVED,
+                "automatic_retry_limit_exceeded");
+        ogs_error("[recovery] UNRESOLVED session=%s class=RETRY_EXHAUSTED "
+                  "attempts=%u", session_id,
+                ctx->record.recovery_attempts);
+        ogs_free(ctx);
+        return NULL;
+    }
+    if (ctx->record.recovery_attempts || ctx->record.updated_at) {
+        ctx->record.recovery_attempts++;
+        (void)rec_save(ctx);
+    }
     ctx->active = true;
     ctx->next = g_ctxs;
     g_ctxs = ctx;
@@ -1383,7 +1701,8 @@ static bool rec_session_unknown_establishment(const char *session_id)
         return false;
     for (i = 0; i < count; i++) {
         smf_journal_op_t *op = &all[i];
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
@@ -1437,6 +1756,120 @@ static void rec_mark_unknown_establishment(const char *session_id)
     ogs_free(ctx);
 }
 
+static bool rec_operator_retry_allowed(const smf_journal_op_t *op)
+{
+    if (op->state != SMF_JOP_STATE_RECOVERY_REQUIRED &&
+            op->state != SMF_JOP_STATE_UNRESOLVED)
+        return false;
+    if (op->recovery_stage == SMF_JOP_REC_STAGE_COMPLETED)
+        return false;
+    if (op->recovery_stage == SMF_JOP_REC_STAGE_UNRESOLVED &&
+            op->recovery_class != SMF_JOP_REC_CLASS_RETRY_EXHAUSTED &&
+            op->recovery_class != SMF_JOP_REC_CLASS_URR_QUERY_FAILED &&
+            op->recovery_class != SMF_JOP_REC_CLASS_ASSOC_UNAVAILABLE)
+        return false;
+    switch (op->recovery_class) {
+    case SMF_JOP_REC_CLASS_ASSOC_UNAVAILABLE:
+    case SMF_JOP_REC_CLASS_URR_QUERY_FAILED:
+    case SMF_JOP_REC_CLASS_RETRY_EXHAUSTED:
+    case SMF_JOP_REC_CLASS_NONE:
+        return true;
+    default:
+        return false; /* review required: never auto/operator retry blindly */
+    }
+}
+
+void smf_charging_recovery_process_operator_requests(void)
+{
+    char dir[700];
+    DIR *dp;
+    struct dirent *de;
+
+    if (!smf_charging_journal_dir() || !smf_charging_journal_dir()[0])
+        return;
+    snprintf(dir, sizeof(dir), "%s/operator_retry",
+            smf_charging_journal_dir());
+    dp = opendir(dir);
+    if (!dp)
+        return;
+    while ((de = readdir(dp)) != NULL) {
+        char path[1280], processed[1280], id[65];
+        size_t len;
+        smf_journal_op_t op;
+        struct stat st;
+
+        if (de->d_name[0] == '.')
+            continue;
+        len = strlen(de->d_name);
+        if (len < 5 || strcmp(de->d_name + len - 4, ".req") != 0)
+            continue;
+        if (len != 68)
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        /* Only regular, non-symlink files are accepted. */
+        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        memcpy(id, de->d_name, 64);
+        id[64] = '\0';
+        {
+            size_t k;
+            bool hex = true;
+            for (k = 0; k < 64; k++) {
+                if (!isxdigit((unsigned char)id[k])) {
+                    hex = false;
+                    break;
+                }
+            }
+            if (!hex) {
+                snprintf(processed, sizeof(processed), "%s/%s.rejected",
+                        dir, de->d_name);
+                (void)rename(path, processed);
+                continue;
+            }
+        }
+        if (!smf_charging_journal_get(id, &op) ||
+                op.op_type != SMF_JOP_RECOVERY) {
+            memset(processed, 0, sizeof(processed));
+            snprintf(processed, sizeof(processed), "%s/%s.rejected",
+                    dir, de->d_name);
+            (void)rename(path, processed);
+            ogs_error("[recovery] rejected operator retry: unknown %s", id);
+            continue;
+        }
+        if (!rec_operator_retry_allowed(&op)) {
+            snprintf(processed, sizeof(processed), "%s/%s.rejected",
+                    dir, de->d_name);
+            (void)rename(path, processed);
+            ogs_error("[recovery] rejected operator retry op=%s "
+                      "state=%u class=%u stage=%u (review required)",
+                    id, op.state, op.recovery_class, op.recovery_stage);
+            continue;
+        }
+        memset(processed, 0, sizeof(processed));
+        snprintf(processed, sizeof(processed), "%s/%s.done",
+                dir, de->d_name);
+        op.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+        op.recovery_attempts = 0;
+        op.updated_at = (uint64_t)time(NULL);
+        {
+            char note[128];
+            snprintf(note, sizeof(note),
+                    "operator_retry_requested_from_class_%u",
+                    op.recovery_class);
+            ogs_cpystrn(op.outcome_note, note, sizeof(op.outcome_note));
+        }
+        if (smf_charging_journal_append(&op)) {
+            (void)rename(path, processed);
+            ogs_warn("[recovery] operator retry armed op=%s session=%s",
+                    id, op.charging_session_id);
+        } else {
+            ogs_error("[recovery] operator retry journal update failed op=%s",
+                    id);
+        }
+    }
+    closedir(dp);
+}
+
 void smf_charging_recovery_start(ogs_pfcp_node_t *node)
 {
     smf_journal_op_t *all;
@@ -1453,7 +1886,8 @@ void smf_charging_recovery_start(ogs_pfcp_node_t *node)
         size_t j;
         bool seen = false;
 
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (!op->charging_session_id[0])
             continue;
@@ -1461,6 +1895,7 @@ void smf_charging_recovery_start(ogs_pfcp_node_t *node)
             continue;
         for (j = 0; j < i; j++) {
             if (all[j].op_type != SMF_JOP_RECOVERY &&
+                    all[j].op_type != SMF_JOP_UR_SEQN_SUMMARY &&
                     !strcmp(all[j].charging_session_id,
                         op->charging_session_id)) {
                 seen = true;
@@ -1495,7 +1930,8 @@ void smf_charging_recovery_assoc_unavailable(ogs_pfcp_node_t *node)
         size_t j;
         bool seen = false;
 
-        if (op->op_type == SMF_JOP_RECOVERY)
+        if (op->op_type == SMF_JOP_RECOVERY ||
+                op->op_type == SMF_JOP_UR_SEQN_SUMMARY)
             continue;
         if (!op->charging_session_id[0])
             continue;
@@ -1503,6 +1939,7 @@ void smf_charging_recovery_assoc_unavailable(ogs_pfcp_node_t *node)
             continue;
         for (j = 0; j < i; j++) {
             if (all[j].op_type != SMF_JOP_RECOVERY &&
+                    all[j].op_type != SMF_JOP_UR_SEQN_SUMMARY &&
                     !strcmp(all[j].charging_session_id,
                         op->charging_session_id)) {
                 seen = true;
@@ -1518,16 +1955,18 @@ void smf_charging_recovery_assoc_unavailable(ogs_pfcp_node_t *node)
     smf_charging_journal_free_ops(all);
 }
 
-bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
-        const char *session_id)
+bool smf_charging_recovery_mark_unresolved(ogs_pfcp_node_t *node,
+        const char *session_id, uint32_t cls, const char *note)
 {
     rec_ctx_t *ctx;
     char id[65];
     smf_journal_op_t existing;
     smf_nchf_recovery_meta_t meta;
 
-    if (!node || !session_id || !session_id[0])
+    if (!session_id || !session_id[0])
         return false;
+    if (!note)
+        note = "marked_unresolved";
     rec_make_record_id(session_id, id);
     if (!smf_charging_journal_get(id, &existing)) {
         ctx = ogs_calloc(1, sizeof(*ctx));
@@ -1538,13 +1977,9 @@ bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
         if (smf_nchf_recovery_meta(session_id, &meta))
             ctx->meta = meta;
         rec_record_base(ctx);
-        ctx->record = existing;
-        if (!ctx->record.op_id[0])
-            rec_record_base(ctx);
         rec_merge_meta(ctx);
         ctx->node = node;
-        rec_unresolve(ctx, SMF_JOP_REC_CLASS_UPF_RESTARTED,
-                "upf_restart_during_session");
+        rec_unresolve(ctx, cls, note);
         ogs_free(ctx);
         return true;
     }
@@ -1553,15 +1988,24 @@ bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
         return true;
     existing.state = SMF_JOP_STATE_UNRESOLVED;
     existing.recovery_stage = SMF_JOP_REC_STAGE_UNRESOLVED;
-    existing.recovery_class = SMF_JOP_REC_CLASS_UPF_RESTARTED;
+    existing.recovery_class = cls;
     existing.pfcp_pending = 0;
     existing.recovery_financial_settled = false;
     existing.updated_at = (uint64_t)time(NULL);
-    ogs_cpystrn(existing.outcome_note, "upf_restart_during_session",
+    ogs_cpystrn(existing.outcome_note, note,
             sizeof(existing.outcome_note));
     (void)smf_charging_journal_append(&existing);
-    ogs_error("[recovery] UNRESOLVED session=%s class=UPF_RESTARTED "
-              "note=upf_restart_during_session",
-            session_id);
+    ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s",
+            session_id, cls, note);
     return true;
+}
+
+bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
+        const char *session_id)
+{
+    if (!node)
+        return false;
+    return smf_charging_recovery_mark_unresolved(node, session_id,
+            SMF_JOP_REC_CLASS_UPF_RESTARTED,
+            "upf_restart_during_session");
 }

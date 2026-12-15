@@ -30,6 +30,11 @@ typedef struct smf_nchf_recovery_meta_s {
     char target_apiroot[256];
     char api_version[16];
     char pfcp_node_addr[128];
+    uint32_t pfcp_node_id_type;
+    char pfcp_node_id_value[128];
+    uint32_t pfcp_cp_node_id_type;
+    char pfcp_cp_node_id_value[128];
+    uint32_t pfcp_assoc_generation;
     char prior_body[SMF_JOURNAL_REQUEST_MAX];
     uint32_t psi;
     uint32_t charging_id;

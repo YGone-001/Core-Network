@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "ogs-core.h"
+#include "ogs-crypt.h"
 #include "sbi/openapi/external/cJSON.h"
 #include "charging-journal.h"
 
@@ -172,20 +173,35 @@ static const char *jstr(const cJSON *o, const char *key, char *out,
     return out;
 }
 
+static bool g_json_parse_error;
+
 static bool jnum_u64(const cJSON *o, const char *key, uint64_t *out)
 {
     const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
 
-    if (cJSON_IsString(it) && it->valuestring) {
+    if (!it)
+        return false;
+    if (cJSON_IsString(it)) {
         char *end = NULL;
-        errno = 0;
-        *out = strtoull(it->valuestring, &end, 10);
-        if (errno || !end || *end)
+        const char *s = it->valuestring;
+
+        if (!s || !*s || s[0] == '-' || s[0] == '+') {
+            g_json_parse_error = true;
             return false;
+        }
+        errno = 0;
+        *out = strtoull(s, &end, 10);
+        if (errno || !end || *end) {
+            g_json_parse_error = true;
+            return false;
+        }
         return true;
     }
-    if (!cJSON_IsNumber(it) || it->valuedouble < 0)
+    if (!cJSON_IsNumber(it) || it->valuedouble < 0 ||
+            it->valuedouble >= 18446744073709551616.0) {
+        g_json_parse_error = true;
         return false;
+    }
     *out = (uint64_t)it->valuedouble;
     return true;
 }
@@ -247,6 +263,18 @@ static char *op_to_json(const smf_journal_op_t *op)
     cJSON_AddStringToObject(o, "pfcp_node_addr", op->pfcp_node_addr);
     cJSON_AddNumberToObject(o, "pfcp_upf_recovery",
             (double)op->pfcp_upf_recovery);
+    cJSON_AddNumberToObject(o, "pfcp_assoc_generation",
+            (double)op->pfcp_assoc_generation);
+    cJSON_AddNumberToObject(o, "pfcp_node_id_type",
+            (double)op->pfcp_node_id_type);
+    cJSON_AddStringToObject(o, "pfcp_node_id_value",
+            op->pfcp_node_id_value);
+    cJSON_AddNumberToObject(o, "pfcp_cp_node_id_type",
+            (double)op->pfcp_cp_node_id_type);
+    cJSON_AddStringToObject(o, "pfcp_cp_node_id_value",
+            op->pfcp_cp_node_id_value);
+    cJSON_AddNumberToObject(o, "pfcp_ur_seqn_epoch",
+            (double)op->pfcp_ur_seqn_epoch);
     cJSON_AddNumberToObject(o, "pfcp_ul_far_id",
             (double)op->pfcp_ul_far_id);
     cJSON_AddNumberToObject(o, "pfcp_dl_far_id",
@@ -269,6 +297,8 @@ static char *op_to_json(const smf_journal_op_t *op)
             op->recovery_release_op_id);
     cJSON_AddBoolToObject(o, "recovery_financial_settled",
             op->recovery_financial_settled);
+    cJSON_AddBoolToObject(o, "recovery_final_usage_frozen",
+            op->recovery_final_usage_frozen);
     cJSON_AddBoolToObject(o, "recovery_pfcp_deleted",
             op->recovery_pfcp_deleted);
     cJSON_AddBoolToObject(o, "pfcp_establishment_dispatched",
@@ -289,6 +319,7 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
     uint64_t v;
 
     memset(op, 0, sizeof(*op));
+    g_json_parse_error = false;
     o = cJSON_Parse(json);
     if (!o)
         return false;
@@ -370,6 +401,18 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
             sizeof(op->pfcp_node_addr));
     if (jnum_u64(o, "pfcp_upf_recovery", &v))
         op->pfcp_upf_recovery = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_assoc_generation", &v))
+        op->pfcp_assoc_generation = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_node_id_type", &v))
+        op->pfcp_node_id_type = (uint32_t)v;
+    jstr(o, "pfcp_node_id_value", op->pfcp_node_id_value,
+            sizeof(op->pfcp_node_id_value));
+    if (jnum_u64(o, "pfcp_cp_node_id_type", &v))
+        op->pfcp_cp_node_id_type = (uint32_t)v;
+    jstr(o, "pfcp_cp_node_id_value", op->pfcp_cp_node_id_value,
+            sizeof(op->pfcp_cp_node_id_value));
+    if (jnum_u64(o, "pfcp_ur_seqn_epoch", &v))
+        op->pfcp_ur_seqn_epoch = (uint32_t)v;
     if (jnum_u64(o, "pfcp_ul_far_id", &v))
         op->pfcp_ul_far_id = (uint32_t)v;
     if (jnum_u64(o, "pfcp_dl_far_id", &v))
@@ -395,6 +438,9 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
             sizeof(op->recovery_release_op_id));
     it = cJSON_GetObjectItemCaseSensitive(o, "recovery_financial_settled");
     op->recovery_financial_settled = cJSON_IsTrue(it);
+    it = cJSON_GetObjectItemCaseSensitive(o,
+            "recovery_final_usage_frozen");
+    op->recovery_final_usage_frozen = cJSON_IsTrue(it);
     it = cJSON_GetObjectItemCaseSensitive(o, "recovery_pfcp_deleted");
     op->recovery_pfcp_deleted = cJSON_IsTrue(it);
     it = cJSON_GetObjectItemCaseSensitive(o,
@@ -408,6 +454,10 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
         op->updated_at = v;
 
     cJSON_Delete(o);
+    if (g_json_parse_error) {
+        ogs_error("[journal] invalid numeric field in record");
+        return false;
+    }
     return true;
 }
 
@@ -875,6 +925,204 @@ smf_journal_op_t *smf_charging_journal_get_all(size_t *count)
 void smf_charging_journal_free_ops(smf_journal_op_t *ops)
 {
     free(ops);
+}
+
+static pthread_mutex_t g_summary_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void journal_hash_hex(const char *input, char out[65])
+{
+    uint8_t digest[OGS_SHA256_DIGEST_SIZE];
+    size_t i;
+
+    ogs_sha256((const uint8_t *)input, (uint32_t)strlen(input), digest);
+    for (i = 0; i < sizeof(digest); i++)
+        snprintf(out + i * 2, 3, "%02x", digest[i]);
+    out[64] = '\0';
+}
+
+static void summary_op_id(const char *session_id, char out[65])
+{
+    char material[160];
+    snprintf(material, sizeof(material), "%s|URSEQN|0", session_id);
+    journal_hash_hex(material, out);
+}
+
+static bool seqn_is_newer(uint32_t a, uint32_t b)
+{
+    return a != b && (uint32_t)(a - b) < 0x80000000u;
+}
+
+static bool summary_identity_match(const smf_journal_op_t *op,
+        const char *session_id, uint64_t cp_seid, uint64_t up_seid,
+        uint32_t node_id_type, const char *node_id_value,
+        uint32_t generation, uint32_t urr_id)
+{
+    if (strcmp(op->charging_session_id, session_id))
+        return false;
+    if (op->pfcp_cp_seid && op->pfcp_cp_seid != cp_seid)
+        return false;
+    if (op->pfcp_up_seid && op->pfcp_up_seid != up_seid)
+        return false;
+    if (op->urr_id && urr_id && op->urr_id != urr_id)
+        return false;
+    if (op->pfcp_assoc_generation &&
+            generation && op->pfcp_assoc_generation != generation)
+        return false;
+    if (op->pfcp_upf_recovery &&
+            generation && op->pfcp_upf_recovery != generation)
+        return false;
+    if (op->pfcp_node_id_value[0] && node_id_value && node_id_value[0] &&
+            strcmp(op->pfcp_node_id_value, node_id_value))
+        return false;
+    if (op->pfcp_node_id_type && node_id_type &&
+            op->pfcp_node_id_type != node_id_type)
+        return false;
+    return true;
+}
+
+bool smf_charging_journal_note_ur_seqn(const char *session_id,
+        uint64_t cp_seid, uint64_t up_seid,
+        uint32_t node_id_type, const char *node_id_value,
+        uint32_t generation, uint32_t urr_id, uint32_t seqn)
+{
+    smf_journal_op_t op;
+    char id[65];
+    bool existing = false;
+    bool identity_match;
+    uint32_t old_epoch = 0;
+
+    if (!session_id || !session_id[0])
+        return false;
+    summary_op_id(session_id, id);
+    pthread_mutex_lock(&g_summary_lock);
+    existing = smf_charging_journal_get(id, &op);
+    if (existing)
+        identity_match = summary_identity_match(&op, session_id,
+                cp_seid, up_seid, node_id_type, node_id_value,
+                generation, urr_id);
+    else
+        identity_match = false;
+
+    if (!existing || !identity_match) {
+        if (existing)
+            old_epoch = op.pfcp_ur_seqn_epoch;
+        memset(&op, 0, sizeof(op));
+        op.schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+        ogs_cpystrn(op.op_id, id, sizeof(op.op_id));
+        op.op_type = SMF_JOP_UR_SEQN_SUMMARY;
+        op.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+        ogs_cpystrn(op.charging_session_id, session_id,
+                sizeof(op.charging_session_id));
+        op.pfcp_cp_seid = cp_seid;
+        op.pfcp_up_seid = up_seid;
+        op.pfcp_node_id_type = node_id_type;
+        if (node_id_value)
+            ogs_cpystrn(op.pfcp_node_id_value, node_id_value,
+                    sizeof(op.pfcp_node_id_value));
+        op.pfcp_assoc_generation = generation;
+        op.pfcp_upf_recovery = generation;
+        op.urr_id = urr_id;
+        op.pfcp_ur_seqn = seqn;
+        op.pfcp_ur_seqn_valid = true;
+        op.pfcp_ur_seqn_epoch = old_epoch + (existing ? 1 : 0);
+        ogs_cpystrn(op.outcome_note, "ur_seqn_summary_init",
+                sizeof(op.outcome_note));
+        op.created_at = (uint64_t)time(NULL);
+        op.updated_at = op.created_at;
+    } else if (!op.pfcp_ur_seqn_valid ||
+            seqn_is_newer(seqn, op.pfcp_ur_seqn)) {
+        if (op.pfcp_ur_seqn_valid && seqn < op.pfcp_ur_seqn)
+            op.pfcp_ur_seqn_epoch++;
+        op.pfcp_ur_seqn = seqn;
+        op.pfcp_ur_seqn_valid = true;
+        op.pfcp_node_id_type = node_id_type;
+        if (node_id_value)
+            ogs_cpystrn(op.pfcp_node_id_value, node_id_value,
+                    sizeof(op.pfcp_node_id_value));
+        op.pfcp_assoc_generation = generation;
+        op.pfcp_upf_recovery = generation;
+        op.urr_id = urr_id;
+        op.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+        ogs_cpystrn(op.outcome_note, "ur_seqn_summary_advance",
+                sizeof(op.outcome_note));
+        op.updated_at = (uint64_t)time(NULL);
+    } else {
+        pthread_mutex_unlock(&g_summary_lock);
+        return true; /* duplicate / older sequence: keep summary unchanged */
+    }
+    existing = smf_charging_journal_append(&op);
+    pthread_mutex_unlock(&g_summary_lock);
+    return existing;
+}
+
+bool smf_charging_journal_seqn_seen(const char *session_id,
+        uint64_t cp_seid, uint64_t up_seid,
+        uint32_t node_id_type, const char *node_id_value,
+        uint32_t generation, uint32_t urr_id, uint32_t seqn)
+{
+    smf_journal_op_t op;
+    char id[65];
+    bool seen = false;
+    smf_journal_op_t *all;
+    size_t count = 0, i;
+
+    if (!session_id || !session_id[0])
+        return false;
+    summary_op_id(session_id, id);
+    pthread_mutex_lock(&g_summary_lock);
+    if (smf_charging_journal_get(id, &op)) {
+        if (summary_identity_match(&op, session_id, cp_seid, up_seid,
+                    node_id_type, node_id_value, generation, urr_id) &&
+                op.pfcp_ur_seqn_valid) {
+            seen = !seqn_is_newer(seqn, op.pfcp_ur_seqn);
+            pthread_mutex_unlock(&g_summary_lock);
+            return seen;
+        }
+    }
+    pthread_mutex_unlock(&g_summary_lock);
+
+    /* Backward-compatible fallback for journals created before summaries. */
+    all = smf_charging_journal_get_all(&count);
+    if (!all)
+        return false;
+    for (i = 0; i < count; i++) {
+        smf_journal_op_t *cur = &all[i];
+        if (cur->op_type != SMF_JOP_CREATE &&
+                cur->op_type != SMF_JOP_UPDATE)
+            continue;
+        if (!cur->pfcp_ur_seqn_valid)
+            continue;
+        if (strcmp(cur->charging_session_id, session_id))
+            continue;
+        if (!summary_identity_match(cur, session_id, cp_seid, up_seid,
+                    node_id_type, node_id_value, generation, urr_id))
+            continue;
+        if (cur->pfcp_ur_seqn == seqn) {
+            seen = true;
+            break;
+        }
+    }
+    smf_charging_journal_free_ops(all);
+    return seen;
+}
+
+void smf_charging_journal_close_ur_summary(const char *session_id)
+{
+    smf_journal_op_t op;
+    char id[65];
+
+    if (!session_id || !session_id[0])
+        return;
+    summary_op_id(session_id, id);
+    pthread_mutex_lock(&g_summary_lock);
+    if (smf_charging_journal_get(id, &op)) {
+        op.state = SMF_JOP_STATE_COMPLETED;
+        ogs_cpystrn(op.outcome_note, "session_closed",
+                sizeof(op.outcome_note));
+        op.updated_at = (uint64_t)time(NULL);
+        (void)smf_charging_journal_append(&op);
+    }
+    pthread_mutex_unlock(&g_summary_lock);
 }
 
 const char *smf_charging_journal_dir(void)

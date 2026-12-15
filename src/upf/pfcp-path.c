@@ -272,6 +272,37 @@ int upf_pfcp_send_session_modification_response(
     return rv;
 }
 
+int upf_pfcp_send_session_deletion_response_report(
+        ogs_pfcp_xact_t *xact, uint64_t cp_seid,
+        ogs_pfcp_user_plane_report_t *report)
+{
+    int rv;
+    ogs_pkbuf_t *n4buf = NULL;
+    ogs_pfcp_header_t h;
+
+    ogs_assert(xact);
+    ogs_assert(report);
+
+    memset(&h, 0, sizeof(ogs_pfcp_header_t));
+    h.type = OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE;
+    h.seid = cp_seid;
+
+    n4buf = ogs_pfcp_build_session_deletion_response(
+            h.type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, report);
+    if (!n4buf) {
+        ogs_error("ogs_pfcp_build_session_deletion_response() failed");
+        return OGS_ERROR;
+    }
+    rv = ogs_pfcp_xact_update_tx(xact, &h, n4buf);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_xact_update_tx() failed");
+        return OGS_ERROR;
+    }
+    rv = ogs_pfcp_xact_commit(xact);
+    ogs_expect(rv == OGS_OK);
+    return rv;
+}
+
 int upf_pfcp_send_session_deletion_response(ogs_pfcp_xact_t *xact,
         upf_sess_t *sess)
 {
@@ -354,6 +385,10 @@ int upf_pfcp_send_session_report_request(
     if (!xact) {
         ogs_error("ogs_pfcp_xact_local_create() failed");
         return OGS_ERROR;
+    }
+    if (report->num_of_usage_report > 0) {
+        xact->app_report_seqn_valid = true;
+        xact->app_report_seqn = report->usage_report[0].seqn;
     }
 
     n4buf = ogs_pfcp_build_session_report_request(h.type, report);

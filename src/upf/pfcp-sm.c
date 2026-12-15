@@ -246,19 +246,46 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                     &message->pfcp_association_setup_response);
             break;
         case OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE:
+        {
+            ogs_pfcp_session_establishment_request_t *sereq =
+                &message->pfcp_session_establishment_request;
+            bool restore = sereq->pfcpsereq_flags.presence &&
+                sereq->pfcpsereq_flags.u8 & 0x01;
+
+            if (restore && sereq->cp_f_seid.presence &&
+                    sereq->cp_f_seid.data) {
+                ogs_pfcp_f_seid_t f = *(ogs_pfcp_f_seid_t *)
+                    sereq->cp_f_seid.data;
+                upf_sess_t *existing;
+
+                f.seid = be64toh(f.seid);
+                existing = upf_sess_find_by_smf_n4_f_seid(&f);
+                if (existing) {
+                    /* Legacy restoration semantics for non-Nchf sessions:
+                     * delete the retained gated session before recreating
+                     * from the SMF restoration establishment request. */
+                    ogs_info("Restoration establishment replaces retained "
+                             "session UP-SEID=0x%lx CP-SEID=0x%lx",
+                            (long)existing->upf_n4_seid,
+                            (long)existing->smf_n4_f_seid.seid);
+                    upf_sess_remove(existing);
+                }
+            }
             sess = upf_sess_add_by_message(message);
             if (sess)
                 OGS_SETUP_PFCP_NODE(sess, node);
             upf_n4_handle_session_establishment_request(
-                sess, xact, &message->pfcp_session_establishment_request);
+                sess, xact, sereq);
             break;
+        }
         case OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE:
             upf_n4_handle_session_modification_request(
                 sess, xact, &message->pfcp_session_modification_request);
             break;
         case OGS_PFCP_SESSION_DELETION_REQUEST_TYPE:
             upf_n4_handle_session_deletion_request(
-                sess, xact, &message->pfcp_session_deletion_request);
+                sess, xact, message->h.seid,
+                &message->pfcp_session_deletion_request);
             break;
         case OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE:
             upf_n4_handle_session_report_response(
@@ -317,18 +344,36 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
 
 static void pfcp_restoration(ogs_pfcp_node_t *node)
 {
-    upf_sess_t *sess = NULL;
+    upf_sess_t *sess = NULL, *next = NULL;
     ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_urr_t *urr = NULL;
     char buf1[OGS_ADDRSTRLEN];
     char buf2[OGS_ADDRSTRLEN];
 
-    /* SMF restarted: stop forwarding immediately but retain the PFCP session
-     * and URR counters so the SMF can Query URR and settle unreported usage
-     * before deleting the session.  Removing the session here would discard
-     * outstanding measurement state. */
-    ogs_list_for_each(&upf_self()->sess_list, sess) {
+    /* SMF restarted.  Only 5GC sessions with URR accounting (the Nchf charging
+     * recovery owners) are retained and gated for Query URR reconciliation.
+     * Legacy EPC Gy (no S-NSSAI) and non-charged 5GC sessions (no URR) are
+     * removed immediately as before, preserving cross-path compatibility. */
+    ogs_list_for_each_safe(&upf_self()->sess_list, next, sess) {
+        bool has_quota_urr = false;
         if (node != sess->pfcp_node)
             continue;
+        ogs_list_for_each(&sess->pfcp.urr_list, urr) {
+            if (urr->vol_quota.tovol) {
+                has_quota_urr = true;
+                break;
+            }
+        }
+        if (!has_quota_urr || !sess->nssai_present) {
+            ogs_info("DELETION (legacy SMF restart): F-SEID[UP:0x%lx CP:0x%lx] "
+                     "IPv4[%s] IPv6[%s] quota_urr=%d 5gc=%d",
+                (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid,
+                sess->ipv4 ? OGS_INET_NTOP(&sess->ipv4->addr, buf1) : "",
+                sess->ipv6 ? OGS_INET6_NTOP(&sess->ipv6->addr, buf2) : "",
+                has_quota_urr, sess->nssai_present);
+            upf_sess_remove(sess);
+            continue;
+        }
         ogs_info("RETAIN+GATE (SMF restart): F-SEID[UP:0x%lx CP:0x%lx] "
                  "IPv4[%s] IPv6[%s]",
             (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid,
@@ -339,6 +384,7 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
                 far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
         }
         upf_sess_urr_acc_remove_all(sess);
+        upf_sess_arm_retention(sess);
     }
 }
 

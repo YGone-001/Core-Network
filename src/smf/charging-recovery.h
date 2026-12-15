@@ -13,8 +13,11 @@ void smf_charging_recovery_handle_pfcp(ogs_pfcp_node_t *node,
         ogs_pfcp_xact_t *xact, ogs_pfcp_message_t *message);
 void smf_charging_recovery_on_nchf(const smf_nchf_message_t *msg);
 void smf_charging_recovery_assoc_unavailable(ogs_pfcp_node_t *node);
+void smf_charging_recovery_process_operator_requests(void);
 bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
         const char *session_id);
+bool smf_charging_recovery_mark_unresolved(ogs_pfcp_node_t *node,
+        const char *session_id, uint32_t cls, const char *note);
 
 #ifdef __cplusplus
 }

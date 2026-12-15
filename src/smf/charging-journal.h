@@ -18,6 +18,7 @@ typedef enum {
     SMF_JOP_UPDATE = 2,
     SMF_JOP_RELEASE = 3,
     SMF_JOP_RECOVERY = 4,
+    SMF_JOP_UR_SEQN_SUMMARY = 5,
 } smf_journal_op_type_e;
 
 typedef enum {
@@ -58,6 +59,12 @@ typedef enum {
     SMF_JOP_REC_CLASS_UNKNOWN_ESTABLISHMENT = 6,
     SMF_JOP_REC_CLASS_UNRESOLVED_USAGE = 7,
     SMF_JOP_REC_CLASS_RECOVERED = 8,
+    SMF_JOP_REC_CLASS_UPF_IDENTITY_MISMATCH = 9,
+    SMF_JOP_REC_CLASS_RECOVERY_OWNER_MISMATCH = 10,
+    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE = 11,
+    SMF_JOP_REC_CLASS_RETRY_EXHAUSTED = 12,
+    SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED = 13,
+    SMF_JOP_REC_CLASS_COUNTER_REGRESSION = 14,
 } smf_journal_recovery_class_e;
 
 typedef struct smf_journal_op_s {
@@ -105,6 +112,12 @@ typedef struct smf_journal_op_s {
     uint64_t pfcp_up_seid;
     char pfcp_node_addr[128];
     uint32_t pfcp_upf_recovery;
+    uint32_t pfcp_assoc_generation;
+    uint32_t pfcp_node_id_type;
+    char pfcp_node_id_value[128];
+    uint32_t pfcp_cp_node_id_type;
+    char pfcp_cp_node_id_value[128];
+    uint32_t pfcp_ur_seqn_epoch;
     uint32_t pfcp_ul_far_id;
     uint32_t pfcp_dl_far_id;
     char pfcp_op_id[65];
@@ -118,6 +131,7 @@ typedef struct smf_journal_op_s {
     char recovery_update_op_id[65];
     char recovery_release_op_id[65];
     bool recovery_financial_settled;
+    bool recovery_final_usage_frozen;
     bool recovery_pfcp_deleted;
     bool pfcp_establishment_dispatched;
 
@@ -136,6 +150,16 @@ bool smf_charging_journal_get(const char *op_id, smf_journal_op_t *out);
 smf_journal_op_t *smf_charging_journal_get_all(size_t *count);
 void smf_charging_journal_free_ops(smf_journal_op_t *ops);
 const char *smf_charging_journal_dir(void);
+
+bool smf_charging_journal_note_ur_seqn(const char *session_id,
+        uint64_t cp_seid, uint64_t up_seid,
+        uint32_t node_id_type, const char *node_id_value,
+        uint32_t generation, uint32_t urr_id, uint32_t seqn);
+bool smf_charging_journal_seqn_seen(const char *session_id,
+        uint64_t cp_seid, uint64_t up_seid,
+        uint32_t node_id_type, const char *node_id_value,
+        uint32_t generation, uint32_t urr_id, uint32_t seqn);
+void smf_charging_journal_close_ur_summary(const char *session_id);
 
 #ifdef __cplusplus
 }

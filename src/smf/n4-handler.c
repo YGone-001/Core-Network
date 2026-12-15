@@ -1214,6 +1214,7 @@ int smf_5gc_n4_handle_session_deletion_response(
                     volume.downlink_volume);
         }
     }
+    smf_test_failpoint("after-5gc-deletion-usage-parsed");
 
     return status;
 }

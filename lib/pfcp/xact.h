@@ -115,6 +115,9 @@ typedef struct ogs_pfcp_xact_s {
 
     /* Application-owned recovery transaction marker. 0 = normal. */
     uint32_t        app_recovery;
+    /* Application-owned pending Session Report request UR-SEQN. */
+    bool            app_report_seqn_valid;
+    uint32_t        app_report_seqn;
 } ogs_pfcp_xact_t;
 
 int ogs_pfcp_xact_init(void);

@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include "context.h"
+#include "n4-build.h"
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "n4-handler.h"
@@ -62,6 +63,7 @@ void upf_n4_handle_session_establishment_request(
     memset(&sereq_flags, 0, sizeof(sereq_flags));
     if (req->pfcpsereq_flags.presence == 1)
         sereq_flags.value = req->pfcpsereq_flags.u8;
+    sess->nssai_present = req->s_nssai.presence ? true : false;
 
     for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
         created_pdr[i] = ogs_pfcp_handle_create_pdr(&sess->pfcp,
@@ -480,10 +482,12 @@ cleanup:
 }
 
 void upf_n4_handle_session_deletion_request(
-        upf_sess_t *sess, ogs_pfcp_xact_t *xact,
+        upf_sess_t *sess, ogs_pfcp_xact_t *xact, uint64_t up_seid,
         ogs_pfcp_session_deletion_request_t *req)
 {
     ogs_pfcp_qer_t *qer = NULL;
+    ogs_pfcp_user_plane_report_t report;
+    uint64_t tomb_cp_seid = 0;
 
     ogs_assert(xact);
     ogs_assert(req);
@@ -491,13 +495,30 @@ void upf_n4_handle_session_deletion_request(
     ogs_debug("Session Deletion Request");
 
     if (!sess) {
+        /* Duplicate deletion request / response-loss replay: return the
+         * identity-scoped cached final usage tombstone instead of a bare
+         * Session Context Not Found. */
+        if (upf_deletion_tombstone_find(xact->node, up_seid,
+                    &tomb_cp_seid, &report)) {
+            ogs_info("[upf] replaying deletion tombstone UP-SEID=0x%lx "
+                     "CP-SEID=0x%lx reports=%u",
+                    (long)up_seid, (long)tomb_cp_seid,
+                    report.num_of_usage_report);
+            upf_pfcp_send_session_deletion_response_report(
+                    xact, tomb_cp_seid, &report);
+            return;
+        }
         ogs_error("No Context");
         ogs_pfcp_send_error_message(xact, 0,
                 OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE,
                 OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND, 0);
         return;
     }
-    upf_pfcp_send_session_deletion_response(xact, sess);
+    upf_n4_collect_session_deletion_report(sess, &report);
+    upf_deletion_tombstone_store(xact->node,
+            sess->upf_n4_seid, sess->smf_n4_f_seid.seid, &report);
+    upf_pfcp_send_session_deletion_response_report(
+            xact, sess->smf_n4_f_seid.seid, &report);
 
     ogs_list_for_each(&sess->pfcp.qer_list, qer) {
         upf_metrics_inst_by_dnn_add(sess->apn_dnn,
@@ -573,7 +594,8 @@ void upf_n4_handle_session_report_response(
         return;
     } else {
         if (sess)
-            upf_sess_urr_acc_commit_pending(sess);
+            upf_sess_urr_acc_commit_pending_seqn(sess,
+                    xact->app_report_seqn, xact->app_report_seqn_valid);
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     }
 

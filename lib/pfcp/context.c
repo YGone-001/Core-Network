@@ -32,6 +32,7 @@ void ogs_pfcp_context_init(void)
     self.local_recovery = ogs_time_ntp32_now();
 
     ogs_log_install_domain(&__ogs_pfcp_domain, "pfcp", ogs_core()->log.level);
+    ogs_info("PFCP local recovery timestamp [%u]", self.local_recovery);
 
     ogs_pool_init(&ogs_pfcp_node_pool, ogs_app()->pool.nf);
 

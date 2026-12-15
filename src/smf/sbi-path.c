@@ -2,6 +2,7 @@
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "nchf.h"
+#include "charging-recovery.h"
 
 int smf_sbi_open(void)
 {
@@ -12,6 +13,7 @@ int smf_sbi_open(void)
         ogs_error("[nchf] client initialisation failed");
         return OGS_ERROR;
     }
+    smf_charging_recovery_process_operator_requests();
 
     /*
      * SMF can only run to support 4G EPC mode.
