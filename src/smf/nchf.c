@@ -171,6 +171,8 @@ static int http_call(const char *method, const char *url, const char *body,
     curl_easy_cleanup(curl);
 
     if (rc != CURLE_OK) {
+        ogs_warn("[nchf] HTTP error %d: %s", (int)rc,
+                curl_easy_strerror(rc));
         if (resp->data) {
             free(resp->data);
             resp->data = NULL;
@@ -442,6 +444,8 @@ static void deliver(nchf_job_t *job, ogs_diam_gy_message_t *gy,
         ogs_free(gy);
         ogs_free(msg);
         ogs_free(e);
+    } else {
+        ogs_pollset_notify(ogs_app()->pollset);
     }
 }
 
@@ -626,7 +630,7 @@ static void process_job(nchf_job_t *job)
     if (gy)
         deliver(job, gy, job->type == 1 ? ref : job->ref,
                 producer, apiroot, job->seq);
-    free(body);
+    cJSON_free(body);
 }
 
 static void *nchf_thread(void *data)
@@ -710,13 +714,24 @@ bool smf_sess_uses_nchf(smf_sess_t *sess)
 
     if (!sess || !nchf.enabled || sess->epc)
         return false;
-    if (smf_self()->charging.path == 1)
-        return true;
-    for (i = 0; i < smf_self()->charging.num_of_nchf_dnn; i++) {
-        if (!strcmp(smf_self()->charging.nchf_dnn[i], sess->session.name))
-            return true;
+    if (sess->nchf.evaluated)
+        return sess->nchf.selected;
+
+    sess->nchf.evaluated = true;
+    if (smf_self()->charging.path == 1) {
+        sess->nchf.selected = true;
+    } else {
+        for (i = 0; i < smf_self()->charging.num_of_nchf_dnn; i++) {
+            if (!strcmp(smf_self()->charging.nchf_dnn[i],
+                        sess->session.name)) {
+                sess->nchf.selected = true;
+                break;
+            }
+        }
     }
-    return false;
+    if (sess->nchf.selected)
+        sess->nchf.active = true;
+    return sess->nchf.selected;
 }
 
 void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
@@ -768,11 +783,27 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
     }
 
     if (cc_request_type == OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
+        if (sess->nchf.create_sent || sess->nchf.created) {
+            ogs_warn("[nchf] Create already sent/created psi=%u", sess->psi);
+            ogs_free(job);
+            return;
+        }
         job->seq = 0;
         job->used = 0;
         job->requested = smf_self()->charging.nchf_initial_grant;
         sess->nchf.create_sent = true;
-    } else {
+        sess->nchf.create_pending = true;
+    } else if (cc_request_type == OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
+        if (!sess->nchf.created || sess->nchf.update_pending ||
+                sess->nchf.release_pending || sess->nchf.released) {
+            ogs_warn("[nchf] skip Update psi=%u created=%d update_pending=%d "
+                     "release_pending=%d released=%d", sess->psi,
+                    sess->nchf.created, sess->nchf.update_pending,
+                    sess->nchf.release_pending, sess->nchf.released);
+            ogs_free(job);
+            return;
+        }
+        sess->nchf.update_pending = true;
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
         cur = ul + dl;
@@ -786,9 +817,34 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         sess->gy.last_report.dl_octets = dl;
         job->used = used;
         job->seq = ++sess->nchf.seq;
-        job->requested = (cc_request_type ==
-                OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST) ? 0 :
-                smf_self()->charging.nchf_initial_grant;
+        job->requested = 0;
+        ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
+    } else {
+        if (sess->nchf.release_pending || sess->nchf.released) {
+            ogs_warn("[nchf] Release already pending/done psi=%u", sess->psi);
+            ogs_free(job);
+            return;
+        }
+        if (!sess->nchf.created) {
+            ogs_warn("[nchf] skip Release without Create psi=%u", sess->psi);
+            ogs_free(job);
+            return;
+        }
+        sess->nchf.release_pending = true;
+        ul = sess->gy.ul_octets;
+        dl = sess->gy.dl_octets;
+        cur = ul + dl;
+        if (cur >= (sess->gy.last_report.ul_octets +
+                    sess->gy.last_report.dl_octets))
+            used = cur - (sess->gy.last_report.ul_octets +
+                          sess->gy.last_report.dl_octets);
+        else
+            used = 0;
+        sess->gy.last_report.ul_octets = ul;
+        sess->gy.last_report.dl_octets = dl;
+        job->used = used;
+        job->seq = ++sess->nchf.seq;
+        job->requested = 0;
         ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
     }
 
@@ -808,10 +864,45 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
             (unsigned long long)job->requested);
 }
 
+bool smf_nchf_start_release(smf_sess_t *sess)
+{
+    if (!sess || !smf_sess_uses_nchf(sess))
+        return false;
+    if (!sess->nchf.created || sess->nchf.released ||
+            sess->nchf.release_pending)
+        return false;
+    smf_nchf_send(sess, OGS_INVALID_POOL_ID,
+            OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST);
+    return sess->nchf.release_pending;
+}
+
 void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
 {
     if (!sess || !msg)
         return;
+    if (msg->gy_message) {
+        bool ok = msg->gy_message->result_code == ER_DIAMETER_SUCCESS &&
+            msg->gy_message->cca.result_code == 2001;
+        switch (msg->gy_message->cc_request_type) {
+        case OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST:
+            sess->nchf.create_pending = false;
+            if (ok)
+                sess->nchf.created = true;
+            else
+                sess->nchf.create_sent = false;
+            break;
+        case OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST:
+            sess->nchf.update_pending = false;
+            break;
+        case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
+            sess->nchf.release_pending = false;
+            if (ok)
+                sess->nchf.released = true;
+            break;
+        default:
+            break;
+        }
+    }
     if (msg->ref[0])
         ogs_cpystrn(sess->nchf.ref, msg->ref, sizeof(sess->nchf.ref));
     if (msg->producer_id[0])

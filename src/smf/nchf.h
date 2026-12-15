@@ -21,6 +21,7 @@ int smf_nchf_init(void);
 void smf_nchf_final(void);
 
 void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg);
+bool smf_nchf_start_release(smf_sess_t *sess);
 
 #ifdef __cplusplus
 }

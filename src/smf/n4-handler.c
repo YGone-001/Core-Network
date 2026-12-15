@@ -381,6 +381,13 @@ void smf_5gc_n4_handle_session_modification_response(
 
     ogs_assert(sess);
 
+    /*
+     * OGS_PFCP_MODIFY_URR: modification response was triggered by a PFCP
+     * Session Report Request (Nchf Update) and has no N1/N2 follow-up.
+     */
+    if (flags & OGS_PFCP_MODIFY_URR)
+        return;
+
     if (sess->local_ul_addr == NULL && sess->local_ul_addr6 == NULL) {
         if (stream)
             smf_sbi_send_sm_context_update_error_log(

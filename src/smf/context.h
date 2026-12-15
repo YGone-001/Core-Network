@@ -596,13 +596,21 @@ typedef struct smf_sess_s {
     } gtp; /* Saved from S5-C/Gn */
 
     struct {
+        bool evaluated;               /* charging selection already decided */
+        bool selected;                /* sticky Nchf selection result */
         bool active;                  /* Nchf selected for this session */
+        bool create_sent;             /* Create request has been emitted */
+        bool create_pending;          /* waiting for Create response */
+        bool update_pending;          /* waiting for Update response */
+        bool release_pending;         /* waiting for Release response */
+        bool created;                 /* CHF resource established */
+        bool released;                /* CHF resource released */
         char ref[128];                /* ChargingDataRef */
         char producer_id[64];         /* 3gpp-Sbi-Producer-Id */
         char target_apiroot[256];     /* bound CHF api root */
+        ogs_pool_id_t pending_stream_id; /* SBI stream for Create result */
         uint32_t seq;                 /* last invocation sequence */
         uint32_t charging_id;
-        bool create_sent;
     } nchf;
 
     struct {

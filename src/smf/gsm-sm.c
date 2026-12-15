@@ -9,6 +9,7 @@
 #include "nsmf-handler.h"
 #include "nudm-handler.h"
 #include "npcf-handler.h"
+#include "nchf.h"
 #include "namf-handler.h"
 #include "gsm-handler.h"
 #include "ngap-handler.h"
@@ -724,8 +725,22 @@ void smf_gsm_state_wait_5gc_sm_policy_association(ogs_fsm_t *s, smf_event_t *e)
                     OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
                 } else if (smf_npcf_smpolicycontrol_handle_create(
                         sess, stream, sbi_message) == true) {
-                    OGS_FSM_TRAN(s,
-                        &smf_gsm_state_wait_pfcp_establishment);
+                    if (smf_sess_uses_nchf(sess)) {
+                        sess->nchf.active = true;
+                        sess->nchf.created = false;
+                        sess->nchf.released = false;
+                        sess->nchf.pending_stream_id = stream ?
+                            ogs_sbi_id_from_stream(stream) :
+                            OGS_INVALID_POOL_ID;
+                        smf_nchf_send(sess,
+                            sess->nchf.pending_stream_id,
+                            OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST);
+                        OGS_FSM_TRAN(s,
+                            &smf_gsm_state_wait_5gc_charging_create);
+                    } else {
+                        OGS_FSM_TRAN(s,
+                            &smf_gsm_state_wait_pfcp_establishment);
+                    }
                 } else {
                     ogs_error(
                         "smf_npcf_smpolicycontrol_handle_create() failed");
@@ -754,6 +769,73 @@ void smf_gsm_state_wait_5gc_sm_policy_association(ogs_fsm_t *s, smf_event_t *e)
     }
 }
 
+
+
+void smf_gsm_state_wait_5gc_charging_create(ogs_fsm_t *s, smf_event_t *e)
+{
+    smf_sess_t *sess = NULL;
+    ogs_diam_gy_message_t *gy_message = NULL;
+    ogs_sbi_stream_t *stream = NULL;
+    uint32_t diam_err;
+
+    ogs_assert(s);
+    ogs_assert(e);
+
+    smf_sm_debug(e);
+
+    sess = smf_sess_find_by_id(e->sess_id);
+    ogs_assert(sess);
+
+    switch (e->h.id) {
+    case OGS_FSM_ENTRY_SIG:
+        break;
+    case OGS_FSM_EXIT_SIG:
+        sess->nchf.pending_stream_id = OGS_INVALID_POOL_ID;
+        break;
+
+    case SMF_EVT_NCHF_MESSAGE:
+        gy_message = e->gy_message;
+        ogs_assert(gy_message);
+
+        if (gy_message->cc_request_type !=
+                OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
+            ogs_error("[%s:%d] Unexpected Nchf Create response type %u",
+                    sess->session.name, sess->psi,
+                    gy_message->cc_request_type);
+            break;
+        }
+
+        diam_err = smf_gy_handle_cca_initial_request_5gc(sess, gy_message);
+        if (diam_err != ER_DIAMETER_SUCCESS) {
+            ogs_error("[%s:%d] Nchf Create grant rejected (%u)",
+                    sess->session.name, sess->psi, diam_err);
+            if (sess->nchf.created)
+                smf_nchf_start_release(sess);
+            OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
+            break;
+        }
+
+        if (sess->nchf.pending_stream_id >= OGS_MIN_POOL_ID &&
+                sess->nchf.pending_stream_id <= OGS_MAX_POOL_ID)
+            stream = ogs_sbi_stream_find_by_id(sess->nchf.pending_stream_id);
+
+        if (smf_5gc_pfcp_send_session_establishment_request(
+                    sess, stream, 0) != OGS_OK) {
+            ogs_error("[%s:%d] Failed to send PFCP establishment after "
+                    "Nchf Create", sess->session.name, sess->psi);
+            smf_nchf_start_release(sess);
+            OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
+            break;
+        }
+
+        OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_establishment);
+        break;
+
+    default:
+        ogs_error("No handler for event %s", smf_event_get_name(e));
+        break;
+    }
+}
 
 void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -848,6 +930,8 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                         sess, pfcp_xact,
                         &pfcp_message->pfcp_session_establishment_response);
                 if (pfcp_cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+                    if (sess->nchf.created)
+                        smf_nchf_start_release(sess);
                     OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
                     return;
                 }
@@ -907,6 +991,8 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
     case SMF_EVT_N4_TIMER:
         switch (e->h.timer_id) {
         case SMF_TIMER_PFCP_NO_ESTABLISHMENT_RESPONSE:
+            if (sess->nchf.created)
+                smf_nchf_start_release(sess);
             OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
             break;
         default:
@@ -1063,11 +1149,55 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
         }
         break;
 
+    case SMF_EVT_NCHF_MESSAGE:
+        gy_message = e->gy_message;
+        ogs_assert(gy_message);
+
+        switch (gy_message->cmd_code) {
+        case OGS_DIAM_GY_CMD_CODE_CREDIT_CONTROL:
+            switch (gy_message->cc_request_type) {
+            case OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST:
+                diam_err = smf_gy_handle_cca_update_request_5gc(
+                        sess, gy_message);
+                if (diam_err != ER_DIAMETER_SUCCESS) {
+                    ogs_error("[%s:%d] Nchf Update failed (%u), releasing",
+                            sess->session.name, sess->psi, diam_err);
+                    e->h.sbi.state =
+                        OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED;
+                    OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
+                } else if (sess->gy.final_unit &&
+                        gy_message->cca.granted.cc_total_octets_present &&
+                        gy_message->cca.granted.cc_total_octets == 0) {
+                    ogs_info("[Nchf FUI] Balance exhausted, "
+                            "triggering PFCP session deletion");
+                    smf_nchf_start_release(sess);
+                    e->h.sbi.state =
+                        OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED;
+                    OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
+                }
+                break;
+            case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
+                ogs_info("[%s:%d] Nchf Release response rc=%u",
+                        sess->session.name, sess->psi,
+                        gy_message->cca.result_code);
+                break;
+            default:
+                ogs_error("[%s:%d] Unexpected Nchf response type %u",
+                        sess->session.name, sess->psi,
+                        gy_message->cc_request_type);
+                break;
+            }
+            break;
+        default:
+            ogs_error("Invalid Nchf command code %u", gy_message->cmd_code);
+            break;
+        }
+        break;
+
     case SMF_EVT_GY_MESSAGE:
         gy_message = e->gy_message;
         ogs_assert(gy_message);
         pfcp_xact = ogs_pfcp_xact_find_by_id(e->pfcp_xact_id);
-
         switch(gy_message->cmd_code) {
         case OGS_DIAM_GY_CMD_CODE_CREDIT_CONTROL:
             switch (gy_message->cc_request_type) {
@@ -2347,6 +2477,7 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_GN_MESSAGE:
     case SMF_EVT_S5C_MESSAGE:
+    case SMF_EVT_NCHF_MESSAGE:
         break; /* ignore */
 
     case SMF_EVT_N4_MESSAGE:
@@ -2396,9 +2527,14 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
                         "[%d] smf_5gc_n4_handle_session_deletion_response() "
                         "failed", trigger);
 
+                    if (sess->nchf.created)
+                        smf_nchf_start_release(sess);
                     OGS_FSM_TRAN(s, smf_gsm_state_5gc_session_will_deregister);
                     break;
                 }
+
+                if (sess->nchf.created)
+                    smf_nchf_start_release(sess);
 
                 if (trigger == OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED) {
 
@@ -3799,6 +3935,8 @@ void smf_gsm_state_5gc_n1_n2_reject(ogs_fsm_t *s, smf_event_t *e)
     ogs_assert(sess);
 
     switch (e->h.id) {
+    case SMF_EVT_NCHF_MESSAGE:
+        break; /* Nchf response after release */
     case OGS_FSM_ENTRY_SIG:
         if (PCF_SM_POLICY_ASSOCIATED(sess)) {
             int r = 0;
@@ -3925,6 +4063,8 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
     ogs_assert(sess);
 
     switch (e->h.id) {
+    case SMF_EVT_NCHF_MESSAGE:
+        break; /* Nchf response after release */
     case OGS_FSM_ENTRY_SIG:
         break;
 
@@ -4137,6 +4277,8 @@ void smf_gsm_state_session_will_release(ogs_fsm_t *s, smf_event_t *e)
     ogs_assert(sess);
 
     switch (e->h.id) {
+    case SMF_EVT_NCHF_MESSAGE:
+        break; /* Nchf response after release */
     case OGS_FSM_ENTRY_SIG:
         SMF_SESS_CLEAR(sess);
         break;
@@ -4166,6 +4308,8 @@ void smf_gsm_state_exception(ogs_fsm_t *s, smf_event_t *e)
     ogs_assert(smf_ue);
 
     switch (e->h.id) {
+    case SMF_EVT_NCHF_MESSAGE:
+        break; /* Nchf response after release */
     case OGS_FSM_ENTRY_SIG:
         ogs_error("[%s:%d] State machine exception", smf_ue->supi, sess->psi);
         SMF_SESS_CLEAR(sess);

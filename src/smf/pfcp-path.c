@@ -599,7 +599,8 @@ int smf_5gc_pfcp_send_all_pdr_modification_request(
     ogs_pfcp_pdr_t *pdr = NULL;
 
     ogs_assert(sess);
-    if ((flags & OGS_PFCP_MODIFY_ERROR_INDICATION) == 0)
+    if ((flags & OGS_PFCP_MODIFY_ERROR_INDICATION) == 0 &&
+            (flags & OGS_PFCP_MODIFY_URR) == 0)
         ogs_assert(stream);
 
     xact = ogs_pfcp_xact_local_create(

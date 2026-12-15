@@ -360,14 +360,21 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         ogs_assert(nchf_msg);
         sess = smf_sess_find_by_id(e->sess_id);
         if (!sess) {
-            ogs_error("[nchf] session already removed");
+            if (nchf_msg->gy_message &&
+                    nchf_msg->gy_message->cc_request_type ==
+                        OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST)
+                ogs_info("[nchf] Release response after session removal "
+                         "rc=%u", nchf_msg->gy_message->cca.result_code);
+            else
+                ogs_error("[nchf] session already removed");
             ogs_free(nchf_msg->gy_message);
             ogs_free(nchf_msg);
             break;
         }
         smf_nchf_adopt(sess, nchf_msg);
         e->gy_message = nchf_msg->gy_message;
-        e->h.id = SMF_EVT_GY_MESSAGE;
+        /* Keep the Nchf event distinct from Diameter Gy so 5GC charging
+         * handling never enters the EPC CCA/PFCP adapter by accident. */
         ogs_fsm_dispatch(&sess->sm, e);
         ogs_free(nchf_msg->gy_message);
         ogs_free(nchf_msg);
