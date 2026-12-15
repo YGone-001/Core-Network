@@ -70,6 +70,24 @@ bool ogs_pfcp_handle_heartbeat_response(
     return true;
 }
 
+static void cp_update_remote_recovery(ogs_pfcp_node_t *node,
+        uint32_t recovery, const char *where)
+{
+    if (!recovery)
+        return;
+    if (node->remote_recovery && node->remote_recovery != recovery) {
+        if (node->remote_recovery < recovery) {
+            ogs_error("Remote PFCP restarted [%u<%u] in %s",
+                    node->remote_recovery, recovery, where);
+            node->restoration_required = true;
+        } else {
+            ogs_error("Invalid Recovery Time Stamp [%u>%u] in %s",
+                    node->remote_recovery, recovery, where);
+        }
+    }
+    node->remote_recovery = recovery;
+}
+
 bool ogs_pfcp_cp_handle_association_setup_request(
         ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
         ogs_pfcp_association_setup_request_t *req)
@@ -80,6 +98,10 @@ bool ogs_pfcp_cp_handle_association_setup_request(
 
     ogs_pfcp_cp_send_association_setup_response(
             xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    if (req->recovery_time_stamp.presence)
+        cp_update_remote_recovery(node, req->recovery_time_stamp.u32,
+                "Association Setup REQ");
 
     if (req->up_function_features.presence) {
         if (req->up_function_features.data && req->up_function_features.len) {
@@ -107,6 +129,10 @@ bool ogs_pfcp_cp_handle_association_setup_response(
 
     ogs_assert(node);
     ogs_assert(rsp);
+
+    if (rsp->recovery_time_stamp.presence)
+        cp_update_remote_recovery(node, rsp->recovery_time_stamp.u32,
+                "Association Setup RSP");
 
     if (rsp->up_function_features.presence) {
         if (rsp->up_function_features.data && rsp->up_function_features.len) {

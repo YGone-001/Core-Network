@@ -9,13 +9,15 @@
 extern "C" {
 #endif
 
-#define SMF_JOURNAL_SCHEMA_VERSION   1
+#define SMF_JOURNAL_SCHEMA_VERSION_V1 1
+#define SMF_JOURNAL_SCHEMA_VERSION    2
 #define SMF_JOURNAL_REQUEST_MAX      16384
 
 typedef enum {
     SMF_JOP_CREATE = 1,
     SMF_JOP_UPDATE = 2,
     SMF_JOP_RELEASE = 3,
+    SMF_JOP_RECOVERY = 4,
 } smf_journal_op_type_e;
 
 typedef enum {
@@ -28,7 +30,35 @@ typedef enum {
     SMF_JOP_STATE_RECOVERY_REQUIRED = 7,
     SMF_JOP_STATE_TERMINAL_FAILURE = 8,
     SMF_JOP_STATE_RECOVERY_CLEANED = 9,
+    SMF_JOP_STATE_UNRESOLVED = 10,
 } smf_journal_op_state_e;
+
+typedef enum {
+    SMF_JOP_REC_STAGE_NONE = 0,
+    SMF_JOP_REC_STAGE_STARTED = 1,
+    SMF_JOP_REC_STAGE_REPLAY_NCHF = 2,
+    SMF_JOP_REC_STAGE_QUERY_PENDING = 3,
+    SMF_JOP_REC_STAGE_USAGE_PERSISTED = 4,
+    SMF_JOP_REC_STAGE_UPDATE_PENDING = 5,
+    SMF_JOP_REC_STAGE_FINANCIAL_SETTLED = 6,
+    SMF_JOP_REC_STAGE_DELETE_PENDING = 7,
+    SMF_JOP_REC_STAGE_PFCP_DELETED = 8,
+    SMF_JOP_REC_STAGE_RELEASE_PENDING = 9,
+    SMF_JOP_REC_STAGE_COMPLETED = 10,
+    SMF_JOP_REC_STAGE_UNRESOLVED = 11,
+} smf_journal_recovery_stage_e;
+
+typedef enum {
+    SMF_JOP_REC_CLASS_NONE = 0,
+    SMF_JOP_REC_CLASS_UPF_ALIVE = 1,
+    SMF_JOP_REC_CLASS_UPF_RESTARTED = 2,
+    SMF_JOP_REC_CLASS_ASSOC_UNAVAILABLE = 3,
+    SMF_JOP_REC_CLASS_SESSION_ABSENT = 4,
+    SMF_JOP_REC_CLASS_URR_QUERY_FAILED = 5,
+    SMF_JOP_REC_CLASS_UNKNOWN_ESTABLISHMENT = 6,
+    SMF_JOP_REC_CLASS_UNRESOLVED_USAGE = 7,
+    SMF_JOP_REC_CLASS_RECOVERED = 8,
+} smf_journal_recovery_class_e;
 
 typedef struct smf_journal_op_s {
     uint32_t schema_version;
@@ -55,6 +85,8 @@ typedef struct smf_journal_op_s {
     uint32_t last_confirmed_seq;
     uint32_t charging_id;
     uint32_t urr_id;
+    uint32_t pfcp_ur_seqn;
+    bool pfcp_ur_seqn_valid;
     uint64_t used;
     uint64_t requested;
     uint64_t ul_octets;
@@ -67,6 +99,27 @@ typedef struct smf_journal_op_s {
     bool pfcp_applied;
     uint32_t recovery_attempts;
     char outcome_note[128];
+
+    /* Schema v2: PFCP identity and reconciliation state. */
+    uint64_t pfcp_cp_seid;
+    uint64_t pfcp_up_seid;
+    char pfcp_node_addr[128];
+    uint32_t pfcp_upf_recovery;
+    uint32_t pfcp_ul_far_id;
+    uint32_t pfcp_dl_far_id;
+    char pfcp_op_id[65];
+    uint32_t pfcp_tx_state;
+    uint32_t pfcp_pending;
+    uint32_t pfcp_last_cause;
+    uint32_t recovery_stage;
+    uint32_t recovery_class;
+    uint64_t recovered_ul_octets;
+    uint64_t recovered_dl_octets;
+    char recovery_update_op_id[65];
+    char recovery_release_op_id[65];
+    bool recovery_financial_settled;
+    bool recovery_pfcp_deleted;
+    bool pfcp_establishment_dispatched;
 
     /* Immutable Nchf JSON request body. */
     char request_body[SMF_JOURNAL_REQUEST_MAX];

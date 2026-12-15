@@ -317,18 +317,28 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
 
 static void pfcp_restoration(ogs_pfcp_node_t *node)
 {
-    upf_sess_t *sess = NULL, *next = NULL;
+    upf_sess_t *sess = NULL;
+    ogs_pfcp_far_t *far = NULL;
     char buf1[OGS_ADDRSTRLEN];
     char buf2[OGS_ADDRSTRLEN];
 
-    ogs_list_for_each_safe(&upf_self()->sess_list, next, sess) {
-        if (node == sess->pfcp_node) {
-            ogs_info("DELETION: F-SEID[UP:0x%lx CP:0x%lx] IPv4[%s] IPv6[%s]",
-                (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid,
-                sess->ipv4 ? OGS_INET_NTOP(&sess->ipv4->addr, buf1) : "",
-                sess->ipv6 ? OGS_INET6_NTOP(&sess->ipv6->addr, buf2) : "");
-            upf_sess_remove(sess);
+    /* SMF restarted: stop forwarding immediately but retain the PFCP session
+     * and URR counters so the SMF can Query URR and settle unreported usage
+     * before deleting the session.  Removing the session here would discard
+     * outstanding measurement state. */
+    ogs_list_for_each(&upf_self()->sess_list, sess) {
+        if (node != sess->pfcp_node)
+            continue;
+        ogs_info("RETAIN+GATE (SMF restart): F-SEID[UP:0x%lx CP:0x%lx] "
+                 "IPv4[%s] IPv6[%s]",
+            (long)sess->upf_n4_seid, (long)sess->smf_n4_f_seid.seid,
+            sess->ipv4 ? OGS_INET_NTOP(&sess->ipv4->addr, buf1) : "",
+            sess->ipv6 ? OGS_INET6_NTOP(&sess->ipv6->addr, buf2) : "");
+        ogs_list_for_each(&sess->pfcp.far_list, far) {
+            if (far->apply_action & OGS_PFCP_APPLY_ACTION_FORW)
+                far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
         }
+        upf_sess_urr_acc_remove_all(sess);
     }
 }
 

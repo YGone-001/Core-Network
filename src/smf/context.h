@@ -625,6 +625,8 @@ typedef struct smf_sess_s {
         uint64_t dl_octets;
         ogs_time_t duration;
         uint32_t reporting_reason; /* OGS_DIAM_GY_REPORTING_REASON_* */
+        uint32_t pfcp_ur_seqn;     /* UR-SEQN of last PFCP usage report */
+        bool pfcp_ur_seqn_valid;
         /* Whether Gy Final-Unit-Indication was received.
          * Triggers session release upon Rx of next PFCP Report Req */
         bool final_unit;

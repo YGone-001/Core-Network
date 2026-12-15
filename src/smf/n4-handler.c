@@ -1171,6 +1171,50 @@ int smf_5gc_n4_handle_session_deletion_response(
         return status;
     }
 
+    {
+        smf_bearer_t *bearer = smf_default_bearer_in_sess(sess);
+        unsigned int i;
+
+        for (i = 0; i < OGS_ARRAY_SIZE(rsp->usage_report); i++) {
+            ogs_pfcp_tlv_usage_report_session_deletion_response_t *use_rep =
+                &rsp->usage_report[i];
+            uint32_t urr_id;
+            int16_t decoded;
+            ogs_pfcp_volume_measurement_t volume;
+
+            if (use_rep->presence == 0)
+                break;
+            if (use_rep->urr_id.presence == 0)
+                continue;
+            urr_id = use_rep->urr_id.u32;
+            if (!bearer || !bearer->urr || bearer->urr->id != urr_id)
+                continue;
+            if (!use_rep->volume_measurement.presence)
+                continue;
+            decoded = ogs_pfcp_parse_volume_measurement(
+                    &volume, &use_rep->volume_measurement);
+            if (use_rep->volume_measurement.len != decoded) {
+                ogs_error("Invalid Volume Measurement");
+                continue;
+            }
+            if (volume.ulvol)
+                sess->gy.ul_octets += volume.uplink_volume;
+            if (volume.dlvol)
+                sess->gy.dl_octets += volume.downlink_volume;
+            if (use_rep->duration_measurement.presence)
+                sess->gy.duration += use_rep->duration_measurement.u32;
+            if (use_rep->ur_seqn.presence) {
+                sess->gy.pfcp_ur_seqn = use_rep->ur_seqn.u32;
+                sess->gy.pfcp_ur_seqn_valid = true;
+            }
+            ogs_info("[%s] 5GC deletion usage report urr=%u "
+                     "ul=%" PRIu64 " dl=%" PRIu64,
+                    sess->session.name,
+                    urr_id, volume.uplink_volume,
+                    volume.downlink_volume);
+        }
+    }
+
     return status;
 }
 
@@ -1806,6 +1850,10 @@ uint8_t smf_n4_handle_session_report_request(
             if (volume.dlvol)
                 sess->gy.dl_octets += volume.downlink_volume;
             sess->gy.duration += use_rep->duration_measurement.u32;
+            if (use_rep->ur_seqn.presence) {
+                sess->gy.pfcp_ur_seqn = use_rep->ur_seqn.u32;
+                sess->gy.pfcp_ur_seqn_valid = true;
+            }
             ogs_pfcp_parse_usage_report_trigger(
                     &rep_trig, &use_rep->usage_report_trigger);
             sess->gy.reporting_reason =
@@ -1813,6 +1861,7 @@ uint8_t smf_n4_handle_session_report_request(
         }
         if (smf_sess_uses_nchf(sess)) {
             if (!sess->gy.final_unit) {
+                smf_test_failpoint("before-usage-journal");
                 smf_gy_send_ccr(
                         sess, pfcp_xact->id,
                         OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST);

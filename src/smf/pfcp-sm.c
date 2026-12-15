@@ -3,6 +3,8 @@
 #include "local-path.h"
 
 #include "n4-handler.h"
+#include "nchf.h"
+#include "charging-recovery.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void reselect_upf(ogs_pfcp_node_t *node);
@@ -86,6 +88,7 @@ void smf_pfcp_state_will_associate(ogs_fsm_t *s, smf_event_t *e)
             ogs_timer_start(node->t_association,
                 ogs_local_conf()->time.message.pfcp.association_interval);
 
+            smf_charging_recovery_assoc_unavailable(node);
             ogs_pfcp_cp_send_association_setup_request(node, node_timeout);
             break;
         case SMF_TIMER_PFCP_NO_ESTABLISHMENT_RESPONSE:
@@ -179,6 +182,7 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
             node->restoration_required = false;
             ogs_error("PFCP restoration");
         }
+        smf_charging_recovery_start(node);
 
         smf_metrics_inst_global_inc(SMF_METR_GLOB_GAUGE_PFCP_PEERS_ACTIVE);
         break;
@@ -194,6 +198,11 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
         ogs_assert(message);
         xact = ogs_pfcp_xact_find_by_id(e->pfcp_xact_id);
         ogs_assert(xact);
+
+        if (xact->app_recovery) {
+            smf_charging_recovery_handle_pfcp(node, xact, message);
+            break;
+        }
 
         if (message->h.seid_presence && message->h.seid != 0) {
                sess = smf_sess_find_by_seid(message->h.seid);
@@ -453,6 +462,13 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
                         smf_epc_pfcp_send_session_establishment_request(
                             sess, OGS_INVALID_POOL_ID,
                             OGS_PFCP_CREATE_RESTORATION_INDICATION));
+                } else if (smf_sess_uses_nchf(sess)) {
+                    ogs_error("UPF restarted while Nchf session active "
+                              "[%s:%s]: not restoring stale grant",
+                            smf_ue->supi, sess->session.name);
+                    if (sess->nchf.session_id[0])
+                        (void)smf_charging_recovery_upf_restarted(
+                                node, sess->nchf.session_id);
                 } else {
                     ogs_info("UE SUPI[%s] DNN[%s] IPv4[%s] IPv6[%s]",
                         smf_ue->supi, sess->session.name,

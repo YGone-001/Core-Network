@@ -226,6 +226,9 @@ static char *op_to_json(const smf_journal_op_t *op)
             (double)op->last_confirmed_seq);
     cJSON_AddNumberToObject(o, "charging_id", (double)op->charging_id);
     cJSON_AddNumberToObject(o, "urr_id", (double)op->urr_id);
+    cJSON_AddNumberToObject(o, "pfcp_ur_seqn", (double)op->pfcp_ur_seqn);
+    cJSON_AddBoolToObject(o, "pfcp_ur_seqn_valid",
+            op->pfcp_ur_seqn_valid);
     jadd_u64(o, "used", op->used);
     jadd_u64(o, "requested", op->requested);
     jadd_u64(o, "ul_octets", op->ul_octets);
@@ -239,6 +242,37 @@ static char *op_to_json(const smf_journal_op_t *op)
     cJSON_AddNumberToObject(o, "recovery_attempts",
             (double)op->recovery_attempts);
     cJSON_AddStringToObject(o, "outcome_note", op->outcome_note);
+    jadd_u64(o, "pfcp_cp_seid", op->pfcp_cp_seid);
+    jadd_u64(o, "pfcp_up_seid", op->pfcp_up_seid);
+    cJSON_AddStringToObject(o, "pfcp_node_addr", op->pfcp_node_addr);
+    cJSON_AddNumberToObject(o, "pfcp_upf_recovery",
+            (double)op->pfcp_upf_recovery);
+    cJSON_AddNumberToObject(o, "pfcp_ul_far_id",
+            (double)op->pfcp_ul_far_id);
+    cJSON_AddNumberToObject(o, "pfcp_dl_far_id",
+            (double)op->pfcp_dl_far_id);
+    cJSON_AddStringToObject(o, "pfcp_op_id", op->pfcp_op_id);
+    cJSON_AddNumberToObject(o, "pfcp_tx_state",
+            (double)op->pfcp_tx_state);
+    cJSON_AddNumberToObject(o, "pfcp_pending", (double)op->pfcp_pending);
+    cJSON_AddNumberToObject(o, "pfcp_last_cause",
+            (double)op->pfcp_last_cause);
+    cJSON_AddNumberToObject(o, "recovery_stage",
+            (double)op->recovery_stage);
+    cJSON_AddNumberToObject(o, "recovery_class",
+            (double)op->recovery_class);
+    jadd_u64(o, "recovered_ul_octets", op->recovered_ul_octets);
+    jadd_u64(o, "recovered_dl_octets", op->recovered_dl_octets);
+    cJSON_AddStringToObject(o, "recovery_update_op_id",
+            op->recovery_update_op_id);
+    cJSON_AddStringToObject(o, "recovery_release_op_id",
+            op->recovery_release_op_id);
+    cJSON_AddBoolToObject(o, "recovery_financial_settled",
+            op->recovery_financial_settled);
+    cJSON_AddBoolToObject(o, "recovery_pfcp_deleted",
+            op->recovery_pfcp_deleted);
+    cJSON_AddBoolToObject(o, "pfcp_establishment_dispatched",
+            op->pfcp_establishment_dispatched);
     cJSON_AddStringToObject(o, "request_body", op->request_body);
     jadd_u64(o, "created_at", op->created_at);
     jadd_u64(o, "updated_at", op->updated_at);
@@ -260,11 +294,12 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
         return false;
 
     if (!jnum_u64(o, "schema_version", &v) ||
-            v != SMF_JOURNAL_SCHEMA_VERSION) {
+            (v != SMF_JOURNAL_SCHEMA_VERSION_V1 &&
+             v != SMF_JOURNAL_SCHEMA_VERSION)) {
         cJSON_Delete(o);
         return false;
     }
-    op->schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+    op->schema_version = (uint32_t)v;
     jstr(o, "op_id", op->op_id, sizeof(op->op_id));
     if (!op->op_id[0]) {
         cJSON_Delete(o);
@@ -299,6 +334,10 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
         op->charging_id = (uint32_t)v;
     if (jnum_u64(o, "urr_id", &v))
         op->urr_id = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_ur_seqn", &v))
+        op->pfcp_ur_seqn = (uint32_t)v;
+    it = cJSON_GetObjectItemCaseSensitive(o, "pfcp_ur_seqn_valid");
+    op->pfcp_ur_seqn_valid = cJSON_IsTrue(it);
     if (jnum_u64(o, "used", &v))
         op->used = v;
     if (jnum_u64(o, "requested", &v))
@@ -323,6 +362,44 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
         op->recovery_attempts = (uint32_t)v;
     jstr(o, "outcome_note", op->outcome_note,
             sizeof(op->outcome_note));
+    if (jnum_u64(o, "pfcp_cp_seid", &v))
+        op->pfcp_cp_seid = v;
+    if (jnum_u64(o, "pfcp_up_seid", &v))
+        op->pfcp_up_seid = v;
+    jstr(o, "pfcp_node_addr", op->pfcp_node_addr,
+            sizeof(op->pfcp_node_addr));
+    if (jnum_u64(o, "pfcp_upf_recovery", &v))
+        op->pfcp_upf_recovery = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_ul_far_id", &v))
+        op->pfcp_ul_far_id = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_dl_far_id", &v))
+        op->pfcp_dl_far_id = (uint32_t)v;
+    jstr(o, "pfcp_op_id", op->pfcp_op_id, sizeof(op->pfcp_op_id));
+    if (jnum_u64(o, "pfcp_tx_state", &v))
+        op->pfcp_tx_state = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_pending", &v))
+        op->pfcp_pending = (uint32_t)v;
+    if (jnum_u64(o, "pfcp_last_cause", &v))
+        op->pfcp_last_cause = (uint32_t)v;
+    if (jnum_u64(o, "recovery_stage", &v))
+        op->recovery_stage = (uint32_t)v;
+    if (jnum_u64(o, "recovery_class", &v))
+        op->recovery_class = (uint32_t)v;
+    if (jnum_u64(o, "recovered_ul_octets", &v))
+        op->recovered_ul_octets = v;
+    if (jnum_u64(o, "recovered_dl_octets", &v))
+        op->recovered_dl_octets = v;
+    jstr(o, "recovery_update_op_id", op->recovery_update_op_id,
+            sizeof(op->recovery_update_op_id));
+    jstr(o, "recovery_release_op_id", op->recovery_release_op_id,
+            sizeof(op->recovery_release_op_id));
+    it = cJSON_GetObjectItemCaseSensitive(o, "recovery_financial_settled");
+    op->recovery_financial_settled = cJSON_IsTrue(it);
+    it = cJSON_GetObjectItemCaseSensitive(o, "recovery_pfcp_deleted");
+    op->recovery_pfcp_deleted = cJSON_IsTrue(it);
+    it = cJSON_GetObjectItemCaseSensitive(o,
+            "pfcp_establishment_dispatched");
+    op->pfcp_establishment_dispatched = cJSON_IsTrue(it);
     jstr(o, "request_body", op->request_body,
             sizeof(op->request_body));
     if (jnum_u64(o, "created_at", &v))
@@ -562,7 +639,8 @@ static bool load_file_locked(void)
             return false;
         }
         version = header[4];
-        if (version != SMF_JOURNAL_SCHEMA_VERSION) {
+        if (version != SMF_JOURNAL_SCHEMA_VERSION_V1 &&
+                version != SMF_JOURNAL_SCHEMA_VERSION) {
             ogs_error("[journal] unsupported schema version %u at offset %lld",
                     version, (long long)offset);
             close(fd);

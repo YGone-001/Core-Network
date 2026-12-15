@@ -85,6 +85,43 @@ typedef struct upf_sess_urr_acc_s {
         uint64_t dl_pkts;
         ogs_time_t timestamp;
     } last_report;
+    /* Pending threshold/time report snapshot committed on accepted report
+     * response.  Until then counters remain recoverable through Query URR. */
+    bool report_pending;
+    struct {
+        uint64_t total_octets;
+        uint64_t ul_octets;
+        uint64_t dl_octets;
+        uint64_t total_pkts;
+        uint64_t ul_pkts;
+        uint64_t dl_pkts;
+        ogs_time_t timestamp;
+        uint32_t seqn;
+        uint32_t start_time;
+        uint32_t end_time;
+        uint32_t duration;
+        uint32_t first_packet;
+        uint32_t last_packet;
+        uint32_t trigger;
+        ogs_pfcp_volume_measurement_t vol;
+    } pending_report;
+    /* Last Query URR response, keyed by Query URR Reference (idempotent
+     * retry after SMF restart/crash before durable persistence). */
+    bool query_cache_valid;
+    uint8_t query_ref[16];
+    uint16_t query_ref_len;
+    uint32_t query_urr_id;
+    int query_num;
+    struct {
+        uint32_t seqn;
+        uint32_t start_time;
+        uint32_t end_time;
+        uint32_t duration;
+        uint32_t first_packet;
+        uint32_t last_packet;
+        uint32_t trigger;
+        ogs_pfcp_volume_measurement_t vol;
+    } query_cache[2];
 } upf_sess_urr_acc_t;
 
 #define UPF_SESS(pfcp_sess) ogs_container_of(pfcp_sess, upf_sess_t, pfcp)
@@ -145,6 +182,12 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
 void upf_sess_urr_acc_fill_usage_report(upf_sess_t *sess, const ogs_pfcp_urr_t *urr,
                                         ogs_pfcp_user_plane_report_t *report, unsigned int idx);
 void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
+void upf_sess_urr_acc_prepare_report(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        const ogs_pfcp_user_plane_report_t *report);
+void upf_sess_urr_acc_commit_pending(upf_sess_t *sess);
+bool upf_sess_urr_acc_query(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        const uint8_t *ref, uint16_t ref_len,
+        ogs_pfcp_user_plane_report_t *report);
 void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_remove(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_remove_all(upf_sess_t *sess);

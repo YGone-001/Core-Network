@@ -820,6 +820,8 @@ void smf_gsm_state_wait_5gc_charging_create(ogs_fsm_t *s, smf_event_t *e)
                 sess->nchf.pending_stream_id <= OGS_MAX_POOL_ID)
             stream = ogs_sbi_stream_find_by_id(sess->nchf.pending_stream_id);
 
+        smf_nchf_mark_pfcp_establishment(sess);
+        smf_test_failpoint("after-pfcp-establishment-marked");
         if (smf_5gc_pfcp_send_session_establishment_request(
                     sess, stream, 0) != OGS_OK) {
             ogs_error("[%s:%d] Failed to send PFCP establishment after "
@@ -829,6 +831,7 @@ void smf_gsm_state_wait_5gc_charging_create(ogs_fsm_t *s, smf_event_t *e)
             OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
             break;
         }
+        smf_test_failpoint("after-pfcp-establishment-sent");
 
         OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_establishment);
         break;

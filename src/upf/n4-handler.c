@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include "context.h"
 #include "pfcp-path.h"
 #include "gtp-path.h"
@@ -235,11 +236,16 @@ void upf_n4_handle_session_modification_request(
     uint8_t cause_value = 0;
     uint8_t offending_ie_value = 0;
     int i;
+    ogs_pfcp_user_plane_report_t report;
+    bool have_report = false;
+    const uint8_t *query_ref = NULL;
+    uint16_t query_ref_len = 0;
 
     ogs_assert(xact);
     ogs_assert(req);
 
     ogs_debug("Session Modification Request");
+    memset(&report, 0, sizeof(report));
 
     cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 
@@ -385,6 +391,41 @@ void upf_n4_handle_session_modification_request(
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
 
+    /* Query URR: obtain outstanding incremental usage for the selected URR
+     * after the update FAR restrictions above have been applied. */
+    if (req->query_urr.presence) {
+        if (!req->query_urr.urr_id.presence) {
+            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+            offending_ie_value = OGS_PFCP_URR_ID_TYPE;
+            goto cleanup;
+        }
+        urr = ogs_pfcp_urr_find(&sess->pfcp, req->query_urr.urr_id.u32);
+        if (!urr) {
+            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            offending_ie_value = OGS_PFCP_URR_ID_TYPE;
+            goto cleanup;
+        }
+        if (req->query_urr_reference.presence &&
+                req->query_urr_reference.data &&
+                req->query_urr_reference.len > 0) {
+            query_ref = req->query_urr_reference.data;
+            query_ref_len = (uint16_t)req->query_urr_reference.len;
+        }
+        if (!upf_sess_urr_acc_query(
+                    sess, urr, query_ref, query_ref_len, &report)) {
+            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            offending_ie_value = OGS_PFCP_QUERY_URR_REFERENCE_TYPE;
+            goto cleanup;
+        }
+        have_report = true;
+        ogs_info("[upf] Query URR urr=%u ref_len=%u total=%" PRIu64
+                 " ul=%" PRIu64 " dl=%" PRIu64,
+                urr->id, query_ref_len,
+                report.usage_report[0].vol_measurement.total_volume,
+                report.usage_report[0].vol_measurement.uplink_volume,
+                report.usage_report[0].vol_measurement.downlink_volume);
+    }
+
     /* Setup GTP Node */
     ogs_list_for_each(&sess->pfcp.far_list, far) {
         if (OGS_ERROR == ogs_pfcp_setup_far_gtpu_node(far)) {
@@ -419,11 +460,13 @@ void upf_n4_handle_session_modification_request(
     if (ogs_pfcp_self()->up_function_features.ftup == 0)
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(
-                xact, sess, NULL, 0));
+                xact, sess, NULL, 0,
+                have_report ? &report : NULL, query_ref, query_ref_len));
     else
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(
-                xact, sess, created_pdr, num_of_created_pdr));
+                xact, sess, created_pdr, num_of_created_pdr,
+                have_report ? &report : NULL, query_ref, query_ref_len));
     return;
 
 cleanup:
@@ -518,14 +561,19 @@ void upf_n4_handle_session_report_response(
                     sess_id <= OGS_MAX_POOL_ID)
                 orphan = upf_sess_find_by_id(sess_id);
             if (orphan) {
-                ogs_warn("Removing orphaned session F-SEID[UP:0x%lx CP:0x%lx]",
+                /* Retain the session and its unreported counters: an SMF
+                 * restart temporarily has no live session object and will
+                 * reconcile through Query URR before deleting this session. */
+                ogs_warn("SMF lost session; retaining URR state for "
+                         "recovery F-SEID[UP:0x%lx CP:0x%lx]",
                         (long)orphan->upf_n4_seid,
                         (long)orphan->smf_n4_f_seid.seid);
-                upf_sess_remove(orphan);
             }
         }
         return;
     } else {
+        if (sess)
+            upf_sess_urr_acc_commit_pending(sess);
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     }
 

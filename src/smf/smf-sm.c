@@ -1,5 +1,6 @@
 #include "context.h"
 #include "nchf.h"
+#include "charging-recovery.h"
 #include "gtp-path.h"
 #include "fd-path.h"
 #include "pfcp-path.h"
@@ -360,6 +361,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         ogs_assert(nchf_msg);
         sess = smf_sess_find_by_id(e->sess_id);
         if (!sess) {
+            if (nchf_msg->recovery) {
+                smf_charging_recovery_on_nchf(nchf_msg);
+                ogs_free(nchf_msg->gy_message);
+                ogs_free(nchf_msg);
+                break;
+            }
             if (nchf_msg->gy_message &&
                     nchf_msg->gy_message->cc_request_type ==
                         OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST)

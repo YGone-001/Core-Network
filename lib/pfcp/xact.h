@@ -112,6 +112,9 @@ typedef struct ogs_pfcp_xact_s {
 
     ogs_list_t      pdr_to_create_list;
     ogs_list_t      bearer_to_modify_list;
+
+    /* Application-owned recovery transaction marker. 0 = normal. */
+    uint32_t        app_recovery;
 } ogs_pfcp_xact_t;
 
 int ogs_pfcp_xact_init(void);

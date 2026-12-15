@@ -694,6 +694,11 @@ uint8_t upf_sess_set_ue_ipv6_framed_routes(upf_sess_t *sess,
     return cause_value;
 }
 
+static uint64_t upf_u64_sat_add(uint64_t a, uint64_t b)
+{
+    return b > UINT64_MAX - a ? UINT64_MAX : a + b;
+}
+
 void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bool is_uplink)
 {
     upf_sess_urr_acc_t *urr_acc = NULL;
@@ -702,15 +707,15 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
     ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
     urr_acc = &sess->urr_acc[urr->id-1];
 
-    /* Increment total & ul octets + pkts */
-    urr_acc->total_octets += size;
-    urr_acc->total_pkts++;
+    /* Increment total & ul octets + pkts (saturating, overflow-safe). */
+    urr_acc->total_octets = upf_u64_sat_add(urr_acc->total_octets, size);
+    urr_acc->total_pkts = upf_u64_sat_add(urr_acc->total_pkts, 1);
     if (is_uplink) {
-        urr_acc->ul_octets += size;
-        urr_acc->ul_pkts++;
+        urr_acc->ul_octets = upf_u64_sat_add(urr_acc->ul_octets, size);
+        urr_acc->ul_pkts = upf_u64_sat_add(urr_acc->ul_pkts, 1);
     } else {
-        urr_acc->dl_octets += size;
-        urr_acc->dl_pkts++;
+        urr_acc->dl_octets = upf_u64_sat_add(urr_acc->dl_octets, size);
+        urr_acc->dl_pkts = upf_u64_sat_add(urr_acc->dl_pkts, 1);
     }
 
     urr_acc->time_of_last_packet = ogs_time_now();
@@ -719,13 +724,14 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
 
     /* generate report if volume threshold/quota is reached */
     vol = urr_acc->total_octets - urr_acc->last_report.total_octets;
-    if ((urr->rep_triggers.volume_quota && urr->vol_quota.tovol && vol >= urr->vol_quota.total_volume) ||
-        (urr->rep_triggers.volume_threshold && urr->vol_threshold.tovol && vol >= urr->vol_threshold.total_volume)) {
+    if (!urr_acc->report_pending &&
+        ((urr->rep_triggers.volume_quota && urr->vol_quota.tovol && vol >= urr->vol_quota.total_volume) ||
+         (urr->rep_triggers.volume_threshold && urr->vol_threshold.tovol && vol >= urr->vol_threshold.total_volume))) {
         ogs_pfcp_user_plane_report_t report;
         memset(&report, 0, sizeof(report));
         upf_sess_urr_acc_fill_usage_report(sess, urr, &report, 0);
         report.num_of_usage_report = 1;
-        upf_sess_urr_acc_snapshot(sess, urr);
+        upf_sess_urr_acc_prepare_report(sess, urr, &report);
 
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_report_request(sess, &report));
@@ -814,6 +820,232 @@ void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
     urr_acc->last_report.timestamp = ogs_time_now();
 }
 
+
+void upf_sess_urr_acc_prepare_report(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        const ogs_pfcp_user_plane_report_t *report)
+{
+    upf_sess_urr_acc_t *urr_acc = NULL;
+
+    ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
+    ogs_assert(report);
+    urr_acc = &sess->urr_acc[urr->id-1];
+
+    urr_acc->pending_report.total_octets = urr_acc->total_octets;
+    urr_acc->pending_report.ul_octets = urr_acc->ul_octets;
+    urr_acc->pending_report.dl_octets = urr_acc->dl_octets;
+    urr_acc->pending_report.total_pkts = urr_acc->total_pkts;
+    urr_acc->pending_report.ul_pkts = urr_acc->ul_pkts;
+    urr_acc->pending_report.dl_pkts = urr_acc->dl_pkts;
+    urr_acc->pending_report.timestamp = ogs_time_now();
+    urr_acc->pending_report.seqn = report->usage_report[0].seqn;
+    urr_acc->pending_report.start_time = report->usage_report[0].start_time;
+    urr_acc->pending_report.end_time = report->usage_report[0].end_time;
+    urr_acc->pending_report.duration =
+        report->usage_report[0].dur_measurement;
+    urr_acc->pending_report.first_packet =
+        report->usage_report[0].time_of_first_packet;
+    urr_acc->pending_report.last_packet =
+        report->usage_report[0].time_of_last_packet;
+    urr_acc->pending_report.trigger =
+        (report->usage_report[0].rep_trigger.reptri_5 << 16) |
+        (report->usage_report[0].rep_trigger.reptri_6 << 8) |
+        (report->usage_report[0].rep_trigger.reptri_7);
+    urr_acc->pending_report.vol =
+        report->usage_report[0].vol_measurement;
+    urr_acc->report_pending = true;
+}
+
+void upf_sess_urr_acc_commit_pending(upf_sess_t *sess)
+{
+    unsigned int i;
+
+    for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        upf_sess_urr_acc_t *urr_acc = &sess->urr_acc[i];
+
+        if (!urr_acc->report_pending)
+            continue;
+        urr_acc->last_report.total_octets = urr_acc->pending_report.total_octets;
+        urr_acc->last_report.ul_octets = urr_acc->pending_report.ul_octets;
+        urr_acc->last_report.dl_octets = urr_acc->pending_report.dl_octets;
+        urr_acc->last_report.total_pkts = urr_acc->pending_report.total_pkts;
+        urr_acc->last_report.ul_pkts = urr_acc->pending_report.ul_pkts;
+        urr_acc->last_report.dl_pkts = urr_acc->pending_report.dl_pkts;
+        urr_acc->last_report.timestamp = urr_acc->pending_report.timestamp;
+        urr_acc->report_pending = false;
+    }
+}
+
+bool upf_sess_urr_acc_query(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        const uint8_t *ref, uint16_t ref_len,
+        ogs_pfcp_user_plane_report_t *report)
+{
+    upf_sess_urr_acc_t *urr_acc = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(urr);
+    ogs_assert(report);
+    ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
+    urr_acc = &sess->urr_acc[urr->id-1];
+
+    if (ref_len > sizeof(urr_acc->query_ref))
+        return false;
+
+    memset(report, 0, sizeof(*report));
+    report->type.usage_report = 1;
+
+    if (urr_acc->query_cache_valid &&
+            urr_acc->query_urr_id == urr->id &&
+            urr_acc->query_ref_len == ref_len &&
+            (!ref_len || memcmp(urr_acc->query_ref, ref, ref_len) == 0)) {
+        report->num_of_usage_report = urr_acc->query_num;
+        for (i = 0; i < urr_acc->query_num; i++) {
+            report->usage_report[i].id = urr_acc->query_urr_id;
+            report->usage_report[i].seqn = urr_acc->query_cache[i].seqn;
+            report->usage_report[i].start_time =
+                urr_acc->query_cache[i].start_time;
+            report->usage_report[i].end_time =
+                urr_acc->query_cache[i].end_time;
+            report->usage_report[i].vol_measurement =
+                urr_acc->query_cache[i].vol;
+            report->usage_report[i].dur_measurement =
+                urr_acc->query_cache[i].duration;
+            report->usage_report[i].time_of_first_packet =
+                urr_acc->query_cache[i].first_packet;
+            report->usage_report[i].time_of_last_packet =
+                urr_acc->query_cache[i].last_packet;
+            report->usage_report[i].rep_trigger.reptri_5 =
+                (urr_acc->query_cache[i].trigger >> 16) & 0xff;
+            report->usage_report[i].rep_trigger.reptri_6 =
+                (urr_acc->query_cache[i].trigger >> 8) & 0xff;
+            report->usage_report[i].rep_trigger.reptri_7 =
+                urr_acc->query_cache[i].trigger & 0xff;
+        }
+        return true;
+    }
+
+    urr_acc->query_num = 0;
+    if (urr_acc->report_pending) {
+        /* Report the unacknowledged pending report as its own entry, then
+         * any usage accumulated since that report snapshot. */
+        report->usage_report[0].id = urr->id;
+        report->usage_report[0].seqn = urr_acc->pending_report.seqn;
+        report->usage_report[0].start_time = urr_acc->pending_report.start_time;
+        report->usage_report[0].end_time = urr_acc->pending_report.end_time;
+        report->usage_report[0].vol_measurement =
+            urr_acc->pending_report.vol;
+        report->usage_report[0].dur_measurement =
+            urr_acc->pending_report.duration;
+        report->usage_report[0].time_of_first_packet =
+            urr_acc->pending_report.first_packet;
+        report->usage_report[0].time_of_last_packet =
+            urr_acc->pending_report.last_packet;
+        report->usage_report[0].rep_trigger.reptri_5 =
+            (urr_acc->pending_report.trigger >> 16) & 0xff;
+        report->usage_report[0].rep_trigger.reptri_6 =
+            (urr_acc->pending_report.trigger >> 8) & 0xff;
+        report->usage_report[0].rep_trigger.reptri_7 =
+            urr_acc->pending_report.trigger & 0xff;
+        urr_acc->query_cache[0].seqn = report->usage_report[0].seqn;
+        urr_acc->query_cache[0].start_time =
+            report->usage_report[0].start_time;
+        urr_acc->query_cache[0].end_time =
+            report->usage_report[0].end_time;
+        urr_acc->query_cache[0].vol =
+            report->usage_report[0].vol_measurement;
+        urr_acc->query_cache[0].duration =
+            report->usage_report[0].dur_measurement;
+        urr_acc->query_cache[0].first_packet =
+            report->usage_report[0].time_of_first_packet;
+        urr_acc->query_cache[0].last_packet =
+            report->usage_report[0].time_of_last_packet;
+        urr_acc->query_cache[0].trigger =
+            urr_acc->pending_report.trigger;
+        urr_acc->query_num = 1;
+
+        if (urr_acc->total_octets > urr_acc->pending_report.total_octets ||
+                urr_acc->ul_octets > urr_acc->pending_report.ul_octets ||
+                urr_acc->dl_octets > urr_acc->pending_report.dl_octets) {
+            ogs_time_t now = ogs_time_now();
+            ogs_pfcp_volume_measurement_t vol = {
+                .dlnop = 1, .ulnop = 1, .tonop = 1,
+                .dlvol = 1, .ulvol = 1, .tovol = 1,
+                .total_volume = urr_acc->total_octets -
+                    urr_acc->pending_report.total_octets,
+                .uplink_volume = urr_acc->ul_octets -
+                    urr_acc->pending_report.ul_octets,
+                .downlink_volume = urr_acc->dl_octets -
+                    urr_acc->pending_report.dl_octets,
+                .total_n_packets = urr_acc->total_pkts -
+                    urr_acc->pending_report.total_pkts,
+                .uplink_n_packets = urr_acc->ul_pkts -
+                    urr_acc->pending_report.ul_pkts,
+                .downlink_n_packets = urr_acc->dl_pkts -
+                    urr_acc->pending_report.dl_pkts,
+            };
+            int idx = 1;
+            report->usage_report[idx].id = urr->id;
+            report->usage_report[idx].seqn = urr_acc->report_seqn++;
+            report->usage_report[idx].start_time = urr_acc->time_start;
+            report->usage_report[idx].end_time = ogs_time_to_ntp32(now);
+            report->usage_report[idx].vol_measurement = vol;
+            report->usage_report[idx].dur_measurement =
+                ((now - urr_acc->pending_report.timestamp) +
+                 (OGS_USEC_PER_SEC/2)) / OGS_USEC_PER_SEC;
+            report->usage_report[idx].time_of_first_packet =
+                ogs_time_to_ntp32(urr_acc->time_of_first_packet);
+            report->usage_report[idx].time_of_last_packet =
+                ogs_time_to_ntp32(urr_acc->time_of_last_packet);
+            urr_acc->query_cache[idx].seqn =
+                report->usage_report[idx].seqn;
+            urr_acc->query_cache[idx].start_time =
+                report->usage_report[idx].start_time;
+            urr_acc->query_cache[idx].end_time =
+                report->usage_report[idx].end_time;
+            urr_acc->query_cache[idx].vol = vol;
+            urr_acc->query_cache[idx].duration =
+                report->usage_report[idx].dur_measurement;
+            urr_acc->query_cache[idx].first_packet =
+                report->usage_report[idx].time_of_first_packet;
+            urr_acc->query_cache[idx].last_packet =
+                report->usage_report[idx].time_of_last_packet;
+            urr_acc->query_cache[idx].trigger = 0;
+            urr_acc->query_num = 2;
+        }
+        report->num_of_usage_report = urr_acc->query_num;
+    } else {
+        upf_sess_urr_acc_fill_usage_report(sess, urr, report, 0);
+        report->num_of_usage_report = 1;
+        urr_acc->query_cache[0].seqn = report->usage_report[0].seqn;
+        urr_acc->query_cache[0].start_time =
+            report->usage_report[0].start_time;
+        urr_acc->query_cache[0].end_time =
+            report->usage_report[0].end_time;
+        urr_acc->query_cache[0].vol =
+            report->usage_report[0].vol_measurement;
+        urr_acc->query_cache[0].duration =
+            report->usage_report[0].dur_measurement;
+        urr_acc->query_cache[0].first_packet =
+            report->usage_report[0].time_of_first_packet;
+        urr_acc->query_cache[0].last_packet =
+            report->usage_report[0].time_of_last_packet;
+        urr_acc->query_cache[0].trigger =
+            (report->usage_report[0].rep_trigger.reptri_5 << 16) |
+            (report->usage_report[0].rep_trigger.reptri_6 << 8) |
+            (report->usage_report[0].rep_trigger.reptri_7);
+        urr_acc->query_num = 1;
+    }
+
+    urr_acc->query_cache_valid = true;
+    if (ref_len)
+        memcpy(urr_acc->query_ref, ref, ref_len);
+    urr_acc->query_ref_len = ref_len;
+    urr_acc->query_urr_id = urr->id;
+    upf_sess_urr_acc_snapshot(sess, urr);
+    urr_acc->report_pending = false;
+    return true;
+}
+
 static void upf_sess_urr_acc_timers_cb(void *data)
 {
     ogs_pfcp_urr_t *urr = (ogs_pfcp_urr_t *)data;
@@ -823,13 +1055,14 @@ static void upf_sess_urr_acc_timers_cb(void *data)
 
     ogs_info("upf_time_threshold_cb() triggered! urr=%p", urr);
 
-    if (urr->rep_triggers.quota_validity_time ||
-        urr->rep_triggers.time_quota ||
-        urr->rep_triggers.time_threshold) {
+    if (!sess->urr_acc[urr->id - 1].report_pending &&
+        (urr->rep_triggers.quota_validity_time ||
+         urr->rep_triggers.time_quota ||
+         urr->rep_triggers.time_threshold)) {
         memset(&report, 0, sizeof(report));
         upf_sess_urr_acc_fill_usage_report(sess, urr, &report, 0);
         report.num_of_usage_report = 1;
-        upf_sess_urr_acc_snapshot(sess, urr);
+        upf_sess_urr_acc_prepare_report(sess, urr, &report);
 
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_report_request(sess, &report));
