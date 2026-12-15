@@ -147,6 +147,9 @@ static int smf_context_prepare(void)
     smf_self()->charging.nchf_retries = 2;
     smf_self()->charging.nchf_initial_grant = 1048576;
     smf_self()->charging.nchf_rating_group = 0;
+    snprintf(smf_self()->charging.journal_dir,
+            sizeof(smf_self()->charging.journal_dir),
+            "/var/lib/xcloud/smf-charging");
 
     self.diam_config->cnf_port = DIAMETER_PORT;
     self.diam_config->cnf_port_tls = DIAMETER_SECURE_PORT;
@@ -341,6 +344,12 @@ int smf_context_parse_config(void)
                                         100, "%s", ogs_yaml_iter_value(&item));
                             } while (ogs_yaml_iter_type(&arr) ==
                                     YAML_SEQUENCE_NODE);
+                        } else if (!strcmp(ch_key, "journal_dir")) {
+                            const char *v = ogs_yaml_iter_value(&ch_iter);
+                            if (v && v[0])
+                                snprintf(smf_self()->charging.journal_dir,
+                                        sizeof(smf_self()->charging.journal_dir),
+                                        "%s", v);
                         } else if (!strcmp(ch_key, "nchf")) {
                             ogs_yaml_iter_t nchf_iter;
                             ogs_yaml_iter_recurse(&ch_iter, &nchf_iter);

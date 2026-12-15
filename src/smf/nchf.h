@@ -14,6 +14,7 @@ typedef struct smf_nchf_message_s {
     char ref[128];
     char producer_id[64];
     char target_apiroot[256];
+    char op_id[65];
     uint32_t seq;
 } smf_nchf_message_t;
 
@@ -22,6 +23,8 @@ void smf_nchf_final(void);
 
 void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg);
 bool smf_nchf_start_release(smf_sess_t *sess);
+void smf_nchf_on_pfcp_result(smf_sess_t *sess, bool success);
+void smf_nchf_detached_cleanup(const char *op_id);
 
 #ifdef __cplusplus
 }

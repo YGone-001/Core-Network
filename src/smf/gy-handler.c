@@ -352,7 +352,8 @@ uint32_t smf_gy_handle_cca_update_request(
 
 
 uint32_t smf_gy_handle_cca_update_request_5gc(
-        smf_sess_t *sess, ogs_diam_gy_message_t *gy_message)
+        smf_sess_t *sess, ogs_diam_gy_message_t *gy_message,
+        bool *pfcp_sent)
 {
     smf_ue_t *smf_ue;
     smf_bearer_t *bearer;
@@ -368,6 +369,8 @@ uint32_t smf_gy_handle_cca_update_request_5gc(
 
     ogs_assert(sess);
     ogs_assert(gy_message);
+    if (pfcp_sent)
+        *pfcp_sent = false;
 
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
@@ -438,6 +441,8 @@ uint32_t smf_gy_handle_cca_update_request_5gc(
         modify_flags |= OGS_PFCP_MODIFY_URR | OGS_PFCP_MODIFY_UL_ONLY;
         rv = smf_5gc_pfcp_send_all_pdr_modification_request(
                 sess, NULL, modify_flags, 0, 0);
+        if (rv == OGS_OK && pfcp_sent)
+            *pfcp_sent = true;
         if (rv != OGS_OK) {
             ogs_error("[%s:%d] Nchf Update PFCP modification failed",
                     smf_ue->supi, sess->psi);

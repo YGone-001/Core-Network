@@ -66,10 +66,13 @@ smf:
   # same PDU session as Gy.
 #  charging:
 #    path: gy                     # gy (default) | nchf
+#    journal_dir: /var/lib/xcloud/smf-charging
+#                                 # durable charging journal (0700 dir, 0600 file)
 #    dnn_paths:                   # DNNs that select Nchf while path=gy
 #      - internet
 #    nchf:
 #      uri: http://127.0.0.1:7777 # CHF SBI root (no /nchf path)
+#      scp_uri: http://127.0.0.1:7777 # SCP URI for delegated discovery
 #      timeout_ms: 3000
 #      retries: 2
 #      initial_grant_bytes: 1048576

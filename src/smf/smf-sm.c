@@ -367,6 +367,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                          "rc=%u", nchf_msg->gy_message->cca.result_code);
             else
                 ogs_error("[nchf] session already removed");
+            if (nchf_msg->op_id[0])
+                smf_nchf_detached_cleanup(nchf_msg->op_id);
             ogs_free(nchf_msg->gy_message);
             ogs_free(nchf_msg);
             break;

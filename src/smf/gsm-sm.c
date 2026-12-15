@@ -809,6 +809,7 @@ void smf_gsm_state_wait_5gc_charging_create(ogs_fsm_t *s, smf_event_t *e)
         if (diam_err != ER_DIAMETER_SUCCESS) {
             ogs_error("[%s:%d] Nchf Create grant rejected (%u)",
                     sess->session.name, sess->psi, diam_err);
+            smf_nchf_on_pfcp_result(sess, false);
             if (sess->nchf.created)
                 smf_nchf_start_release(sess);
             OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
@@ -823,6 +824,7 @@ void smf_gsm_state_wait_5gc_charging_create(ogs_fsm_t *s, smf_event_t *e)
                     sess, stream, 0) != OGS_OK) {
             ogs_error("[%s:%d] Failed to send PFCP establishment after "
                     "Nchf Create", sess->session.name, sess->psi);
+            smf_nchf_on_pfcp_result(sess, false);
             smf_nchf_start_release(sess);
             OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
             break;
@@ -930,11 +932,13 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                         sess, pfcp_xact,
                         &pfcp_message->pfcp_session_establishment_response);
                 if (pfcp_cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+                    smf_nchf_on_pfcp_result(sess, false);
                     if (sess->nchf.created)
                         smf_nchf_start_release(sess);
                     OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
                     return;
                 }
+                smf_nchf_on_pfcp_result(sess, true);
                 if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
                     r = smf_sbi_discover_and_send(
                             OpenAPI_service_name_nsmf_pdusession, NULL,
@@ -991,6 +995,7 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
     case SMF_EVT_N4_TIMER:
         switch (e->h.timer_id) {
         case SMF_TIMER_PFCP_NO_ESTABLISHMENT_RESPONSE:
+            smf_nchf_on_pfcp_result(sess, false);
             if (sess->nchf.created)
                 smf_nchf_start_release(sess);
             OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
@@ -1157,8 +1162,13 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OGS_DIAM_GY_CMD_CODE_CREDIT_CONTROL:
             switch (gy_message->cc_request_type) {
             case OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST:
+            {
+                bool pfcp_sent = false;
+
                 diam_err = smf_gy_handle_cca_update_request_5gc(
-                        sess, gy_message);
+                        sess, gy_message, &pfcp_sent);
+                if (diam_err == ER_DIAMETER_SUCCESS && !pfcp_sent)
+                    smf_nchf_on_pfcp_result(sess, true);
                 if (diam_err != ER_DIAMETER_SUCCESS) {
                     ogs_error("[%s:%d] Nchf Update failed (%u), releasing",
                             sess->session.name, sess->psi, diam_err);
@@ -1176,6 +1186,7 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
                 }
                 break;
+            }
             case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
                 ogs_info("[%s:%d] Nchf Release response rc=%u",
                         sess->session.name, sess->psi,

@@ -10,15 +10,19 @@
  * handling is reused unchanged. Gy and Nchf are mutually exclusive.
  */
 #include <curl/curl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "ogs-crypt.h"
 #include "context.h"
 #include "event.h"
 #include "nchf.h"
+#include "charging-journal.h"
 
 #include "sbi/openapi/external/cJSON.h"
 
@@ -39,8 +43,16 @@ typedef struct nchf_job_s {
     char producer_id[64];
     char target_apiroot[256];
     char timestamp[40];
+    char op_id[65];
+    char charging_session_id[65];
+    char subscriber_ref[65];
+    char api_version[16];
     uint64_t used;
     uint64_t requested;
+    uint64_t ul_octets;
+    uint64_t dl_octets;
+    char *body;
+    bool recovery;
 } nchf_job_t;
 
 typedef struct {
@@ -61,7 +73,73 @@ static struct {
     nchf_job_t *head;
     nchf_job_t *tail;
     char nf_instance_id[64];
+    char **recovery_sessions;
+    size_t recovery_count;
+    size_t recovery_cap;
 } nchf;
+
+static void nchf_hash_hex(const char *input, char out[65])
+{
+    uint8_t digest[OGS_SHA256_DIGEST_SIZE];
+    size_t i;
+
+    ogs_sha256((const uint8_t *)input, (uint32_t)strlen(input), digest);
+    for (i = 0; i < sizeof(digest); i++)
+        snprintf(out + i * 2, 3, "%02x", digest[i]);
+    out[64] = '\0';
+}
+
+static void nchf_make_session_id(smf_sess_t *sess, const char *imsi,
+        char out[65])
+{
+    char material[512];
+    struct timespec ts;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    snprintf(material, sizeof(material), "%s|%s|%u|%s|%lld.%09ld",
+            nchf.nf_instance_id, imsi, sess->psi, sess->session.name,
+            (long long)ts.tv_sec, ts.tv_nsec);
+    nchf_hash_hex(material, out);
+}
+
+static void nchf_make_op_id(const char *session_id, uint32_t type,
+        uint32_t seq, char out[65])
+{
+    char material[256];
+
+    snprintf(material, sizeof(material), "%s|%u|%u",
+            session_id, type, seq);
+    nchf_hash_hex(material, out);
+}
+
+static void nchf_timestamp_text(char out[40])
+{
+    time_t now = time(NULL);
+    struct tm tm;
+
+    gmtime_r(&now, &tm);
+    strftime(out, 40, "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
+
+static void nchf_test_failpoint(const char *name)
+{
+    const char *want = getenv("SMF_TEST_FAILPOINT");
+    char exe[PATH_MAX];
+    ssize_t n;
+
+    if (!want || !name || strcmp(want, name) != 0)
+        return;
+    n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0)
+        return;
+    exe[n] = '\0';
+    /* Failpoints are only allowed for build-tree test binaries. */
+    if (!strstr(exe, "/build/") && !strstr(exe, "/build-isolated/"))
+        return;
+    fprintf(stderr, "[smf-journal-failpoint] %s exe=%s\n", name, exe);
+    fflush(stderr);
+    _exit(90);
+}
 
 static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
 {
@@ -427,6 +505,8 @@ static void deliver(nchf_job_t *job, ogs_diam_gy_message_t *gy,
     if (apiroot)
         ogs_cpystrn(msg->target_apiroot, apiroot,
                 sizeof(msg->target_apiroot));
+    if (job->op_id[0])
+        ogs_cpystrn(msg->op_id, job->op_id, sizeof(msg->op_id));
 
     e = smf_event_new(SMF_EVT_NCHF_MESSAGE);
     if (!e) {
@@ -478,134 +558,229 @@ static ogs_diam_gy_message_t *make_gy(uint32_t type, uint32_t rc,
     return gy;
 }
 
-static void process_job(nchf_job_t *job)
+typedef struct {
+    bool response_received;
+    bool success;
+    long status;
+    uint32_t unit_rc;
+    uint64_t granted;
+    uint32_t validity;
+    bool final_unit;
+    char ref[128];
+    char producer[64];
+    char apiroot[256];
+} nchf_result_t;
+
+static void nchf_job_free(nchf_job_t *job)
 {
-    char url[768];
-    char *body = NULL;
-    http_buf_t resp;
-    long status = 0;
-    int attempt, retries = smf_self()->charging.nchf_retries;
-    bool ok = false, uses_scp = smf_nchf_uses_scp();
-    uint64_t granted = 0;
-    uint32_t validity = 0, unit_rc = 5012;
-    bool final_unit = false;
-    char ref[128], producer[64], apiroot[256];
-    const char *base = uses_scp ? smf_self()->charging.nchf_scp_uri :
-        smf_self()->charging.nchf_uri;
-    const char *headers[4];
-    int num_headers;
-    ogs_diam_gy_message_t *gy;
-
-    if (retries < 0)
-        retries = 0;
-    ogs_cpystrn(ref, job->ref, sizeof(ref));
-    ogs_cpystrn(producer, job->producer_id, sizeof(producer));
-    ogs_cpystrn(apiroot, job->target_apiroot, sizeof(apiroot));
-
-    if (!base[0]) {
-        gy = make_gy(job->type, 5012, 0, 0, false);
-        if (gy) deliver(job, gy, ref, producer, apiroot, job->seq);
+    if (!job)
         return;
-    }
+    if (job->body)
+        cJSON_free(job->body);
+    ogs_free(job);
+}
 
-    if (job->type == 1) {
-        snprintf(url, sizeof(url), "%s/nchf-convergedcharging/v3/chargingdata",
-                base);
-        num_headers = 0;
+static void nchf_journal_fill_op(const nchf_job_t *job, smf_journal_op_t *op)
+{
+    memset(op, 0, sizeof(*op));
+    op->schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+    ogs_cpystrn(op->op_id, job->op_id, sizeof(op->op_id));
+    op->op_type = job->type;
+    ogs_cpystrn(op->charging_session_id, job->charging_session_id,
+            sizeof(op->charging_session_id));
+    ogs_cpystrn(op->subscriber_ref, job->subscriber_ref,
+            sizeof(op->subscriber_ref));
+    op->psi = job->psi;
+    ogs_cpystrn(op->dnn, job->dnn, sizeof(op->dnn));
+    ogs_cpystrn(op->charging_path, "nchf", sizeof(op->charging_path));
+    ogs_cpystrn(op->session_state,
+            job->type == SMF_JOP_RELEASE ? "closing" : "open",
+            sizeof(op->session_state));
+    ogs_cpystrn(op->ref, job->ref, sizeof(op->ref));
+    ogs_cpystrn(op->producer_id, job->producer_id, sizeof(op->producer_id));
+    ogs_cpystrn(op->target_apiroot, job->target_apiroot,
+            sizeof(op->target_apiroot));
+    ogs_cpystrn(op->api_version,
+            job->api_version[0] ? job->api_version : "v3",
+            sizeof(op->api_version));
+    op->seq = job->seq;
+    op->last_confirmed_seq = job->seq;
+    op->charging_id = job->charging_id;
+    op->used = job->used;
+    op->requested = job->requested;
+    op->ul_octets = job->ul_octets;
+    op->dl_octets = job->dl_octets;
+    if (job->body)
+        ogs_cpystrn(op->request_body, job->body,
+                sizeof(op->request_body));
+    op->created_at = (uint64_t)time(NULL);
+    op->updated_at = op->created_at;
+}
+
+static bool nchf_journal_record(const nchf_job_t *job, uint32_t state,
+        const nchf_result_t *res, const char *note)
+{
+    smf_journal_op_t op;
+
+    if (!job || !job->op_id[0])
+        return false;
+    if (!smf_charging_journal_get(job->op_id, &op))
+        nchf_journal_fill_op(job, &op);
+    op.state = state;
+    if (res) {
+        if (res->ref[0])
+            ogs_cpystrn(op.ref, res->ref, sizeof(op.ref));
+        if (res->producer[0])
+            ogs_cpystrn(op.producer_id, res->producer, sizeof(op.producer_id));
+        if (res->apiroot[0])
+            ogs_cpystrn(op.target_apiroot, res->apiroot,
+                    sizeof(op.target_apiroot));
+        op.granted = res->granted;
+        op.validity_time = res->validity;
+        op.final_unit = res->final_unit;
+        if (res->unit_rc)
+            op.result_code = res->unit_rc;
+        if (res->status > 0)
+            op.http_status = (uint32_t)res->status;
+        if (state == SMF_JOP_STATE_PFCP_APPLIED)
+            op.pfcp_applied = true;
+        if (state == SMF_JOP_STATE_COMPLETED) {
+            op.last_confirmed_seq = job->seq;
+            if (job->type == SMF_JOP_RELEASE)
+                ogs_cpystrn(op.session_state, "closed",
+                        sizeof(op.session_state));
+        }
+    }
+    if (note)
+        ogs_cpystrn(op.outcome_note, note, sizeof(op.outcome_note));
+    op.updated_at = (uint64_t)time(NULL);
+    return smf_charging_journal_append(&op);
+}
+
+static bool nchf_build_request(nchf_job_t *job, char *url, size_t url_size,
+        const char *headers[], int *num_headers)
+{
+    char base[768];
+    bool uses_scp = smf_nchf_uses_scp();
+    static char apiroot_hdr[300];
+    static char producer_hdr[100];
+    int n = 0;
+
+    if (uses_scp)
+        snprintf(base, sizeof(base), "%s", smf_self()->charging.nchf_scp_uri);
+    else
+        snprintf(base, sizeof(base), "%s", smf_self()->charging.nchf_uri);
+    if (!base[0])
+        return false;
+
+    if (job->type == SMF_JOP_CREATE) {
+        snprintf(url, url_size,
+                "%s/nchf-convergedcharging/v3/chargingdata", base);
         if (uses_scp) {
-            headers[num_headers++] =
-                "3gpp-Sbi-Discovery-target-nf-type: CHF";
-            headers[num_headers++] =
+            headers[n++] = "3gpp-Sbi-Discovery-target-nf-type: CHF";
+            headers[n++] =
                 "3gpp-Sbi-Discovery-service-names: nchf-convergedcharging";
         }
     } else {
-        if (!job->ref[0]) {
-            ogs_error("[nchf] %s without ChargingDataRef",
-                    job->type == 2 ? "Update" : "Release");
-            gy = make_gy(job->type, 5012, 0, 0, false);
-            if (gy) deliver(job, gy, NULL, producer, apiroot, job->seq);
-            return;
-        }
-        if (uses_scp && !apiroot[0])
-            (void)discover_chf_apiroot(apiroot, sizeof(apiroot));
-        if (job->type == 2)
-            snprintf(url, sizeof(url),
+        if (!job->ref[0])
+            return false;
+        if (uses_scp && !job->target_apiroot[0])
+            (void)discover_chf_apiroot(job->target_apiroot,
+                    sizeof(job->target_apiroot));
+        if (job->type == SMF_JOP_UPDATE)
+            snprintf(url, url_size,
                     "%s/nchf-convergedcharging/v3/chargingdata/%s",
                     base, job->ref);
         else
-            snprintf(url, sizeof(url),
+            snprintf(url, url_size,
                     "%s/nchf-convergedcharging/v3/chargingdata/%s/release",
                     base, job->ref);
-        num_headers = 0;
         if (uses_scp) {
-            static char apiroot_hdr[300];
-            static char producer_hdr[100];
-
-            if (!apiroot[0]) {
-                ogs_error("[nchf] no bound target-apiRoot for %s",
-                        job->type == 2 ? "Update" : "Release");
-                gy = make_gy(job->type, 5012, 0, 0, false);
-                if (gy) deliver(job, gy, ref, producer, apiroot, job->seq);
-                return;
-            }
+            if (!job->target_apiroot[0])
+                return false;
             snprintf(apiroot_hdr, sizeof(apiroot_hdr),
-                    "3gpp-Sbi-Target-apiRoot: %s", apiroot);
-            headers[num_headers++] = apiroot_hdr;
-            if (producer[0]) {
+                    "3gpp-Sbi-Target-apiRoot: %s", job->target_apiroot);
+            headers[n++] = apiroot_hdr;
+            if (job->producer_id[0]) {
                 snprintf(producer_hdr, sizeof(producer_hdr),
-                        "3gpp-Sbi-Producer-Id: %s", producer);
-                headers[num_headers++] = producer_hdr;
+                        "3gpp-Sbi-Producer-Id: %s", job->producer_id);
+                headers[n++] = producer_hdr;
             }
         }
     }
+    *num_headers = n;
+    return true;
+}
 
-    body = build_body(job);
-    if (!body) {
-        gy = make_gy(job->type, 5012, 0, 0, false);
-        if (gy) deliver(job, gy, ref, producer, apiroot, job->seq);
-        return;
-    }
+static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
+{
+    char url[768];
+    const char *headers[4];
+    int num_headers = 0;
+    int retries = smf_self()->charging.nchf_retries;
+    int attempt;
+    bool uses_scp = smf_nchf_uses_scp();
+    bool done = false;
 
-    for (attempt = 0; attempt <= retries && !ok; attempt++) {
-        int rc = http_call("POST", url, body, headers, num_headers,
+    memset(res, 0, sizeof(*res));
+    res->unit_rc = 5012;
+    ogs_cpystrn(res->producer, job->producer_id, sizeof(res->producer));
+    ogs_cpystrn(res->apiroot, job->target_apiroot, sizeof(res->apiroot));
+
+    if (!nchf_build_request(job, url, sizeof(url), headers, &num_headers))
+        return false;
+
+    for (attempt = 0; attempt <= retries && !done; attempt++) {
+        http_buf_t resp;
+        long status = 0;
+        int rc = http_call("POST", url, job->body, headers, num_headers,
                 smf_self()->charging.nchf_timeout_ms, &status, &resp);
         if (rc != 0) {
             ogs_warn("[nchf] %s attempt %d: transport failure",
-                    job->type == 1 ? "Create" :
-                    job->type == 2 ? "Update" : "Release", attempt + 1);
+                    job->type == SMF_JOP_CREATE ? "Create" :
+                    job->type == SMF_JOP_UPDATE ? "Update" : "Release",
+                    attempt + 1);
             continue;
         }
-        if (job->type == 3 && (status == 204 || status == 410)) {
-            /* A repeated Release of an already released resource is success. */
-            ok = true;
-            unit_rc = 2001;
-        } else if (job->type == 1 && (status == 201 || status == 403)) {
-            if (status == 201 && resp.location[0]) {
+        res->response_received = true;
+        res->status = status;
+        if (job->type == SMF_JOP_RELEASE &&
+                (status == 204 || status == 410 || status == 200)) {
+            res->unit_rc = 2001;
+            res->success = true;
+            done = true;
+        } else if (job->type == SMF_JOP_CREATE && status == 201) {
+            if (resp.location[0]) {
                 const char *slash = strrchr(resp.location, '/');
-
                 if (slash && slash[1])
-                    ogs_cpystrn(ref, slash + 1, sizeof(ref));
+                    ogs_cpystrn(res->ref, slash + 1, sizeof(res->ref));
             }
             if (resp.producer_id[0])
-                ogs_cpystrn(producer, resp.producer_id, sizeof(producer));
-            unit_rc = parse_grant(resp.data, &granted, &validity,
-                    &final_unit, &unit_rc);
-            ok = true;
-        } else if (job->type == 2 && status == 200) {
+                ogs_cpystrn(res->producer, resp.producer_id,
+                        sizeof(res->producer));
+            res->unit_rc = parse_grant(resp.data, &res->granted,
+                    &res->validity, &res->final_unit, &res->unit_rc);
+            res->success = res->unit_rc == 2001;
+            done = true;
+        } else if (job->type == SMF_JOP_UPDATE && status == 200) {
             if (resp.producer_id[0])
-                ogs_cpystrn(producer, resp.producer_id, sizeof(producer));
-            unit_rc = parse_grant(resp.data, &granted, &validity,
-                    &final_unit, &unit_rc);
-            ok = true;
+                ogs_cpystrn(res->producer, resp.producer_id,
+                        sizeof(res->producer));
+            res->unit_rc = parse_grant(resp.data, &res->granted,
+                    &res->validity, &res->final_unit, &res->unit_rc);
+            res->success = res->unit_rc == 2001;
+            done = true;
         } else if (status == 400 || status == 403 || status == 404 ||
                    status == 410) {
-            /* Deterministic refusal: do not retry. */
-            parse_grant(resp.data, &granted, &validity, &final_unit,
-                    &unit_rc);
-            ok = true;
+            res->unit_rc = parse_grant(resp.data, &res->granted,
+                    &res->validity, &res->final_unit, &res->unit_rc);
+            res->success = false;
+            done = true;
         } else {
-            ogs_warn("[nchf] %s HTTP %ld", job->type == 1 ? "Create" :
-                    job->type == 2 ? "Update" : "Release", status);
+            ogs_warn("[nchf] %s HTTP %ld",
+                    job->type == SMF_JOP_CREATE ? "Create" :
+                    job->type == SMF_JOP_UPDATE ? "Update" : "Release",
+                    status);
         }
         if (resp.data) {
             free(resp.data);
@@ -613,24 +788,600 @@ static void process_job(nchf_job_t *job)
         }
     }
 
-    if (ok && uses_scp && !apiroot[0])
-        (void)discover_chf_apiroot(apiroot, sizeof(apiroot));
+    if (res->success && uses_scp && !res->apiroot[0])
+        (void)discover_chf_apiroot(res->apiroot, sizeof(res->apiroot));
+    return res->response_received;
+}
 
-    if (!ok) {
-        ogs_error("[nchf] %s failed after %d attempt(s)",
-                job->type == 1 ? "Create" :
-                job->type == 2 ? "Update" : "Release", retries + 1);
-        unit_rc = 5012;
-        granted = 0;
-        final_unit = false;
+static const char *nchf_type_name(uint32_t type)
+{
+    switch (type) {
+    case SMF_JOP_CREATE: return "create";
+    case SMF_JOP_UPDATE: return "update";
+    case SMF_JOP_RELEASE: return "release";
+    default: return "op";
+    }
+}
+
+static void nchf_failpoint_type(uint32_t type, const char *suffix)
+{
+    char name[64];
+
+    snprintf(name, sizeof(name), "%s-%s", suffix, nchf_type_name(type));
+    nchf_test_failpoint(name);
+}
+
+static void nchf_finalize_after_release(const char *session_id)
+{
+    smf_journal_op_t *all;
+    size_t count = 0, i;
+
+    if (!session_id || !session_id[0])
+        return;
+    all = smf_charging_journal_get_all(&count);
+    for (i = 0; all && i < count; i++) {
+        smf_journal_op_t *op = &all[i];
+        if (strcmp(op->charging_session_id, session_id))
+            continue;
+        if (op->op_type == SMF_JOP_RELEASE)
+            continue;
+        if (op->state == SMF_JOP_STATE_RESPONSE_RECEIVED ||
+                op->state == SMF_JOP_STATE_RECOVERY_REQUIRED) {
+            op->state = SMF_JOP_STATE_RECOVERY_CLEANED;
+            ogs_cpystrn(op->outcome_note, "session_absent_cleanup_release",
+                    sizeof(op->outcome_note));
+            op->updated_at = (uint64_t)time(NULL);
+            (void)smf_charging_journal_append(op);
+        } else if (op->state == SMF_JOP_STATE_PFCP_APPLIED) {
+            op->state = SMF_JOP_STATE_COMPLETED;
+            op->last_confirmed_seq = op->seq;
+            ogs_cpystrn(op->outcome_note, "completed_before_cleanup_release",
+                    sizeof(op->outcome_note));
+            op->updated_at = (uint64_t)time(NULL);
+            (void)smf_charging_journal_append(op);
+        }
+    }
+    smf_charging_journal_free_ops(all);
+}
+
+static void process_job(nchf_job_t *job)
+{
+    nchf_result_t res, final;
+    ogs_diam_gy_message_t *gy;
+    uint32_t state;
+
+    if (!job)
+        return;
+    if (!job->body)
+        job->body = build_body(job);
+    if (!job->body) {
+        gy = make_gy(job->type, 5012, 0, 0, false);
+        if (gy)
+            deliver(job, gy, job->ref, job->producer_id,
+                    job->target_apiroot, job->seq);
+        return;
     }
 
-    gy = make_gy(job->type, unit_rc == 2001 ? 2001 : 5012,
-            granted, validity, final_unit);
+    if (!nchf_journal_record(job, SMF_JOP_STATE_DISPATCHED, NULL, NULL)) {
+        gy = make_gy(job->type, 5012, 0, 0, false);
+        if (gy)
+            deliver(job, gy, job->ref, job->producer_id,
+                    job->target_apiroot, job->seq);
+        return;
+    }
+    nchf_failpoint_type(job->type, "after-dispatch");
+
+    memset(&res, 0, sizeof(res));
+    res.unit_rc = 5012;
+    if (!nchf_perform_request(job, &res)) {
+        res.success = false;
+        res.response_received = false;
+        res.unit_rc = 5012;
+    }
+    final = res;
+    if (res.response_received)
+        nchf_failpoint_type(job->type, "after-response-unpersisted");
+
+    if (job->type == SMF_JOP_RELEASE) {
+        if (!final.response_received) {
+            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
+            nchf_journal_record(job, state, &final, "release_transport_unknown");
+        } else {
+            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                    &final, NULL);
+            nchf_test_failpoint("after-release-response");
+            if (final.success) {
+                state = SMF_JOP_STATE_COMPLETED;
+                nchf_journal_record(job, state, &final, "release_completed");
+                nchf_finalize_after_release(job->charging_session_id);
+            } else {
+                state = SMF_JOP_STATE_TERMINAL_FAILURE;
+                nchf_journal_record(job, state, &final, "release_rejected");
+            }
+        }
+    } else {
+        if (!final.response_received) {
+            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
+            nchf_journal_record(job, state, &final, "transport_unknown");
+        } else if (!final.success) {
+            state = SMF_JOP_STATE_TERMINAL_FAILURE;
+            nchf_journal_record(job, state, &final, "remote_rejected");
+        } else {
+            state = SMF_JOP_STATE_RESPONSE_RECEIVED;
+            nchf_journal_record(job, state, &final, "response_persisted");
+            nchf_failpoint_type(job->type, "after-response-persisted");
+        }
+    }
+
+    if (final.ref[0])
+        ogs_cpystrn(job->ref, final.ref, sizeof(job->ref));
+    if (final.producer[0])
+        ogs_cpystrn(job->producer_id, final.producer,
+                sizeof(job->producer_id));
+    if (final.apiroot[0])
+        ogs_cpystrn(job->target_apiroot, final.apiroot,
+                sizeof(job->target_apiroot));
+
+    gy = make_gy(job->type, final.unit_rc == 2001 ? 2001 : 5012,
+            final.granted, final.validity, final.final_unit);
     if (gy)
-        deliver(job, gy, job->type == 1 ? ref : job->ref,
-                producer, apiroot, job->seq);
-    cJSON_free(body);
+        deliver(job, gy,
+                job->type == SMF_JOP_CREATE ?
+                    (final.ref[0] ? final.ref : job->ref) : job->ref,
+                final.producer[0] ? final.producer : job->producer_id,
+                final.apiroot[0] ? final.apiroot : job->target_apiroot,
+                job->seq);
+}
+
+static int nchf_op_cmp(const void *a, const void *b)
+{
+    const smf_journal_op_t *oa = a;
+    const smf_journal_op_t *ob = b;
+
+    if (oa->seq < ob->seq)
+        return -1;
+    if (oa->seq > ob->seq)
+        return 1;
+    if (oa->op_type < ob->op_type)
+        return -1;
+    if (oa->op_type > ob->op_type)
+        return 1;
+    return strcmp(oa->op_id, ob->op_id);
+}
+
+static char *nchf_body_strdup(const char *src)
+{
+    size_t len;
+    char *p;
+
+    if (!src)
+        return NULL;
+    len = strlen(src);
+    p = cJSON_malloc(len + 1);
+    if (!p)
+        return NULL;
+    memcpy(p, src, len + 1);
+    return p;
+}
+
+static bool nchf_job_from_op(const smf_journal_op_t *op, nchf_job_t **out)
+{
+    nchf_job_t *job = ogs_calloc(1, sizeof(*job));
+
+    if (!job)
+        return false;
+    job->type = op->op_type;
+    job->psi = (uint8_t)op->psi;
+    ogs_cpystrn(job->dnn, op->dnn, sizeof(job->dnn));
+    ogs_cpystrn(job->ref, op->ref, sizeof(job->ref));
+    ogs_cpystrn(job->producer_id, op->producer_id,
+            sizeof(job->producer_id));
+    ogs_cpystrn(job->target_apiroot, op->target_apiroot,
+            sizeof(job->target_apiroot));
+    ogs_cpystrn(job->api_version,
+            op->api_version[0] ? op->api_version : "v3",
+            sizeof(job->api_version));
+    job->seq = op->seq;
+    job->used = op->used;
+    job->requested = op->requested;
+    job->ul_octets = op->ul_octets;
+    job->dl_octets = op->dl_octets;
+    job->charging_id = op->charging_id;
+    ogs_cpystrn(job->op_id, op->op_id, sizeof(job->op_id));
+    ogs_cpystrn(job->charging_session_id, op->charging_session_id,
+            sizeof(job->charging_session_id));
+    ogs_cpystrn(job->subscriber_ref, op->subscriber_ref,
+            sizeof(job->subscriber_ref));
+    job->body = nchf_body_strdup(op->request_body);
+    job->recovery = true;
+    if (!job->body) {
+        ogs_free(job);
+        return false;
+    }
+    *out = job;
+    return true;
+}
+
+static char *nchf_build_cleanup_release_body(const char *prior_body,
+        uint32_t seq)
+{
+    cJSON *root, *units, *unit, *item;
+    char ts[40];
+    char *out;
+
+    if (!prior_body || !prior_body[0])
+        return NULL;
+    root = cJSON_Parse(prior_body);
+    if (!root)
+        return NULL;
+    nchf_timestamp_text(ts);
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationTimeStamp");
+    cJSON_AddStringToObject(root, "invocationTimeStamp", ts);
+    cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationSequenceNumber");
+    cJSON_AddNumberToObject(root, "invocationSequenceNumber", (double)seq);
+
+    units = cJSON_GetObjectItemCaseSensitive(root, "multipleUnitUsage");
+    unit = cJSON_IsArray(units) ? cJSON_GetArrayItem(units, 0) : NULL;
+    if (!unit) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(unit, "usedUnitContainer");
+    item = cJSON_GetObjectItemCaseSensitive(unit, "requestedUnit");
+    if (item) {
+        cJSON_DeleteItemFromObjectCaseSensitive(item, "totalVolume");
+        cJSON_AddNumberToObject(item, "totalVolume", 0);
+    }
+    out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return out;
+}
+
+static void nchf_append_existing_state(smf_journal_op_t *op,
+        uint32_t state, const char *note)
+{
+    op->state = state;
+    op->updated_at = (uint64_t)time(NULL);
+    if (note)
+        ogs_cpystrn(op->outcome_note, note, sizeof(op->outcome_note));
+    if (!smf_charging_journal_append(op))
+        ogs_error("[journal] recovery state append failed op=%s state=%u",
+                op->op_id, state);
+}
+
+static void process_recovery_session(const char *session_id)
+{
+    smf_journal_op_t *all = NULL, *arr = NULL;
+    size_t all_count = 0, count = 0, i;
+    bool release_done = false;
+    bool transport_failed = false;
+    uint32_t max_seq = 0;
+    char ref[128] = {0};
+    char producer[64] = {0};
+    char apiroot[256] = {0};
+    char prior_body[SMF_JOURNAL_REQUEST_MAX] = {0};
+    char last_dnn[100] = {0};
+    char last_sub_ref[65] = {0};
+    uint32_t last_psi = 0;
+    uint32_t last_charging_id = 0;
+    bool have_resource = false;
+
+    if (!session_id || !session_id[0])
+        return;
+
+    all = smf_charging_journal_get_all(&all_count);
+    if (!all || !all_count) {
+        smf_charging_journal_free_ops(all);
+        return;
+    }
+    arr = calloc(all_count, sizeof(*arr));
+    if (!arr) {
+        smf_charging_journal_free_ops(all);
+        return;
+    }
+    for (i = 0; i < all_count; i++) {
+        if (!strcmp(all[i].charging_session_id, session_id))
+            arr[count++] = all[i];
+    }
+    smf_charging_journal_free_ops(all);
+    if (!count) {
+        free(arr);
+        return;
+    }
+    qsort(arr, count, sizeof(*arr), nchf_op_cmp);
+    ogs_info("[journal] recovering charging session %s ops=%zu",
+            session_id, count);
+
+    for (i = 0; i < count; i++) {
+        smf_journal_op_t *op = &arr[i];
+        nchf_job_t *job = NULL;
+        nchf_result_t res;
+
+        if (op->state == SMF_JOP_STATE_COMPLETED) {
+            if (op->op_type == SMF_JOP_RELEASE)
+                release_done = true;
+            if (op->op_type == SMF_JOP_CREATE ||
+                    op->op_type == SMF_JOP_UPDATE) {
+                if (op->ref[0]) {
+                    have_resource = true;
+                    ogs_cpystrn(ref, op->ref, sizeof(ref));
+                    if (op->producer_id[0])
+                        ogs_cpystrn(producer, op->producer_id,
+                                sizeof(producer));
+                    if (op->target_apiroot[0])
+                        ogs_cpystrn(apiroot, op->target_apiroot,
+                                sizeof(apiroot));
+                    if (op->request_body[0])
+                        ogs_cpystrn(prior_body, op->request_body,
+                                sizeof(prior_body));
+                }
+            }
+            if (op->seq > max_seq)
+                max_seq = op->seq;
+            continue;
+        }
+        if (op->state == SMF_JOP_STATE_TERMINAL_FAILURE ||
+                op->state == SMF_JOP_STATE_RECOVERY_CLEANED) {
+            if (op->op_type == SMF_JOP_RELEASE)
+                release_done = true;
+            if (op->seq > max_seq)
+                max_seq = op->seq;
+            continue;
+        }
+        if (op->seq > max_seq)
+            max_seq = op->seq;
+        if (op->dnn[0])
+            ogs_cpystrn(last_dnn, op->dnn, sizeof(last_dnn));
+        if (op->psi)
+            last_psi = op->psi;
+        if (op->charging_id)
+            last_charging_id = op->charging_id;
+        if (op->subscriber_ref[0])
+            ogs_cpystrn(last_sub_ref, op->subscriber_ref,
+                    sizeof(last_sub_ref));
+
+        if (op->ref[0]) {
+            have_resource = true;
+            ogs_cpystrn(ref, op->ref, sizeof(ref));
+            if (op->producer_id[0])
+                ogs_cpystrn(producer, op->producer_id, sizeof(producer));
+            if (op->target_apiroot[0])
+                ogs_cpystrn(apiroot, op->target_apiroot, sizeof(apiroot));
+            if (op->request_body[0])
+                ogs_cpystrn(prior_body, op->request_body,
+                        sizeof(prior_body));
+        }
+
+        if (op->state == SMF_JOP_STATE_RESPONSE_RECEIVED ||
+                op->state == SMF_JOP_STATE_PFCP_APPLIED) {
+            /* Response persisted; original PDU session is gone after
+             * restart.  Do not reissue it; cleanup Release below closes
+             * the CHF resource. */
+            continue;
+        }
+
+        if (!nchf_job_from_op(op, &job)) {
+            nchf_append_existing_state(op, SMF_JOP_STATE_RECOVERY_REQUIRED,
+                    "recovery_job_build_failed");
+            transport_failed = true;
+            break;
+        }
+        if (!nchf_journal_record(job, SMF_JOP_STATE_DISPATCHED, NULL,
+                    "recovery_dispatch")) {
+            nchf_job_free(job);
+            transport_failed = true;
+            break;
+        }
+        memset(&res, 0, sizeof(res));
+        res.unit_rc = 5012;
+        if (!nchf_perform_request(job, &res)) {
+            res.response_received = false;
+            res.success = false;
+            res.unit_rc = 5012;
+            nchf_journal_record(job, SMF_JOP_STATE_RECOVERY_REQUIRED,
+                    &res, "recovery_transport_unknown");
+            nchf_job_free(job);
+            transport_failed = true;
+            break;
+        }
+        if (job->type == SMF_JOP_RELEASE) {
+            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                    &res, NULL);
+            if (res.success) {
+                nchf_journal_record(job, SMF_JOP_STATE_COMPLETED,
+                        &res, "recovery_release_completed");
+                release_done = true;
+            } else {
+                nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
+                        &res, "recovery_release_rejected");
+                release_done = true;
+            }
+        } else if (res.success) {
+            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                    &res, "recovery_response_persisted");
+            if (res.ref[0]) {
+                have_resource = true;
+                ogs_cpystrn(ref, res.ref, sizeof(ref));
+            }
+            if (res.producer[0])
+                ogs_cpystrn(producer, res.producer, sizeof(producer));
+            if (res.apiroot[0])
+                ogs_cpystrn(apiroot, res.apiroot, sizeof(apiroot));
+            if (op->request_body[0])
+                ogs_cpystrn(prior_body, op->request_body,
+                        sizeof(prior_body));
+        } else {
+            nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
+                    &res, "recovery_remote_rejected");
+        }
+        nchf_job_free(job);
+    }
+    free(arr);
+
+    if (transport_failed) {
+        ogs_warn("[journal] recovery for %s remains pending (transport)",
+                session_id);
+        return;
+    }
+
+    if (have_resource && !release_done) {
+        cJSON *tmp = NULL;
+        nchf_job_t *job = ogs_calloc(1, sizeof(*job));
+        nchf_result_t res;
+        uint32_t new_seq = max_seq + 1;
+        char *body = NULL;
+
+        body = nchf_build_cleanup_release_body(prior_body, new_seq);
+        (void)tmp;
+        if (job && body && ref[0]) {
+            job->type = SMF_JOP_RELEASE;
+            job->psi = (uint8_t)last_psi;
+            ogs_cpystrn(job->dnn, last_dnn, sizeof(job->dnn));
+            job->seq = new_seq;
+            job->used = 0;
+            job->requested = 0;
+            job->charging_id = last_charging_id;
+            ogs_cpystrn(job->subscriber_ref, last_sub_ref,
+                    sizeof(job->subscriber_ref));
+            ogs_cpystrn(job->ref, ref, sizeof(job->ref));
+            ogs_cpystrn(job->producer_id, producer,
+                    sizeof(job->producer_id));
+            ogs_cpystrn(job->target_apiroot, apiroot,
+                    sizeof(job->target_apiroot));
+            ogs_cpystrn(job->api_version, "v3", sizeof(job->api_version));
+            ogs_cpystrn(job->charging_session_id, session_id,
+                    sizeof(job->charging_session_id));
+            nchf_make_op_id(session_id, SMF_JOP_RELEASE, new_seq,
+                    job->op_id);
+            job->body = body;
+            job->recovery = true;
+
+            {
+                smf_journal_op_t op;
+                memset(&op, 0, sizeof(op));
+                op.schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+                ogs_cpystrn(op.op_id, job->op_id, sizeof(op.op_id));
+                op.op_type = SMF_JOP_RELEASE;
+                op.state = SMF_JOP_STATE_PREPARED;
+                ogs_cpystrn(op.charging_session_id, session_id,
+                        sizeof(op.charging_session_id));
+                ogs_cpystrn(op.subscriber_ref, last_sub_ref,
+                        sizeof(op.subscriber_ref));
+                op.psi = last_psi;
+                ogs_cpystrn(op.dnn, last_dnn, sizeof(op.dnn));
+                op.charging_id = last_charging_id;
+                ogs_cpystrn(op.charging_path, "nchf",
+                        sizeof(op.charging_path));
+                ogs_cpystrn(op.session_state, "closing",
+                        sizeof(op.session_state));
+                ogs_cpystrn(op.ref, ref, sizeof(op.ref));
+                ogs_cpystrn(op.producer_id, producer,
+                        sizeof(op.producer_id));
+                ogs_cpystrn(op.target_apiroot, apiroot,
+                        sizeof(op.target_apiroot));
+                ogs_cpystrn(op.api_version, "v3",
+                        sizeof(op.api_version));
+                op.seq = new_seq;
+                op.last_confirmed_seq = max_seq;
+                ogs_cpystrn(op.request_body, body,
+                        sizeof(op.request_body));
+                op.created_at = (uint64_t)time(NULL);
+                op.updated_at = op.created_at;
+                if (smf_charging_journal_append(&op))
+                    nchf_journal_record(job, SMF_JOP_STATE_DISPATCHED,
+                            NULL, "recovery_cleanup_release");
+            }
+            memset(&res, 0, sizeof(res));
+            res.unit_rc = 5012;
+            if (!nchf_perform_request(job, &res)) {
+                res.response_received = false;
+                res.success = false;
+                res.unit_rc = 5012;
+                nchf_journal_record(job, SMF_JOP_STATE_RECOVERY_REQUIRED,
+                        &res, "cleanup_release_transport_unknown");
+                ogs_warn("[journal] cleanup Release for %s remains pending",
+                        session_id);
+                nchf_job_free(job);
+                return;
+            }
+            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                    &res, NULL);
+            if (res.success) {
+                nchf_journal_record(job, SMF_JOP_STATE_COMPLETED,
+                        &res, "cleanup_release_completed");
+                release_done = true;
+            } else {
+                nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
+                        &res, "cleanup_release_rejected");
+            }
+            nchf_job_free(job);
+        } else {
+            if (body)
+                cJSON_free(body);
+            else if (job)
+                ogs_free(job);
+        }
+    }
+
+    /* Finalize response-known operations that could not be applied to PFCP
+     * because the original PDU session no longer exists. */
+    if (release_done) {
+        smf_journal_op_t *all2 = NULL;
+        size_t n2 = 0;
+        all2 = smf_charging_journal_get_all(&n2);
+        for (i = 0; all2 && i < n2; i++) {
+            smf_journal_op_t *op = &all2[i];
+            if (strcmp(op->charging_session_id, session_id))
+                continue;
+            if (op->op_type == SMF_JOP_RELEASE)
+                continue;
+            if (op->state == SMF_JOP_STATE_RESPONSE_RECEIVED) {
+                nchf_append_existing_state(op,
+                        SMF_JOP_STATE_RECOVERY_CLEANED,
+                        "session_absent_cleanup_release");
+            } else if (op->state == SMF_JOP_STATE_PFCP_APPLIED) {
+                nchf_append_existing_state(op, SMF_JOP_STATE_COMPLETED,
+                        "pfcp_applied_before_restart_cleanup_release");
+            }
+        }
+        smf_charging_journal_free_ops(all2);
+    }
+    ogs_info("[journal] recovery finished for %s release_done=%d "
+             "have_resource=%d", session_id, release_done, have_resource);
+}
+
+static void nchf_recovery_add(const char *session_id)
+{
+    size_t i;
+
+    if (!session_id || !session_id[0])
+        return;
+    for (i = 0; i < nchf.recovery_count; i++) {
+        if (!strcmp(nchf.recovery_sessions[i], session_id))
+            return;
+    }
+    if (nchf.recovery_count == nchf.recovery_cap) {
+        size_t ncap = nchf.recovery_cap ? nchf.recovery_cap * 2 : 4;
+        char **n = realloc(nchf.recovery_sessions, ncap * sizeof(*n));
+        if (!n)
+            return;
+        nchf.recovery_sessions = n;
+        nchf.recovery_cap = ncap;
+    }
+    nchf.recovery_sessions[nchf.recovery_count++] = ogs_strdup(session_id);
+}
+
+static void nchf_enqueue_recovery_sessions(void)
+{
+    smf_journal_op_t *ops;
+    size_t count = 0, i;
+
+    ops = smf_charging_journal_get_all(&count);
+    if (!ops)
+        return;
+    for (i = 0; i < count; i++)
+        nchf_recovery_add(ops[i].charging_session_id);
+    smf_charging_journal_free_ops(ops);
 }
 
 static void *nchf_thread(void *data)
@@ -638,23 +1389,39 @@ static void *nchf_thread(void *data)
     (void)data;
 
     for (;;) {
-        nchf_job_t *job;
+        nchf_job_t *job = NULL;
+        char *recovery_session = NULL;
 
         pthread_mutex_lock(&nchf.lock);
-        while (!nchf.stop && !nchf.head)
+        while (!nchf.stop && !nchf.head && nchf.recovery_count == 0)
             pthread_cond_wait(&nchf.cond, &nchf.lock);
-        if (nchf.stop && !nchf.head) {
+        if (nchf.stop && !nchf.head && nchf.recovery_count == 0) {
             pthread_mutex_unlock(&nchf.lock);
             break;
         }
-        job = nchf.head;
-        nchf.head = job->next;
-        if (!nchf.head)
-            nchf.tail = NULL;
+        if (nchf.recovery_count > 0) {
+            recovery_session = nchf.recovery_sessions[0];
+            memmove(&nchf.recovery_sessions[0],
+                    &nchf.recovery_sessions[1],
+                    (nchf.recovery_count - 1) * sizeof(char *));
+            nchf.recovery_count--;
+        } else {
+            job = nchf.head;
+            nchf.head = job->next;
+            if (!nchf.head)
+                nchf.tail = NULL;
+        }
         pthread_mutex_unlock(&nchf.lock);
 
-        process_job(job);
-        ogs_free(job);
+        if (recovery_session) {
+            process_recovery_session(recovery_session);
+            ogs_free(recovery_session);
+            continue;
+        }
+        if (job) {
+            process_job(job);
+            nchf_job_free(job);
+        }
     }
     return NULL;
 }
@@ -675,34 +1442,55 @@ int smf_nchf_init(void)
         snprintf(nchf.nf_instance_id, sizeof(nchf.nf_instance_id),
                 "smf-%08x", (unsigned)time(NULL));
 
+    if (smf_charging_journal_init(smf_self()->charging.journal_dir) != OGS_OK) {
+        ogs_error("[nchf] durable charging journal unavailable [%s]",
+                smf_self()->charging.journal_dir);
+        nchf.enabled = false;
+        return OGS_ERROR;
+    }
+
     pthread_mutex_init(&nchf.lock, NULL);
     pthread_cond_init(&nchf.cond, NULL);
+    nchf_enqueue_recovery_sessions();
     if (pthread_create(&nchf.thread, NULL, nchf_thread, NULL) != 0) {
         ogs_error("[nchf] cannot start the charging worker");
         nchf.enabled = false;
+        smf_charging_journal_fini();
         return OGS_ERROR;
     }
     nchf.running = true;
     ogs_info("[nchf] client enabled: uri=%s scp=%s rating_group=%u "
-             "initial_grant=%llu timeout=%dms retries=%d",
+             "initial_grant=%llu timeout=%dms retries=%d journal=%s",
             smf_self()->charging.nchf_uri,
             smf_self()->charging.nchf_scp_uri,
             smf_self()->charging.nchf_rating_group,
             (unsigned long long)smf_self()->charging.nchf_initial_grant,
             smf_self()->charging.nchf_timeout_ms,
-            smf_self()->charging.nchf_retries);
+            smf_self()->charging.nchf_retries,
+            smf_self()->charging.journal_dir);
     return 0;
 }
 
 void smf_nchf_final(void)
 {
-    if (!nchf.running)
+    size_t i;
+
+    if (!nchf.running) {
+        if (nchf.enabled)
+            smf_charging_journal_fini();
         return;
+    }
     pthread_mutex_lock(&nchf.lock);
     nchf.stop = true;
     pthread_cond_broadcast(&nchf.cond);
     pthread_mutex_unlock(&nchf.lock);
     pthread_join(nchf.thread, NULL);
+    for (i = 0; i < nchf.recovery_count; i++)
+        ogs_free(nchf.recovery_sessions[i]);
+    ogs_free(nchf.recovery_sessions);
+    nchf.recovery_sessions = NULL;
+    nchf.recovery_count = nchf.recovery_cap = 0;
+    smf_charging_journal_fini();
     pthread_mutex_destroy(&nchf.lock);
     pthread_cond_destroy(&nchf.cond);
     nchf.running = false;
@@ -734,12 +1522,25 @@ bool smf_sess_uses_nchf(smf_sess_t *sess)
     return sess->nchf.selected;
 }
 
+static void nchf_deliver_failure(nchf_job_t *job)
+{
+    ogs_diam_gy_message_t *gy;
+
+    if (!job)
+        return;
+    gy = make_gy(job->type, 5012, 0, 0, false);
+    if (gy)
+        deliver(job, gy, job->ref, job->producer_id,
+                job->target_apiroot, job->seq);
+}
+
 void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         uint32_t cc_request_type)
 {
     nchf_job_t *job;
     smf_ue_t *smf_ue;
-    uint64_t ul, dl, cur, used = 0;
+    uint64_t ul = 0, dl = 0, cur, used = 0;
+    bool update_report = false;
 
     if (!sess || !nchf.enabled)
         return;
@@ -757,7 +1558,6 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
     }
     job->sess_id = sess->id;
     job->xact_id = xact_id;
-    job->type = cc_request_type;
     job->psi = sess->psi;
     ogs_cpystrn(job->imsi, smf_ue->imsi_bcd, sizeof(job->imsi));
     ogs_cpystrn(job->dnn, sess->session.name, sizeof(job->dnn));
@@ -765,6 +1565,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
             sizeof(job->producer_id));
     ogs_cpystrn(job->target_apiroot, sess->nchf.target_apiroot,
             sizeof(job->target_apiroot));
+    ogs_cpystrn(job->api_version, "v3", sizeof(job->api_version));
 
     if (sess->nchf.charging_id == 0)
         sess->nchf.charging_id = (uint32_t)(sess->smf_n4_seid ^
@@ -773,14 +1574,13 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         sess->nchf.charging_id = sess->psi + 1;
     job->charging_id = sess->nchf.charging_id;
 
-    {
-        time_t now = time(NULL);
-        struct tm tm;
-
-        gmtime_r(&now, &tm);
-        strftime(job->timestamp, sizeof(job->timestamp),
-                "%Y-%m-%dT%H:%M:%SZ", &tm);
-    }
+    if (!sess->nchf.session_id[0])
+        nchf_make_session_id(sess, smf_ue->imsi_bcd,
+                sess->nchf.session_id);
+    ogs_cpystrn(job->charging_session_id, sess->nchf.session_id,
+            sizeof(job->charging_session_id));
+    nchf_hash_hex(smf_ue->imsi_bcd, job->subscriber_ref);
+    nchf_timestamp_text(job->timestamp);
 
     if (cc_request_type == OGS_DIAM_GY_CC_REQUEST_TYPE_INITIAL_REQUEST) {
         if (sess->nchf.create_sent || sess->nchf.created) {
@@ -788,11 +1588,12 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
             ogs_free(job);
             return;
         }
+        job->type = SMF_JOP_CREATE;
         job->seq = 0;
         job->used = 0;
         job->requested = smf_self()->charging.nchf_initial_grant;
-        sess->nchf.create_sent = true;
-        sess->nchf.create_pending = true;
+        job->ul_octets = sess->gy.ul_octets;
+        job->dl_octets = sess->gy.dl_octets;
     } else if (cc_request_type == OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
         if (!sess->nchf.created || sess->nchf.update_pending ||
                 sess->nchf.release_pending || sess->nchf.released) {
@@ -803,7 +1604,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
             ogs_free(job);
             return;
         }
-        sess->nchf.update_pending = true;
+        job->type = SMF_JOP_UPDATE;
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
         cur = ul + dl;
@@ -813,10 +1614,11 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
                           sess->gy.last_report.dl_octets);
         else
             used = 0;
-        sess->gy.last_report.ul_octets = ul;
-        sess->gy.last_report.dl_octets = dl;
+        update_report = true;
+        job->ul_octets = ul;
+        job->dl_octets = dl;
         job->used = used;
-        job->seq = ++sess->nchf.seq;
+        job->seq = sess->nchf.seq + 1;
         job->requested = 0;
         ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
     } else {
@@ -830,7 +1632,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
             ogs_free(job);
             return;
         }
-        sess->nchf.release_pending = true;
+        job->type = SMF_JOP_RELEASE;
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
         cur = ul + dl;
@@ -840,12 +1642,52 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
                           sess->gy.last_report.dl_octets);
         else
             used = 0;
-        sess->gy.last_report.ul_octets = ul;
-        sess->gy.last_report.dl_octets = dl;
+        update_report = true;
+        job->ul_octets = ul;
+        job->dl_octets = dl;
         job->used = used;
-        job->seq = ++sess->nchf.seq;
+        job->seq = sess->nchf.seq + 1;
         job->requested = 0;
         ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
+    }
+
+    nchf_make_op_id(job->charging_session_id, job->type, job->seq,
+            job->op_id);
+    job->body = build_body(job);
+    if (!job->body) {
+        ogs_error("[nchf] cannot build request body psi=%u", sess->psi);
+        nchf_deliver_failure(job);
+        nchf_job_free(job);
+        return;
+    }
+
+    /* PREPARED must be durable before dispatch or counter reset. */
+    if (!nchf_journal_record(job, SMF_JOP_STATE_PREPARED, NULL,
+                "prepared")) {
+        ogs_error("[nchf] cannot persist PREPARED op=%s", job->op_id);
+        nchf_deliver_failure(job);
+        nchf_job_free(job);
+        return;
+    }
+    nchf_failpoint_type(job->type, "before-dispatch");
+
+    if (job->type == SMF_JOP_CREATE) {
+        sess->nchf.create_sent = true;
+        sess->nchf.create_pending = true;
+    } else if (job->type == SMF_JOP_UPDATE) {
+        sess->nchf.update_pending = true;
+        sess->nchf.seq = job->seq;
+        if (update_report) {
+            sess->gy.last_report.ul_octets = ul;
+            sess->gy.last_report.dl_octets = dl;
+        }
+    } else {
+        sess->nchf.release_pending = true;
+        sess->nchf.seq = job->seq;
+        if (update_report) {
+            sess->gy.last_report.ul_octets = ul;
+            sess->gy.last_report.dl_octets = dl;
+        }
     }
 
     pthread_mutex_lock(&nchf.lock);
@@ -857,11 +1699,11 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
     pthread_cond_signal(&nchf.cond);
     pthread_mutex_unlock(&nchf.lock);
 
-    ogs_info("[nchf] %s queued: psi=%u seq=%u used=%llu requested=%llu",
-            cc_request_type == 1 ? "Create" :
-            cc_request_type == 2 ? "Update" : "Release",
+    ogs_info("[nchf] %s queued: psi=%u seq=%u used=%llu requested=%llu op=%s",
+            job->type == SMF_JOP_CREATE ? "Create" :
+            job->type == SMF_JOP_UPDATE ? "Update" : "Release",
             sess->psi, job->seq, (unsigned long long)used,
-            (unsigned long long)job->requested);
+            (unsigned long long)job->requested, job->op_id);
 }
 
 bool smf_nchf_start_release(smf_sess_t *sess)
@@ -913,4 +1755,88 @@ void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
                 sizeof(sess->nchf.target_apiroot));
     if (msg->seq > sess->nchf.seq)
         sess->nchf.seq = msg->seq;
+    if (msg->op_id[0] && msg->gy_message &&
+            msg->gy_message->result_code == ER_DIAMETER_SUCCESS &&
+            msg->gy_message->cca.result_code == 2001 &&
+            msg->gy_message->cc_request_type !=
+                OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST)
+        ogs_cpystrn(sess->nchf.pending_op_id, msg->op_id,
+                sizeof(sess->nchf.pending_op_id));
+    if (msg->gy_message) {
+        sess->nchf.last_granted =
+            msg->gy_message->cca.granted.cc_total_octets_present ?
+                msg->gy_message->cca.granted.cc_total_octets : 0;
+        sess->nchf.last_validity = msg->gy_message->cca.validity_time;
+        sess->nchf.last_final_unit =
+            msg->gy_message->cca.final.cc_final_action_present;
+        sess->nchf.last_result_code = msg->gy_message->cca.result_code;
+    }
+}
+
+void smf_nchf_on_pfcp_result(smf_sess_t *sess, bool success)
+{
+    smf_journal_op_t op;
+    smf_bearer_t *bearer;
+
+    if (!sess || !sess->nchf.pending_op_id[0])
+        return;
+    if (!smf_charging_journal_get(sess->nchf.pending_op_id, &op)) {
+        sess->nchf.pending_op_id[0] = '\0';
+        return;
+    }
+    if (op.state == SMF_JOP_STATE_COMPLETED ||
+            op.state == SMF_JOP_STATE_TERMINAL_FAILURE ||
+            op.state == SMF_JOP_STATE_RECOVERY_CLEANED) {
+        /* Release finality: a late PFCP callback must not reopen a closed
+         * or recovery-finalized operation. */
+        sess->nchf.pending_op_id[0] = '\0';
+        return;
+    }
+    op.updated_at = (uint64_t)time(NULL);
+    if (success) {
+        bearer = smf_default_bearer_in_sess(sess);
+        if (bearer && bearer->urr)
+            op.urr_id = bearer->urr->id;
+        op.state = SMF_JOP_STATE_PFCP_APPLIED;
+        op.pfcp_applied = true;
+        op.last_confirmed_seq = op.seq;
+        ogs_cpystrn(op.outcome_note, success ? "pfcp_applied" :
+                "pfcp_failed", sizeof(op.outcome_note));
+        (void)smf_charging_journal_append(&op);
+        {
+            char fp[64];
+            snprintf(fp, sizeof(fp), "after-pfcp-applied-%s",
+                    op.op_type == SMF_JOP_CREATE ? "create" :
+                    op.op_type == SMF_JOP_UPDATE ? "update" : "release");
+            nchf_test_failpoint(fp);
+        }
+        op.state = SMF_JOP_STATE_COMPLETED;
+        op.updated_at = (uint64_t)time(NULL);
+        ogs_cpystrn(op.outcome_note, "completed",
+                sizeof(op.outcome_note));
+        (void)smf_charging_journal_append(&op);
+    } else {
+        op.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+        op.pfcp_applied = false;
+        ogs_cpystrn(op.outcome_note, "pfcp_apply_failed",
+                sizeof(op.outcome_note));
+        (void)smf_charging_journal_append(&op);
+    }
+    sess->nchf.pending_op_id[0] = '\0';
+}
+
+void smf_nchf_detached_cleanup(const char *op_id)
+{
+    smf_journal_op_t op;
+
+    if (!op_id || !nchf.running)
+        return;
+    if (!smf_charging_journal_get(op_id, &op))
+        return;
+    if (op.op_type == SMF_JOP_RELEASE || !op.charging_session_id[0])
+        return;
+    pthread_mutex_lock(&nchf.lock);
+    nchf_recovery_add(op.charging_session_id);
+    pthread_cond_signal(&nchf.cond);
+    pthread_mutex_unlock(&nchf.lock);
 }

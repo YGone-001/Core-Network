@@ -7,6 +7,7 @@
 #include "sbi-path.h"
 #include "ngap-path.h"
 #include "fd-path.h"
+#include "nchf.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -376,6 +377,8 @@ void smf_5gc_n4_handle_session_modification_response(
                     stream, status, strerror, NULL);
         ogs_error("%s", strerror);
         ogs_free(strerror);
+        if (sess && (flags & OGS_PFCP_MODIFY_URR))
+            smf_nchf_on_pfcp_result(sess, false);
         return;
     }
 
@@ -385,8 +388,10 @@ void smf_5gc_n4_handle_session_modification_response(
      * OGS_PFCP_MODIFY_URR: modification response was triggered by a PFCP
      * Session Report Request (Nchf Update) and has no N1/N2 follow-up.
      */
-    if (flags & OGS_PFCP_MODIFY_URR)
+    if (flags & OGS_PFCP_MODIFY_URR) {
+        smf_nchf_on_pfcp_result(sess, true);
         return;
+    }
 
     if (sess->local_ul_addr == NULL && sess->local_ul_addr6 == NULL) {
         if (stream)

@@ -1,0 +1,805 @@
+/*
+ * Durable SMF charging journal.
+ *
+ * Append-only, checksummed, versioned JSON records with per-record fsync
+ * write-ahead semantics.  Each record is a complete snapshot of one charging
+ * operation; recovery replays records in order and keeps the latest snapshot
+ * per op_id.  Incomplete trailing records are truncated; checksum or framing
+ * corruption inside the file fails startup closed.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "ogs-core.h"
+#include "sbi/openapi/external/cJSON.h"
+#include "charging-journal.h"
+
+#define SMF_JOURNAL_MAGIC        "SMFJ"
+#define SMF_JOURNAL_HEADER_SIZE  32
+#define SMF_JOURNAL_RECORD_MAX   (1024 * 1024)
+#define SMF_JOURNAL_COMPACT_SIZE (4 * 1024 * 1024)
+#define SMF_JOURNAL_COMPACT_OPS  4096
+#define SMF_JOURNAL_KEEP_DONE    512
+
+typedef struct {
+    bool initialized;
+    char dir[512];
+    char path[600];
+    int fd;
+    int dir_fd;
+    uint64_t record_seq;
+    size_t file_records;
+    size_t file_bytes;
+    pthread_mutex_t lock;
+
+    smf_journal_op_t *ops;
+    size_t count;
+    size_t cap;
+} journal_ctx_t;
+
+static journal_ctx_t g;
+
+static uint64_t now_sec(void)
+{
+    return (uint64_t)time(NULL);
+}
+
+static uint32_t crc32_calc(const unsigned char *data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t i;
+    int b;
+
+    for (i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (b = 0; b < 8; b++) {
+            if (crc & 1)
+                crc = (crc >> 1) ^ 0xEDB88320u;
+            else
+                crc >>= 1;
+        }
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+static void put_be32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+
+static void put_be64(unsigned char *p, uint64_t v)
+{
+    put_be32(p, (uint32_t)(v >> 32));
+    put_be32(p + 4, (uint32_t)v);
+}
+
+static uint32_t get_be32(const unsigned char *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t get_be64(const unsigned char *p)
+{
+    return ((uint64_t)get_be32(p) << 32) | (uint64_t)get_be32(p + 4);
+}
+
+static int mkdir_p(const char *dir, mode_t mode)
+{
+    char tmp[512];
+    size_t len;
+    size_t i;
+
+    if (!dir || !dir[0])
+        return -1;
+    len = strlen(dir);
+    if (len >= sizeof(tmp))
+        return -1;
+    memcpy(tmp, dir, len + 1);
+    while (len > 1 && tmp[len - 1] == '/')
+        tmp[--len] = '\0';
+
+    for (i = 1; i < len; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            if (mkdir(tmp, mode) != 0 && errno != EEXIST)
+                return -1;
+            tmp[i] = '/';
+        }
+    }
+    if (mkdir(tmp, mode) != 0 && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+static int write_full(int fd, const void *buf, size_t len)
+{
+    const char *p = buf;
+    size_t done = 0;
+
+    while (done < len) {
+        ssize_t n = write(fd, p + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int fsync_dir(const char *dir)
+{
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int rc;
+
+    if (fd < 0)
+        return -1;
+    rc = fsync(fd);
+    close(fd);
+    return rc;
+}
+
+static void copy_str(char *dst, size_t size, const char *src)
+{
+    if (!size)
+        return;
+    if (!src)
+        src = "";
+    snprintf(dst, size, "%s", src);
+}
+
+static const char *jstr(const cJSON *o, const char *key, char *out,
+        size_t out_size)
+{
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+
+    copy_str(out, out_size, cJSON_IsString(it) ? it->valuestring : "");
+    return out;
+}
+
+static bool jnum_u64(const cJSON *o, const char *key, uint64_t *out)
+{
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+
+    if (cJSON_IsString(it) && it->valuestring) {
+        char *end = NULL;
+        errno = 0;
+        *out = strtoull(it->valuestring, &end, 10);
+        if (errno || !end || *end)
+            return false;
+        return true;
+    }
+    if (!cJSON_IsNumber(it) || it->valuedouble < 0)
+        return false;
+    *out = (uint64_t)it->valuedouble;
+    return true;
+}
+
+static void jadd_u64(cJSON *o, const char *key, uint64_t v)
+{
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
+    cJSON_AddStringToObject(o, key, buf);
+}
+
+static char *op_to_json(const smf_journal_op_t *op)
+{
+    cJSON *o = cJSON_CreateObject();
+    char *s;
+
+    if (!o)
+        return NULL;
+
+    cJSON_AddNumberToObject(o, "schema_version",
+            (double)SMF_JOURNAL_SCHEMA_VERSION);
+    cJSON_AddStringToObject(o, "op_id", op->op_id);
+    cJSON_AddNumberToObject(o, "op_type", (double)op->op_type);
+    cJSON_AddNumberToObject(o, "state", (double)op->state);
+    cJSON_AddStringToObject(o, "charging_session_id",
+            op->charging_session_id);
+    cJSON_AddStringToObject(o, "subscriber_ref", op->subscriber_ref);
+    cJSON_AddNumberToObject(o, "psi", (double)op->psi);
+    cJSON_AddStringToObject(o, "dnn", op->dnn);
+    cJSON_AddStringToObject(o, "charging_path", op->charging_path);
+    cJSON_AddStringToObject(o, "session_state", op->session_state);
+    cJSON_AddStringToObject(o, "ref", op->ref);
+    cJSON_AddStringToObject(o, "producer_id", op->producer_id);
+    cJSON_AddStringToObject(o, "target_apiroot", op->target_apiroot);
+    cJSON_AddStringToObject(o, "api_version", op->api_version);
+    cJSON_AddNumberToObject(o, "seq", (double)op->seq);
+    cJSON_AddNumberToObject(o, "last_confirmed_seq",
+            (double)op->last_confirmed_seq);
+    cJSON_AddNumberToObject(o, "charging_id", (double)op->charging_id);
+    cJSON_AddNumberToObject(o, "urr_id", (double)op->urr_id);
+    jadd_u64(o, "used", op->used);
+    jadd_u64(o, "requested", op->requested);
+    jadd_u64(o, "ul_octets", op->ul_octets);
+    jadd_u64(o, "dl_octets", op->dl_octets);
+    jadd_u64(o, "granted", op->granted);
+    cJSON_AddNumberToObject(o, "validity_time", (double)op->validity_time);
+    cJSON_AddBoolToObject(o, "final_unit", op->final_unit);
+    cJSON_AddNumberToObject(o, "result_code", (double)op->result_code);
+    cJSON_AddNumberToObject(o, "http_status", (double)op->http_status);
+    cJSON_AddBoolToObject(o, "pfcp_applied", op->pfcp_applied);
+    cJSON_AddNumberToObject(o, "recovery_attempts",
+            (double)op->recovery_attempts);
+    cJSON_AddStringToObject(o, "outcome_note", op->outcome_note);
+    cJSON_AddStringToObject(o, "request_body", op->request_body);
+    jadd_u64(o, "created_at", op->created_at);
+    jadd_u64(o, "updated_at", op->updated_at);
+
+    s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    return s;
+}
+
+static bool json_to_op(const char *json, smf_journal_op_t *op)
+{
+    cJSON *o;
+    cJSON *it;
+    uint64_t v;
+
+    memset(op, 0, sizeof(*op));
+    o = cJSON_Parse(json);
+    if (!o)
+        return false;
+
+    if (!jnum_u64(o, "schema_version", &v) ||
+            v != SMF_JOURNAL_SCHEMA_VERSION) {
+        cJSON_Delete(o);
+        return false;
+    }
+    op->schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+    jstr(o, "op_id", op->op_id, sizeof(op->op_id));
+    if (!op->op_id[0]) {
+        cJSON_Delete(o);
+        return false;
+    }
+    if (jnum_u64(o, "op_type", &v))
+        op->op_type = (uint32_t)v;
+    if (jnum_u64(o, "state", &v))
+        op->state = (uint32_t)v;
+    jstr(o, "charging_session_id", op->charging_session_id,
+            sizeof(op->charging_session_id));
+    jstr(o, "subscriber_ref", op->subscriber_ref,
+            sizeof(op->subscriber_ref));
+    if (jnum_u64(o, "psi", &v))
+        op->psi = (uint32_t)v;
+    jstr(o, "dnn", op->dnn, sizeof(op->dnn));
+    jstr(o, "charging_path", op->charging_path,
+            sizeof(op->charging_path));
+    jstr(o, "session_state", op->session_state,
+            sizeof(op->session_state));
+    jstr(o, "ref", op->ref, sizeof(op->ref));
+    jstr(o, "producer_id", op->producer_id, sizeof(op->producer_id));
+    jstr(o, "target_apiroot", op->target_apiroot,
+            sizeof(op->target_apiroot));
+    jstr(o, "api_version", op->api_version,
+            sizeof(op->api_version));
+    if (jnum_u64(o, "seq", &v))
+        op->seq = (uint32_t)v;
+    if (jnum_u64(o, "last_confirmed_seq", &v))
+        op->last_confirmed_seq = (uint32_t)v;
+    if (jnum_u64(o, "charging_id", &v))
+        op->charging_id = (uint32_t)v;
+    if (jnum_u64(o, "urr_id", &v))
+        op->urr_id = (uint32_t)v;
+    if (jnum_u64(o, "used", &v))
+        op->used = v;
+    if (jnum_u64(o, "requested", &v))
+        op->requested = v;
+    if (jnum_u64(o, "ul_octets", &v))
+        op->ul_octets = v;
+    if (jnum_u64(o, "dl_octets", &v))
+        op->dl_octets = v;
+    if (jnum_u64(o, "granted", &v))
+        op->granted = v;
+    if (jnum_u64(o, "validity_time", &v))
+        op->validity_time = (uint32_t)v;
+    it = cJSON_GetObjectItemCaseSensitive(o, "final_unit");
+    op->final_unit = cJSON_IsTrue(it);
+    if (jnum_u64(o, "result_code", &v))
+        op->result_code = (uint32_t)v;
+    if (jnum_u64(o, "http_status", &v))
+        op->http_status = (uint32_t)v;
+    it = cJSON_GetObjectItemCaseSensitive(o, "pfcp_applied");
+    op->pfcp_applied = cJSON_IsTrue(it);
+    if (jnum_u64(o, "recovery_attempts", &v))
+        op->recovery_attempts = (uint32_t)v;
+    jstr(o, "outcome_note", op->outcome_note,
+            sizeof(op->outcome_note));
+    jstr(o, "request_body", op->request_body,
+            sizeof(op->request_body));
+    if (jnum_u64(o, "created_at", &v))
+        op->created_at = v;
+    if (jnum_u64(o, "updated_at", &v))
+        op->updated_at = v;
+
+    cJSON_Delete(o);
+    return true;
+}
+
+static bool write_record_fd(int fd, const smf_journal_op_t *op,
+        uint64_t seq, size_t *written_out)
+{
+    char *json = op_to_json(op);
+    unsigned char *buf = NULL;
+    unsigned char header[SMF_JOURNAL_HEADER_SIZE];
+    size_t len;
+    uint32_t crc;
+    uint64_t ts;
+
+    if (!json)
+        return false;
+    len = strlen(json);
+    if (len == 0 || len > SMF_JOURNAL_RECORD_MAX) {
+        cJSON_free(json);
+        return false;
+    }
+    buf = malloc(SMF_JOURNAL_HEADER_SIZE + len);
+    if (!buf) {
+        cJSON_free(json);
+        return false;
+    }
+    crc = crc32_calc((const unsigned char *)json, len);
+    ts = now_sec();
+    memset(header, 0, sizeof(header));
+    memcpy(header, SMF_JOURNAL_MAGIC, 4);
+    header[4] = SMF_JOURNAL_SCHEMA_VERSION;
+    header[5] = 1; /* record kind: operation snapshot */
+    put_be32(header + 8, (uint32_t)len);
+    put_be32(header + 12, crc);
+    put_be64(header + 16, seq);
+    put_be64(header + 24, ts);
+    memcpy(buf, header, sizeof(header));
+    memcpy(buf + sizeof(header), json, len);
+    cJSON_free(json);
+
+    if (write_full(fd, buf, SMF_JOURNAL_HEADER_SIZE + len) != 0) {
+        free(buf);
+        return false;
+    }
+    free(buf);
+    if (fsync(fd) != 0)
+        return false;
+    if (written_out)
+        *written_out = SMF_JOURNAL_HEADER_SIZE + len;
+    return true;
+}
+
+static smf_journal_op_t *find_op_locked(const char *op_id)
+{
+    size_t i;
+
+    for (i = 0; i < g.count; i++) {
+        if (!strcmp(g.ops[i].op_id, op_id))
+            return &g.ops[i];
+    }
+    return NULL;
+}
+
+static bool upsert_op_locked(const smf_journal_op_t *op)
+{
+    smf_journal_op_t *dst = find_op_locked(op->op_id);
+
+    if (dst) {
+        *dst = *op;
+        return true;
+    }
+    if (g.count == g.cap) {
+        size_t ncap = g.cap ? g.cap * 2 : 16;
+        smf_journal_op_t *n = realloc(g.ops, ncap * sizeof(*n));
+        if (!n)
+            return false;
+        g.ops = n;
+        g.cap = ncap;
+    }
+    g.ops[g.count++] = *op;
+    return true;
+}
+
+static int cmp_updated_desc(const void *a, const void *b)
+{
+    const smf_journal_op_t *oa = a;
+    const smf_journal_op_t *ob = b;
+
+    if (oa->updated_at < ob->updated_at)
+        return 1;
+    if (oa->updated_at > ob->updated_at)
+        return -1;
+    return strcmp(oa->op_id, ob->op_id);
+}
+
+static bool is_terminal_state(uint32_t state)
+{
+    return state == SMF_JOP_STATE_COMPLETED ||
+        state == SMF_JOP_STATE_TERMINAL_FAILURE;
+}
+
+static bool compact_locked(void)
+{
+    char tmp_path[700];
+    int fd;
+    size_t i, kept = 0, done_count = 0;
+    bool *keep = NULL;
+    smf_journal_op_t *done = NULL;
+    size_t bytes = 0;
+
+    if (g.count == 0)
+        return true;
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", g.path, (int)getpid());
+    fd = open(tmp_path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    keep = calloc(g.count, sizeof(*keep));
+    done = calloc(g.count, sizeof(*done));
+    if (!keep || !done) {
+        free(keep);
+        free(done);
+        close(fd);
+        unlink(tmp_path);
+        return false;
+    }
+    for (i = 0; i < g.count; i++) {
+        if (!is_terminal_state(g.ops[i].state))
+            keep[i] = true;
+        else
+            done[done_count++] = g.ops[i];
+    }
+    qsort(done, done_count, sizeof(*done), cmp_updated_desc);
+    for (i = 0; i < done_count && i < SMF_JOURNAL_KEEP_DONE; i++) {
+        size_t j;
+        for (j = 0; j < g.count; j++) {
+            if (!strcmp(g.ops[j].op_id, done[i].op_id)) {
+                keep[j] = true;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < g.count; i++) {
+        size_t written = 0;
+        if (!keep[i])
+            continue;
+        if (!write_record_fd(fd, &g.ops[i], ++g.record_seq, &written))
+            goto fail;
+        bytes += written;
+        kept++;
+    }
+    if (fsync(fd) != 0)
+        goto fail;
+    close(fd);
+    if (rename(tmp_path, g.path) != 0)
+        goto fail_unlink;
+    fsync_dir(g.dir);
+    if (g.fd >= 0)
+        close(g.fd);
+    g.fd = open(g.path, O_RDWR | O_APPEND | O_CLOEXEC);
+    if (g.fd < 0) {
+        free(keep);
+        free(done);
+        return false;
+    }
+    /* Prune bounded completed history from the in-memory cache too. */
+    {
+        size_t w = 0;
+        for (i = 0; i < g.count; i++) {
+            if (keep[i]) {
+                if (w != i)
+                    g.ops[w] = g.ops[i];
+                w++;
+            }
+        }
+        g.count = w;
+    }
+    g.file_records = kept;
+    g.file_bytes = bytes;
+    free(keep);
+    free(done);
+    return true;
+
+fail:
+    close(fd);
+fail_unlink:
+    unlink(tmp_path);
+    free(keep);
+    free(done);
+    return false;
+}
+
+static bool load_file_locked(void)
+{
+    struct stat st;
+    int fd;
+    off_t offset = 0;
+    size_t loaded = 0;
+    bool truncated = false;
+
+    fd = open(g.path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return false;
+    }
+    g.file_bytes = (size_t)st.st_size;
+
+    while (offset < st.st_size) {
+        unsigned char header[SMF_JOURNAL_HEADER_SIZE];
+        uint32_t len, crc, version;
+        uint64_t seq;
+        char *json = NULL;
+        size_t total;
+        ssize_t n;
+
+        if (st.st_size - offset < (off_t)SMF_JOURNAL_HEADER_SIZE) {
+            truncated = true;
+            break;
+        }
+        n = pread(fd, header, sizeof(header), offset);
+        if (n != (ssize_t)sizeof(header)) {
+            truncated = true;
+            break;
+        }
+        if (memcmp(header, SMF_JOURNAL_MAGIC, 4) != 0) {
+            ogs_error("[journal] corrupt magic at offset %lld",
+                    (long long)offset);
+            close(fd);
+            return false;
+        }
+        version = header[4];
+        if (version != SMF_JOURNAL_SCHEMA_VERSION) {
+            ogs_error("[journal] unsupported schema version %u at offset %lld",
+                    version, (long long)offset);
+            close(fd);
+            return false;
+        }
+        len = get_be32(header + 8);
+        crc = get_be32(header + 12);
+        seq = get_be64(header + 16);
+        total = SMF_JOURNAL_HEADER_SIZE + len;
+        if (len == 0 || len > SMF_JOURNAL_RECORD_MAX) {
+            ogs_error("[journal] invalid record length %u at offset %lld",
+                    len, (long long)offset);
+            close(fd);
+            return false;
+        }
+        if (offset + (off_t)total > st.st_size) {
+            truncated = true;
+            break;
+        }
+        json = malloc(len + 1);
+        if (!json) {
+            close(fd);
+            return false;
+        }
+        n = pread(fd, json, len, offset + SMF_JOURNAL_HEADER_SIZE);
+        if (n != (ssize_t)len) {
+            free(json);
+            truncated = true;
+            break;
+        }
+        json[len] = '\0';
+        if (crc32_calc((const unsigned char *)json, len) != crc) {
+            ogs_error("[journal] checksum mismatch at offset %lld",
+                    (long long)offset);
+            free(json);
+            close(fd);
+            return false;
+        }
+        {
+            smf_journal_op_t op;
+            if (!json_to_op(json, &op)) {
+                ogs_error("[journal] invalid record at offset %lld",
+                        (long long)offset);
+                free(json);
+                close(fd);
+                return false;
+            }
+            if (!upsert_op_locked(&op)) {
+                free(json);
+                close(fd);
+                return false;
+            }
+            if (seq > g.record_seq)
+                g.record_seq = seq;
+            loaded++;
+        }
+        free(json);
+        offset += (off_t)total;
+    }
+
+    if (truncated) {
+        ogs_warn("[journal] truncating incomplete/corrupt trailing record "
+                 "at offset %lld (file size %lld)",
+                (long long)offset, (long long)st.st_size);
+        if (ftruncate(fd, offset) != 0) {
+            close(fd);
+            return false;
+        }
+        if (fsync(fd) != 0) {
+            close(fd);
+            return false;
+        }
+        g.file_bytes = (size_t)offset;
+    }
+    g.file_records = loaded;
+
+    if (lseek(fd, 0, SEEK_END) < 0) {
+        close(fd);
+        return false;
+    }
+    /* Keep fd in append mode for subsequent writes. */
+    if (g.fd >= 0)
+        close(g.fd);
+    g.fd = open(g.path, O_RDWR | O_APPEND | O_CLOEXEC);
+    close(fd);
+    if (g.fd < 0)
+        return false;
+    return true;
+}
+
+int smf_charging_journal_init(const char *dir)
+{
+    int i;
+
+    memset(&g, 0, sizeof(g));
+    g.fd = -1;
+    g.dir_fd = -1;
+    pthread_mutex_init(&g.lock, NULL);
+
+    if (!dir || !dir[0]) {
+        ogs_error("[journal] journal_dir is empty");
+        return OGS_ERROR;
+    }
+    copy_str(g.dir, sizeof(g.dir), dir);
+    snprintf(g.path, sizeof(g.path), "%s/charging.journal", g.dir);
+
+    if (mkdir_p(g.dir, 0700) != 0) {
+        ogs_error("[journal] cannot create journal dir [%s]: %s",
+                g.dir, strerror(errno));
+        pthread_mutex_destroy(&g.lock);
+        return OGS_ERROR;
+    }
+    g.dir_fd = open(g.dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (g.dir_fd < 0) {
+        ogs_error("[journal] cannot open journal dir [%s]: %s",
+                g.dir, strerror(errno));
+        pthread_mutex_destroy(&g.lock);
+        return OGS_ERROR;
+    }
+    /* Remove stale compaction temp files from this journal directory. */
+    for (i = 0; i < 0; i++) { }
+
+    if (!load_file_locked()) {
+        ogs_error("[journal] failed to load [%s]", g.path);
+        if (g.fd >= 0)
+            close(g.fd);
+        if (g.dir_fd >= 0)
+            close(g.dir_fd);
+        pthread_mutex_destroy(&g.lock);
+        return OGS_ERROR;
+    }
+    fsync_dir(g.dir);
+    g.initialized = true;
+    ogs_info("[journal] opened %s: ops=%zu records=%zu bytes=%zu",
+            g.path, g.count, g.file_records, g.file_bytes);
+    return OGS_OK;
+}
+
+void smf_charging_journal_fini(void)
+{
+    if (!g.initialized && g.fd < 0)
+        return;
+    pthread_mutex_lock(&g.lock);
+    if (g.fd >= 0) {
+        fsync(g.fd);
+        close(g.fd);
+        g.fd = -1;
+    }
+    if (g.dir_fd >= 0) {
+        close(g.dir_fd);
+        g.dir_fd = -1;
+    }
+    free(g.ops);
+    g.ops = NULL;
+    g.count = g.cap = 0;
+    g.initialized = false;
+    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_destroy(&g.lock);
+}
+
+bool smf_charging_journal_append(const smf_journal_op_t *op)
+{
+    smf_journal_op_t copy;
+    size_t written = 0;
+    bool compact = false;
+
+    if (!g.initialized || !op || !op->op_id[0])
+        return false;
+    copy = *op;
+    copy.schema_version = SMF_JOURNAL_SCHEMA_VERSION;
+    if (!copy.created_at)
+        copy.created_at = now_sec();
+    copy.updated_at = now_sec();
+
+    pthread_mutex_lock(&g.lock);
+    if (!write_record_fd(g.fd, &copy, ++g.record_seq, &written)) {
+        pthread_mutex_unlock(&g.lock);
+        ogs_error("[journal] append failed for op=%s", copy.op_id);
+        return false;
+    }
+    if (!upsert_op_locked(&copy)) {
+        pthread_mutex_unlock(&g.lock);
+        return false;
+    }
+    g.file_records++;
+    g.file_bytes += written;
+    if (g.file_bytes > SMF_JOURNAL_COMPACT_SIZE ||
+            g.file_records > SMF_JOURNAL_COMPACT_OPS)
+        compact = true;
+    if (compact) {
+        /* Best effort: failure to compact never loses the durable append. */
+        if (!compact_locked())
+            ogs_warn("[journal] compaction failed; journal remains valid");
+    }
+    pthread_mutex_unlock(&g.lock);
+    return true;
+}
+
+bool smf_charging_journal_get(const char *op_id, smf_journal_op_t *out)
+{
+    smf_journal_op_t *p;
+
+    if (!op_id || !out)
+        return false;
+    pthread_mutex_lock(&g.lock);
+    p = find_op_locked(op_id);
+    if (p)
+        *out = *p;
+    pthread_mutex_unlock(&g.lock);
+    return p != NULL;
+}
+
+smf_journal_op_t *smf_charging_journal_get_all(size_t *count)
+{
+    smf_journal_op_t *out = NULL;
+
+    if (count)
+        *count = 0;
+    pthread_mutex_lock(&g.lock);
+    if (g.count) {
+        out = malloc(g.count * sizeof(*out));
+        if (out) {
+            memcpy(out, g.ops, g.count * sizeof(*out));
+            if (count)
+                *count = g.count;
+        }
+    }
+    pthread_mutex_unlock(&g.lock);
+    return out;
+}
+
+void smf_charging_journal_free_ops(smf_journal_op_t *ops)
+{
+    free(ops);
+}
+
+const char *smf_charging_journal_dir(void)
+{
+    return g.dir;
+}

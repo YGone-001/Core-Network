@@ -125,6 +125,7 @@ typedef struct smf_context_s {
         int nchf_retries;
         uint64_t nchf_initial_grant;
         uint32_t nchf_rating_group;
+        char journal_dir[512];
         int num_of_nchf_dnn;
         char nchf_dnn[8][100];
     } charging;
@@ -608,9 +609,15 @@ typedef struct smf_sess_s {
         char ref[128];                /* ChargingDataRef */
         char producer_id[64];         /* 3gpp-Sbi-Producer-Id */
         char target_apiroot[256];     /* bound CHF api root */
+        char session_id[65];          /* durable charging-session id */
+        char pending_op_id[65];       /* journal op awaiting PFCP apply */
         ogs_pool_id_t pending_stream_id; /* SBI stream for Create result */
         uint32_t seq;                 /* last invocation sequence */
         uint32_t charging_id;
+        uint64_t last_granted;
+        uint32_t last_validity;
+        bool last_final_unit;
+        uint32_t last_result_code;
     } nchf;
 
     struct {
