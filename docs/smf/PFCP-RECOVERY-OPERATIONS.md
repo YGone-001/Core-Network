@@ -76,3 +76,31 @@ UPF Session Report Response commits a pending snapshot only when the response tr
 ## 10. Authorization boundaries
 
 Isolated recovery qualification is authorized. Live SMF/UPF/SCP/NRF/PCF replacement, Nchf activation, subscriber charging-path changes, database index changes, direct balance adjustment, historical financial repair and forced reservation release require separate explicit authorization. OCS financial mutation authority remains in OCS/CHF.
+
+## 11. PFCP volume quota admission and packet-granularity bound
+
+The UPF enforces the PFCP Volume Quota as a strict forwarding budget per grant
+cycle.  Each URR keeps a quota baseline (cumulative octets at the last quota
+grant/renewal) and a blocked flag.  Before accounting and forwarding an inner IP
+packet, the UPF checks every quota-bearing URR associated with the matching PDR:
+if measured bytes since the quota baseline plus the candidate packet length
+would exceed the granted Volume Quota, the packet is dropped and is not added to
+the counters.  No fixed correction constant is subtracted or added.
+
+When the quota is exhausted or a packet is rejected by this admission gate, the
+UPF sends a Usage Report with the Volume Quota trigger (once per pending report
+window) and keeps forwarding blocked for that URR until the SMF installs a new
+grant through PFCP Update URR.  Accepting a Session Report Response advances the
+pending snapshot; a delayed acknowledgement is matched by its original UR-SEQN
+and cannot commit a newer snapshot or overwrite Query URR state.  Query URR while
+a report is pending returns the pending snapshot as its own entry followed by
+the delta accumulated since that snapshot, preserving both parts for recovery.
+
+The measurable quantity is the inner IP packet length (the IP packet carried in
+GTP-U on N3 / delivered on the UPF TUN), not the outer GTP-U/UDP/IP transport
+headers.  Because forwarding is decided per packet, a grant smaller than the
+next packet or with a remainder smaller than the next packet cannot be used
+partially: the packet is dropped, leaving at most grant-1 octets unused when
+packets do not divide the grant.  Forwarded usage never exceeds the granted
+quota; there is no fixed 24-octet overshoot constant.  The same admission gate
+covers uplink, downlink and hairpin downlink forwarding.

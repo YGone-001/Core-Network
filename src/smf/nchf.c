@@ -152,11 +152,22 @@ static void nchf_format_node_id(const ogs_pfcp_node_id_t *nid,
             ogs_cpystrn(value, tmp, size);
         break;
     case OGS_PFCP_NODE_ID_FQDN:
-        ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+    {
+        char decoded[OGS_MAX_FQDN_LEN + 1];
+        int flen = (int)strlen(nid->fqdn);
+        int dlen = flen > 0 ? ogs_fqdn_parse(decoded, nid->fqdn, flen) : -1;
+
+        if (dlen > 0 && dlen < (int)sizeof(decoded)) {
+            decoded[dlen] = '\0';
+            ogs_cpystrn(tmp, decoded, sizeof(tmp));
+        } else {
+            ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+        }
         for (i = 0; tmp[i]; i++)
             tmp[i] = (char)tolower((unsigned char)tmp[i]);
         ogs_cpystrn(value, tmp, size);
         break;
+    }
     default:
         break;
     }

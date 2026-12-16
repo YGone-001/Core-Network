@@ -88,6 +88,9 @@ typedef struct upf_sess_urr_acc_s {
     /* Pending threshold/time report snapshot committed on accepted report
      * response.  Until then counters remain recoverable through Query URR. */
     bool report_pending;
+    /* Volume quota enforcement baseline for the currently granted quota. */
+    uint64_t quota_base_total;
+    bool quota_blocked;
     struct {
         uint64_t total_octets;
         uint64_t ul_octets;
@@ -182,7 +185,11 @@ uint8_t upf_sess_set_ue_ipv4_framed_routes(upf_sess_t *sess,
 uint8_t upf_sess_set_ue_ipv6_framed_routes(upf_sess_t *sess,
         char *framed_routes[]);
 
+bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
+        size_t size);
 void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bool is_uplink);
+void upf_sess_urr_acc_quota_renew(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
+void upf_sess_urr_acc_resume_after_report(upf_sess_t *sess);
 void upf_sess_urr_acc_fill_usage_report(upf_sess_t *sess, const ogs_pfcp_urr_t *urr,
                                         ogs_pfcp_user_plane_report_t *report, unsigned int idx);
 void upf_sess_urr_acc_snapshot(upf_sess_t *sess, ogs_pfcp_urr_t *urr);

@@ -334,9 +334,13 @@ void upf_n4_handle_session_modification_request(
         goto cleanup;
 
     for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
-        if (ogs_pfcp_handle_update_urr(&sess->pfcp, &req->update_urr[i],
-                    &cause_value, &offending_ie_value) == NULL)
+        ogs_pfcp_urr_t *updated_urr = ogs_pfcp_handle_update_urr(
+                &sess->pfcp, &req->update_urr[i],
+                &cause_value, &offending_ie_value);
+        if (updated_urr == NULL)
             break;
+        if (req->update_urr[i].volume_quota.presence)
+            upf_sess_urr_acc_quota_renew(sess, updated_urr);
     }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
@@ -593,9 +597,11 @@ void upf_n4_handle_session_report_response(
         }
         return;
     } else {
-        if (sess)
+        if (sess) {
             upf_sess_urr_acc_commit_pending_seqn(sess,
                     xact->app_report_seqn, xact->app_report_seqn_valid);
+            upf_sess_urr_acc_resume_after_report(sess);
+        }
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     }
 

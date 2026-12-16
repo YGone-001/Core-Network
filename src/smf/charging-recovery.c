@@ -239,11 +239,22 @@ static void rec_format_node_id(const ogs_pfcp_node_id_t *nid,
             ogs_cpystrn(value, tmp, size);
         break;
     case OGS_PFCP_NODE_ID_FQDN:
-        ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+    {
+        char decoded[OGS_MAX_FQDN_LEN + 1];
+        int flen = (int)strlen(nid->fqdn);
+        int dlen = flen > 0 ? ogs_fqdn_parse(decoded, nid->fqdn, flen) : -1;
+
+        if (dlen > 0 && dlen < (int)sizeof(decoded)) {
+            decoded[dlen] = '\0';
+            ogs_cpystrn(tmp, decoded, sizeof(tmp));
+        } else {
+            ogs_cpystrn(tmp, nid->fqdn, sizeof(tmp));
+        }
         for (i = 0; tmp[i]; i++)
             tmp[i] = (char)tolower((unsigned char)tmp[i]);
         ogs_cpystrn(value, tmp, size);
         break;
+    }
     default:
         break;
     }
@@ -276,6 +287,27 @@ static void rec_current_smf_identity(uint32_t *type_out, char *value,
         rec_format_node_id(&nid, type_out, value, size);
 }
 
+static bool rec_stored_node_value_matches(uint32_t type,
+        const char *stored, const char *current)
+{
+    char decoded[OGS_MAX_FQDN_LEN + 1];
+    int len, dlen, i;
+
+    if (!strcmp(stored, current))
+        return true;
+    if (type != OGS_PFCP_NODE_ID_FQDN || !stored[0] ||
+            (unsigned char)stored[0] >= 64)
+        return false;
+    len = (int)strlen(stored);
+    dlen = ogs_fqdn_parse(decoded, stored, len);
+    if (dlen <= 0 || dlen >= (int)sizeof(decoded))
+        return false;
+    decoded[dlen] = '\0';
+    for (i = 0; decoded[i]; i++)
+        decoded[i] = (char)tolower((unsigned char)decoded[i]);
+    return strcmp(decoded, current) == 0;
+}
+
 static uint32_t rec_identity_failure(const rec_ctx_t *ctx, bool *legacy)
 {
     uint32_t upf_type = 0, cp_type = 0;
@@ -291,12 +323,14 @@ static uint32_t rec_identity_failure(const rec_ctx_t *ctx, bool *legacy)
     }
     rec_current_upf_identity(ctx, &upf_type, upf_value, sizeof(upf_value));
     if (upf_type != r->pfcp_node_id_type ||
-            strcmp(upf_value, r->pfcp_node_id_value))
+            !rec_stored_node_value_matches(upf_type,
+                r->pfcp_node_id_value, upf_value))
         return SMF_JOP_REC_CLASS_UPF_IDENTITY_MISMATCH;
     if (r->pfcp_cp_node_id_value[0]) {
         rec_current_smf_identity(&cp_type, cp_value, sizeof(cp_value));
         if (cp_type != r->pfcp_cp_node_id_type ||
-                strcmp(cp_value, r->pfcp_cp_node_id_value))
+                !rec_stored_node_value_matches(cp_type,
+                    r->pfcp_cp_node_id_value, cp_value))
             return SMF_JOP_REC_CLASS_RECOVERY_OWNER_MISMATCH;
     }
     if (r->pfcp_assoc_generation && ctx->node &&

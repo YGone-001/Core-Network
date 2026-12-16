@@ -195,6 +195,13 @@ static void _gtpv1_tun_recv_common_cb(
         goto cleanup;
     }
 
+    /* Strict quota admission before accounting/forwarding downlink. */
+    if (!upf_sess_urr_acc_admit_pdr(sess, pdr, recvbuf->len)) {
+        ogs_debug("[DROP] quota exhausted for downlink packet len=%d",
+                (int)recvbuf->len);
+        goto cleanup;
+    }
+
     /* Increment total & dl octets + pkts */
     for (i = 0; i < pdr->num_of_urr; i++)
         upf_sess_urr_acc_add(sess, pdr->urr[i], recvbuf->len, false);
@@ -757,6 +764,13 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             dev = subnet->dev;
             ogs_assert(dev);
 
+            /* Strict quota admission before accounting/forwarding uplink. */
+            if (!upf_sess_urr_acc_admit_pdr(sess, pdr, pkbuf->len)) {
+                ogs_debug("[DROP] quota exhausted for uplink packet len=%d",
+                        (int)pkbuf->len);
+                goto cleanup;
+            }
+
             /* Increment total & ul octets + pkts */
             for (i = 0; i < pdr->num_of_urr; i++)
                 upf_sess_urr_acc_add(sess, pdr->urr[i], pkbuf->len, true);
@@ -823,6 +837,12 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     dl_pdr = dl_fallback_pdr;
 
                 if (dl_pdr) {
+                    if (!upf_sess_urr_acc_admit_pdr(
+                                dst_sess, dl_pdr, pkbuf->len)) {
+                        ogs_debug("[DROP] quota exhausted for hairpin "
+                                "packet len=%d", (int)pkbuf->len);
+                        goto cleanup;
+                    }
                     /* Increment dl octets + pkts */
                     for (i = 0; i < dl_pdr->num_of_urr; i++)
                         upf_sess_urr_acc_add(

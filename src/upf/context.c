@@ -802,6 +802,108 @@ static uint64_t upf_u64_sat_add(uint64_t a, uint64_t b)
     return b > UINT64_MAX - a ? UINT64_MAX : a + b;
 }
 
+static bool upf_urr_has_volume_quota(const ogs_pfcp_urr_t *urr)
+{
+    return urr && urr->rep_triggers.volume_quota &&
+        urr->vol_quota.tovol;
+}
+
+static uint64_t upf_sess_urr_acc_quota_used(const upf_sess_urr_acc_t *acc)
+{
+    if (acc->total_octets <= acc->quota_base_total)
+        return 0;
+    return acc->total_octets - acc->quota_base_total;
+}
+
+static void upf_sess_urr_acc_send_usage_report(upf_sess_t *sess,
+        ogs_pfcp_urr_t *urr, bool force_volume_quota)
+{
+    ogs_pfcp_user_plane_report_t report;
+
+    memset(&report, 0, sizeof(report));
+    upf_sess_urr_acc_fill_usage_report(sess, urr, &report, 0);
+    if (force_volume_quota)
+        report.usage_report[0].rep_trigger.volume_quota = 1;
+    report.num_of_usage_report = 1;
+    upf_sess_urr_acc_prepare_report(sess, urr, &report);
+
+    ogs_assert(OGS_OK ==
+        upf_pfcp_send_session_report_request(sess, &report));
+    upf_sess_urr_acc_timers_setup(sess, urr);
+}
+
+bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
+        size_t size)
+{
+    unsigned int i;
+    bool admitted = true;
+
+    if (!sess || !pdr)
+        return true;
+
+    for (i = 0; i < pdr->num_of_urr; i++) {
+        ogs_pfcp_urr_t *urr = pdr->urr[i];
+        upf_sess_urr_acc_t *urr_acc;
+
+        if (!upf_urr_has_volume_quota(urr))
+            continue;
+        urr_acc = &sess->urr_acc[urr->id-1];
+        if (size <= urr->vol_quota.total_volume &&
+                upf_sess_urr_acc_quota_used(urr_acc) <=
+                    urr->vol_quota.total_volume - size)
+            continue;
+
+        /* Strict quota admission: never forward a packet that would make
+         * forwarded/measured volume exceed the granted quota. */
+        if (!urr_acc->quota_blocked)
+            ogs_info("[upf] volume quota blocked pkt=%zu "
+                     "used=%llu quota=%llu urr=%u",
+                    size,
+                    (unsigned long long)upf_sess_urr_acc_quota_used(urr_acc),
+                    (unsigned long long)urr->vol_quota.total_volume,
+                    urr->id);
+        urr_acc->quota_blocked = true;
+        admitted = false;
+        if (!urr_acc->report_pending &&
+                urr_acc->total_octets > urr_acc->last_report.total_octets) {
+            upf_sess_urr_acc_send_usage_report(sess, urr, true);
+        }
+    }
+    return admitted;
+}
+
+void upf_sess_urr_acc_quota_renew(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
+{
+    upf_sess_urr_acc_t *urr_acc;
+
+    if (!sess || !urr || urr->id == 0 || urr->id > OGS_MAX_NUM_OF_URR)
+        return;
+    urr_acc = &sess->urr_acc[urr->id-1];
+    urr_acc->quota_base_total = urr_acc->total_octets;
+    urr_acc->quota_blocked = false;
+}
+
+void upf_sess_urr_acc_resume_after_report(upf_sess_t *sess)
+{
+    ogs_pfcp_urr_t *urr = NULL;
+
+    if (!sess)
+        return;
+    ogs_list_for_each(&sess->pfcp.urr_list, urr) {
+        upf_sess_urr_acc_t *urr_acc;
+
+        if (!upf_urr_has_volume_quota(urr))
+            continue;
+        if (urr->id == 0 || urr->id > OGS_MAX_NUM_OF_URR)
+            continue;
+        urr_acc = &sess->urr_acc[urr->id-1];
+        if (urr_acc->report_pending || !urr_acc->quota_blocked)
+            continue;
+        if (urr_acc->total_octets > urr_acc->last_report.total_octets)
+            upf_sess_urr_acc_send_usage_report(sess, urr, true);
+    }
+}
+
 void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bool is_uplink)
 {
     upf_sess_urr_acc_t *urr_acc = NULL;
@@ -827,19 +929,17 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
 
     /* generate report if volume threshold/quota is reached */
     vol = urr_acc->total_octets - urr_acc->last_report.total_octets;
+    if (upf_urr_has_volume_quota(urr) &&
+            upf_sess_urr_acc_quota_used(urr_acc) >=
+                urr->vol_quota.total_volume)
+        urr_acc->quota_blocked = true;
     if (!urr_acc->report_pending &&
-        ((urr->rep_triggers.volume_quota && urr->vol_quota.tovol && vol >= urr->vol_quota.total_volume) ||
-         (urr->rep_triggers.volume_threshold && urr->vol_threshold.tovol && vol >= urr->vol_threshold.total_volume))) {
-        ogs_pfcp_user_plane_report_t report;
-        memset(&report, 0, sizeof(report));
-        upf_sess_urr_acc_fill_usage_report(sess, urr, &report, 0);
-        report.num_of_usage_report = 1;
-        upf_sess_urr_acc_prepare_report(sess, urr, &report);
-
-        ogs_assert(OGS_OK ==
-            upf_pfcp_send_session_report_request(sess, &report));
-        /* Start new report period/iteration: */
-        upf_sess_urr_acc_timers_setup(sess, urr);
+        ((upf_urr_has_volume_quota(urr) &&
+          upf_sess_urr_acc_quota_used(urr_acc) >=
+              urr->vol_quota.total_volume) ||
+         (urr->rep_triggers.volume_threshold && urr->vol_threshold.tovol &&
+          vol >= urr->vol_threshold.total_volume))) {
+        upf_sess_urr_acc_send_usage_report(sess, urr, false);
     }
 }
 
@@ -899,8 +999,9 @@ void upf_sess_urr_acc_fill_usage_report(upf_sess_t *sess, const ogs_pfcp_urr_t *
         report->usage_report[idx].rep_trigger.time_threshold = 1;
 
     /* Volume triggers: */
-    if (urr->rep_triggers.volume_quota && urr->vol_quota.tovol &&
-            report->usage_report[idx].vol_measurement.total_volume >= urr->vol_quota.total_volume)
+    if (upf_urr_has_volume_quota(urr) &&
+            upf_sess_urr_acc_quota_used(urr_acc) >=
+                urr->vol_quota.total_volume)
         report->usage_report[idx].rep_trigger.volume_quota = 1;
     if (urr->rep_triggers.volume_threshold && urr->vol_threshold.tovol &&
             report->usage_report[idx].vol_measurement.total_volume >= urr->vol_threshold.total_volume)
@@ -1288,6 +1389,8 @@ void upf_sess_urr_acc_remove(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
     urr_acc->query_cache_valid = false;
     urr_acc->query_num = 0;
     urr_acc->report_pending = false;
+    urr_acc->quota_base_total = 0;
+    urr_acc->quota_blocked = false;
 }
 
 void upf_sess_urr_acc_remove_all(upf_sess_t *sess)
