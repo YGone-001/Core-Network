@@ -104,3 +104,10 @@ partially: the packet is dropped, leaving at most grant-1 octets unused when
 packets do not divide the grant.  Forwarded usage never exceeds the granted
 quota; there is no fixed 24-octet overshoot constant.  The same admission gate
 covers uplink, downlink and hairpin downlink forwarding.
+
+## 12. Nchf DNN handling
+
+DNN matching for SMF Nchf charging-path selection is case-insensitive (3GPP DNN
+labels are case-insensitive), and the Nchf request body `dnnId` is canonicalized
+to lowercase before sending to CHF so it matches canonical tariff rules. The
+original DNN is preserved for PDU session handling.

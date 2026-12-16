@@ -11,6 +11,7 @@
  */
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <strings.h>
 #include <curl/curl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -471,8 +472,14 @@ static char *build_body(const nchf_job_t *job)
             (double)job->charging_id);
     pdu_info = cJSON_CreateObject();
     if (pdu_info) {
+        char dnn[sizeof(job->dnn)];
+        size_t di;
+
+        ogs_cpystrn(dnn, job->dnn, sizeof(dnn));
+        for (di = 0; dnn[di]; di++)
+            dnn[di] = (char)tolower((unsigned char)dnn[di]);
         cJSON_AddNumberToObject(pdu_info, "pduSessionID", (double)job->psi);
-        cJSON_AddStringToObject(pdu_info, "dnnId", job->dnn);
+        cJSON_AddStringToObject(pdu_info, "dnnId", dnn);
         cJSON_AddItemToObject(pdu_chg, "pduSessionInformation", pdu_info);
     }
     cJSON_AddItemToObject(root, "pDUSessionChargingInformation", pdu_chg);
@@ -1711,7 +1718,7 @@ bool smf_sess_uses_nchf(smf_sess_t *sess)
         sess->nchf.selected = true;
     } else {
         for (i = 0; i < smf_self()->charging.num_of_nchf_dnn; i++) {
-            if (!strcmp(smf_self()->charging.nchf_dnn[i],
+            if (!strcasecmp(smf_self()->charging.nchf_dnn[i],
                         sess->session.name)) {
                 sess->nchf.selected = true;
                 break;
