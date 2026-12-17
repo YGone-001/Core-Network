@@ -848,6 +848,14 @@ bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
         if (!upf_urr_has_volume_quota(urr))
             continue;
         urr_acc = &sess->urr_acc[urr->id-1];
+        /* Once quota is blocked, keep all further packets blocked until a
+         * valid positive PFCP Update URR renews the baseline. Smaller packets
+         * must not slip through a partially used grant after the block was
+         * reported and a termination decision is in flight. */
+        if (urr_acc->quota_blocked) {
+            admitted = false;
+            continue;
+        }
         if (size <= urr->vol_quota.total_volume &&
                 upf_sess_urr_acc_quota_used(urr_acc) <=
                     urr->vol_quota.total_volume - size)

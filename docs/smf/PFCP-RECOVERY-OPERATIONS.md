@@ -93,7 +93,10 @@ window) and keeps forwarding blocked for that URR until the SMF installs a new
 positive grant through PFCP Update URR. A zero or absent grant never renews the
 quota baseline and never clears the blocked state; quota baseline/blocking state
 is updated only after the complete PFCP Session Modification request has been
-validated and accepted.  Accepting a Session Report Response advances the
+validated and accepted. Once quota_blocked is set, every subsequent packet for
+that URR is rejected until a positive PFCP Update URR renews the baseline, so
+small packets cannot slip through after the block report while termination is
+in flight.  Accepting a Session Report Response advances the
 pending snapshot; a delayed acknowledgement is matched by its original UR-SEQN
 and cannot commit a newer snapshot or overwrite Query URR state.  Query URR while
 a report is pending returns the pending snapshot as its own entry followed by
