@@ -126,3 +126,31 @@ SMF Nchf Create/Update response handling:
 - HTTP 4xx Update refusal is treated as a definite pre-execution refusal: the pre-Update report snapshot is restored so the termination Release settles the unreported usage, and no new quota is installed.
 - HTTP timeout, malformed/invalid 200 Update responses and other non-4xx failure statuses are treated as unknown outcome: the journal keeps OUTCOME_UNKNOWN, the UPF old grant and quota-blocked state stay intact, no zero-usage Release is emitted, the charging exposure is marked UNRESOLVED (RETRY_EXHAUSTED), and recovery on restart replays the identical Update operation/sequence idempotently before cleanup Release.
 - Update retries are bounded by the configured retry count; a delayed/retransmitted response cannot install a second grant because operation identity (ChargingDataRef + invocationSequenceNumber + payload fingerprint) is stable.
+## 14. Nchf response validation, final usage and durable quarantine (2026-12-17)
+
+- One authoritative response evaluator (`smf_nchf_evaluate_response`, unit-tested in
+  `tests/unit/nchf-response-test.c`) decides every Create/Update/Release response.
+  A rejected HTTP status (4xx) is a known pre-execution refusal and never supplies a
+  usable grant, even if its body carries resultCode 2001 and grantedUnit. A malformed or
+  ambiguous 200/201 response is an unknown outcome (fail-closed, unresolved exposure).
+- Grant validation requires exactly one unit for the configured rating group, an integral
+  resultCode/ratingGroup/validityTime, an integral totalVolume within 0..2^53-1, and a valid
+  finalUnitAction (TERMINATE). Zero/absent grant is accepted only together with TERMINATE;
+  zero/absent grant without FUI is rejected as ambiguous. Fractional or out-of-range volumes
+  are rejected and never truncated; non-2001 result codes never carry a usable grant.
+- Release outcomes are explicit: HTTP 200/204/410 succeed; other 4xx are known refusals
+  (TERMINAL_FAILURE `release_rejected`); transport loss, 5xx, malformed responses and other
+  ambiguous outcomes keep `OUTCOME_UNKNOWN` (`release_outcome_unknown` or
+  `release_transport_unknown`), are replayed by bounded recovery and are retained as
+  UNRESOLVED exposure (MISSING_FINAL_USAGE) whether or not the session still exists.
+- A PFCP Session Report Request or 5G deletion Response with an already durable UR-SEQN
+  (per session/URR/node/generation identity) is acknowledged without adding its volume again.
+  A blocked URR reports once even when measured usage is zero (for example the first packet
+  is larger than the whole grant), so the SMF can obtain a renewal or termination decision.
+- Out-of-range usage (above 2^53-1 or uint64 overflow) is quarantined before the PFCP report
+  is acknowledged: the recovery record stores exact decimal `raw_ul`/`raw_dl` and cumulative
+  values, the offending UR-SEQN, class USAGE_RANGE_UNSUPPORTED (13), and state UNRESOLVED.
+  Restart preserves the exact values and does not replay the measurement.
+- Release delivery during `wait_5gc_n1_n2_release` is adopted before FSM dispatch and handled
+  explicitly; if both N1 and N2 legs are already released the cleanup transition is completed
+  instead of logging an unmatched event.

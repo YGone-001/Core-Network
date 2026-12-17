@@ -18,6 +18,10 @@ bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
         const char *session_id);
 bool smf_charging_recovery_mark_unresolved(ogs_pfcp_node_t *node,
         const char *session_id, uint32_t cls, const char *note);
+bool smf_charging_recovery_mark_usage_range(ogs_pfcp_node_t *node,
+        const char *session_id, uint64_t raw_ul, uint64_t raw_dl,
+        uint64_t cum_ul, uint64_t cum_dl, uint32_t urr_id,
+        uint32_t ur_seqn, bool ur_seqn_valid, const char *note);
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,258 @@
+/*
+ * Nchf charging response contract validation (pure, unit-testable).
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "ogs-core.h"
+#include "sbi/openapi/external/cJSON.h"
+
+#include "nchf-response.h"
+
+#define NCHF_RESPONSE_MAX_EXACT_INT 9007199254740991ULL
+
+static bool json_u64_strict(const cJSON *obj, const char *key, uint64_t *out)
+{
+    cJSON *item;
+    double v;
+
+    if (!obj || !cJSON_IsObject(obj))
+        return false;
+    item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsNumber(item))
+        return false;
+    v = item->valuedouble;
+    if (!(v >= 0) || v > (double)NCHF_RESPONSE_MAX_EXACT_INT)
+        return false;
+    if (v > (double)(uint64_t)v)
+        return false;
+    *out = (uint64_t)v;
+    return true;
+}
+
+static bool json_u32_strict(const cJSON *obj, const char *key, uint32_t *out)
+{
+    cJSON *item;
+    double v;
+
+    if (!obj || !cJSON_IsObject(obj))
+        return false;
+    item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsNumber(item))
+        return false;
+    v = item->valuedouble;
+    if (!(v >= 0) || v > (double)UINT32_MAX)
+        return false;
+    if (v > (double)(uint32_t)v)
+        return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+/*
+ * Validate an Nchf multipleUnitInformation response against the supported
+ * contract.  A response is usable only when it is structurally valid, for
+ * the expected rating group, and self-consistent:
+ *   - exactly one unit with a numeric service identity matching expected_rg
+ *   - numeric integral resultCode, validityTime and totalVolume
+ *   - positive grant is accepted on resultCode 2001
+ *   - zero/absent grant is accepted only together with a valid TERMINATE FUI
+ *   - any non-2001 result code never carries a usable grant
+ *   - fractional, negative or out-of-range numbers are rejected
+ */
+uint32_t smf_nchf_validate_charging_response(const char *json,
+        uint32_t expected_rg, uint64_t *granted, uint32_t *validity,
+        bool *final_unit, uint32_t *unit_rc, bool *well_formed)
+{
+    cJSON *root = NULL;
+    cJSON *units, *unit, *item, *granted_obj, *fui, *action;
+    uint32_t rc = 5012;
+    uint32_t rg = 0;
+    uint32_t result_code = 0;
+    uint32_t val_time = 0;
+    uint64_t vol = 0;
+    bool have_grant = false;
+    bool have_result = false;
+    bool have_rg = false;
+    bool fui_terminate = false;
+    bool valid = false;
+
+    *granted = 0;
+    *validity = 0;
+    *final_unit = false;
+    *unit_rc = 5012;
+    *well_formed = false;
+
+    if (!json || !json[0])
+        return rc;
+    root = cJSON_Parse(json);
+    if (!root || !cJSON_IsObject(root))
+        goto done;
+
+    units = cJSON_GetObjectItemCaseSensitive(root, "multipleUnitInformation");
+    if (!cJSON_IsArray(units) || cJSON_GetArraySize(units) != 1) {
+        ogs_warn("[nchf] grant response missing/ambiguous multipleUnitInformation");
+        goto done;
+    }
+    unit = cJSON_GetArrayItem(units, 0);
+    if (!cJSON_IsObject(unit))
+        goto done;
+
+    if (!json_u32_strict(unit, "resultCode", &result_code)) {
+        ogs_warn("[nchf] grant response invalid resultCode");
+        goto done;
+    }
+    have_result = true;
+
+    if (!json_u32_strict(unit, "ratingGroup", &rg)) {
+        ogs_warn("[nchf] grant response missing/invalid ratingGroup");
+        goto done;
+    }
+    have_rg = true;
+    if (rg != expected_rg) {
+        ogs_warn("[nchf] grant response ratingGroup=%u expected=%u",
+                rg, expected_rg);
+        goto done;
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(unit, "validityTime");
+    if (item) {
+        if (!json_u32_strict(unit, "validityTime", &val_time)) {
+            ogs_warn("[nchf] grant response invalid validityTime");
+            goto done;
+        }
+    }
+
+    granted_obj = cJSON_GetObjectItemCaseSensitive(unit, "grantedUnit");
+    if (granted_obj) {
+        if (!cJSON_IsObject(granted_obj) ||
+                !json_u64_strict(granted_obj, "totalVolume", &vol)) {
+            ogs_warn("[nchf] grant response invalid grantedUnit.totalVolume");
+            goto done;
+        }
+        have_grant = true;
+    }
+
+    fui = cJSON_GetObjectItemCaseSensitive(unit, "finalUnitIndication");
+    if (fui) {
+        if (!cJSON_IsObject(fui)) {
+            ogs_warn("[nchf] grant response invalid finalUnitIndication");
+            goto done;
+        }
+        action = cJSON_GetObjectItemCaseSensitive(fui, "finalUnitAction");
+        if (!cJSON_IsString(action) || !action->valuestring ||
+                strcmp(action->valuestring, "TERMINATE") != 0) {
+            ogs_warn("[nchf] grant response unsupported/invalid finalUnitAction");
+            goto done;
+        }
+        fui_terminate = true;
+    }
+
+    if (result_code == 2001) {
+        if (have_grant && vol > 0) {
+            /* Positive grant: accepted, optionally with FUI. */
+            valid = true;
+        } else {
+            /* Zero or absent grant must carry TERMINATE. */
+            if (!fui_terminate) {
+                ogs_warn("[nchf] zero/absent grant without TERMINATE FUI");
+                goto done;
+            }
+            vol = 0;
+            valid = true;
+        }
+    } else {
+        /* A non-success result code must not carry a usable grant. */
+        if (have_grant && vol > 0) {
+            ogs_warn("[nchf] non-2001 resultCode=%u with positive grant",
+                    result_code);
+            goto done;
+        }
+        vol = 0;
+        valid = true;
+    }
+
+    rc = result_code;
+    *unit_rc = result_code;
+    *validity = val_time;
+    *granted = (result_code == 2001 && have_grant) ? vol : 0;
+    *final_unit = fui_terminate;
+    *well_formed = valid;
+    (void)have_result;
+    (void)have_rg;
+
+done:
+    if (root)
+        cJSON_Delete(root);
+    return rc;
+}
+
+
+void smf_nchf_evaluate_response(uint32_t op_type, long status,
+        bool response_received, const char *body, uint32_t expected_rg,
+        smf_nchf_response_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->unit_rc = 5012;
+
+    if (!response_received) {
+        out->ambiguous = true;
+        return;
+    }
+
+    if (op_type == 3) { /* Release */
+        if (status == 200 || status == 204 || status == 410) {
+            out->unit_rc = 2001;
+            out->well_formed = true;
+            out->success = true;
+            return;
+        }
+        if (status >= 400 && status < 500) {
+            out->known_refusal = true;
+            return;
+        }
+        out->ambiguous = true;
+        return;
+    }
+
+    if (status >= 400 && status < 500) {
+        /* A rejected HTTP response never supplies a usable grant, even
+         * when its body carries resultCode 2001 and grantedUnit. */
+        out->known_refusal = true;
+        return;
+    }
+
+    if ((op_type == 1 && status == 201) ||
+            (op_type == 2 && status == 200)) {
+        out->unit_rc = smf_nchf_validate_charging_response(body,
+                expected_rg, &out->granted, &out->validity,
+                &out->final_unit, &out->unit_rc, &out->well_formed);
+        out->success = out->well_formed && out->unit_rc == 2001;
+        if (!out->success) {
+            out->granted = 0;
+            out->validity = 0;
+            out->final_unit = false;
+            if (!out->well_formed)
+                out->ambiguous = true;
+        }
+        return;
+    }
+    out->ambiguous = true;
+}
+
+bool smf_nchf_volume_range_bad(uint64_t ul, uint64_t dl,
+        uint64_t last_ul, uint64_t last_dl)
+{
+    uint64_t cur, last;
+
+    if (ul > UINT64_MAX - dl || ul > NCHF_RESPONSE_MAX_EXACT_INT ||
+            dl > NCHF_RESPONSE_MAX_EXACT_INT)
+        return true;
+    if (last_ul > UINT64_MAX - last_dl)
+        return true;
+    cur = ul + dl;
+    last = last_ul + last_dl;
+    if (cur >= last && cur - last > NCHF_RESPONSE_MAX_EXACT_INT)
+        return true;
+    return false;
+}

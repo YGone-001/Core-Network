@@ -21,3 +21,11 @@ testunit_unit_exe = executable('unit',
                     libsbi_dep])
 
 test('unit', testunit_unit_exe, is_parallel : false, suite: 'unit')
+
+nchf_response_test_exe = executable('nchf-response-test',
+    sources : files('../../src/smf/nchf-response.c', 'nchf-response-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    include_directories : include_directories('../../src/smf'),
+    dependencies : [libsbi_dep])
+
+test('nchf-response', nchf_response_test_exe, is_parallel : false, suite: 'unit')

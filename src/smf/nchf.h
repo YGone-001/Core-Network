@@ -20,6 +20,7 @@ typedef struct smf_nchf_message_s {
     bool recovery;
     bool response_received;
     bool transport_unknown;
+    bool known_refusal;
     long http_status;
     uint32_t seq;
 } smf_nchf_message_t;
@@ -63,6 +64,12 @@ void smf_nchf_on_pfcp_result(smf_sess_t *sess, bool success);
 void smf_nchf_detached_cleanup(const char *op_id);
 
 void smf_test_failpoint(const char *name);
+
+bool smf_nchf_ur_seqn_seen(smf_sess_t *sess, uint32_t urr_id,
+        uint32_t seqn);
+void smf_nchf_note_ur_seqn(smf_sess_t *sess, uint32_t urr_id,
+        uint32_t seqn);
+bool smf_nchf_usage_range_bad(smf_sess_t *sess);
 
 bool smf_nchf_recovery_meta(const char *session_id,
         smf_nchf_recovery_meta_t *meta);

@@ -1192,12 +1192,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                                 sess->session.name, sess->psi, diam_err);
                         break;
                     }
-                    if (sess->nchf.reply_http_status >= 400 &&
-                            sess->nchf.reply_http_status < 500 &&
-                            sess->nchf.prev_report_valid) {
-                        /* Definite pre-execution CHF refusal: restore the
-                         * pre-Update report snapshot so termination Release
-                         * settles the usage that was never accepted. */
+                    if (sess->nchf.prev_report_valid) {
+                        /* Definite CHF refusal (HTTP 4xx or a well-formed
+                         * non-2001 unit result): restore the pre-Update
+                         * report snapshot so termination Release settles
+                         * the usage that was never accepted. */
                         sess->gy.last_report.ul_octets =
                             sess->nchf.prev_report_ul;
                         sess->gy.last_report.dl_octets =
@@ -1223,9 +1222,29 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
             }
             case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
-                ogs_info("[%s:%d] Nchf Release response rc=%u",
+                ogs_info("[%s:%d] Nchf Release response rc=%u known_refusal=%d "
+                        "transport_unknown=%d",
                         sess->session.name, sess->psi,
-                        gy_message->cca.result_code);
+                        gy_message->cca.result_code,
+                        sess->nchf.reply_known_refusal,
+                        sess->nchf.reply_transport_unknown);
+                if (gy_message->result_code != ER_DIAMETER_SUCCESS ||
+                        gy_message->cca.result_code != ER_DIAMETER_SUCCESS) {
+                    const char *note =
+                        (sess->nchf.reply_known_refusal ||
+                         (sess->nchf.reply_http_status >= 400 &&
+                          sess->nchf.reply_http_status < 500)) ?
+                            "release_rejected" :
+                            "release_outcome_unknown";
+                    ogs_error("[%s:%d] Nchf Release unresolved: %s",
+                            sess->session.name, sess->psi, note);
+                    if (sess->nchf.session_id[0])
+                        (void)smf_charging_recovery_mark_unresolved(
+                                sess->pfcp_node,
+                                sess->nchf.session_id,
+                                SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                                note);
+                }
                 break;
             default:
                 ogs_error("[%s:%d] Unexpected Nchf response type %u",
@@ -3378,6 +3397,31 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
     case OGS_FSM_ENTRY_SIG:
         break;
     case OGS_FSM_EXIT_SIG:
+        break;
+
+    case SMF_EVT_NCHF_MESSAGE:
+        /* smf_nchf_adopt() already applied the Release response.  This
+         * state waits for N1/N2; if both legs were already released the
+         * cleanup transition is completed here instead of losing it behind
+         * an unmatched Nchf event. */
+        ogs_info("[%s:%d] Nchf response in wait_5gc_n1_n2_release "
+                 "n1=%d n2=%d", smf_ue->supi, sess->psi,
+                sess->n1_released, sess->n2_released);
+        if (sess->n1_released && sess->n2_released) {
+            if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
+                ogs_assert(true ==
+                        smf_sbi_send_sm_context_status_notify(sess));
+                OGS_FSM_TRAN(s, smf_gsm_state_session_will_release);
+            } else {
+                r = smf_sbi_cleanup_session(
+                        sess, NULL,
+                        SMF_UECM_STATE_DEREG_BY_N1N2,
+                        SMF_SBI_CLEANUP_MODE_POLICY_FIRST);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
+                OGS_FSM_TRAN(s, smf_gsm_state_5gc_session_will_deregister);
+            }
+        }
         break;
 
     case OGS_EVENT_SBI_SERVER:

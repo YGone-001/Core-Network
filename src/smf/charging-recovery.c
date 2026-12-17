@@ -2042,6 +2042,86 @@ bool smf_charging_recovery_mark_unresolved(ogs_pfcp_node_t *node,
     return true;
 }
 
+bool smf_charging_recovery_mark_usage_range(ogs_pfcp_node_t *node,
+        const char *session_id, uint64_t raw_ul, uint64_t raw_dl,
+        uint64_t cum_ul, uint64_t cum_dl, uint32_t urr_id,
+        uint32_t ur_seqn, bool ur_seqn_valid, const char *note)
+{
+    rec_ctx_t *ctx;
+    char id[65];
+    char text[128];
+    smf_journal_op_t existing;
+    smf_nchf_recovery_meta_t meta;
+
+    if (!session_id || !session_id[0])
+        return false;
+    snprintf(text, sizeof(text), "%s raw_ul=%llu raw_dl=%llu",
+            note ? note : "usage_range_unsupported",
+            (unsigned long long)raw_ul, (unsigned long long)raw_dl);
+    rec_make_record_id(session_id, id);
+    if (!smf_charging_journal_get(id, &existing)) {
+        ctx = ogs_calloc(1, sizeof(*ctx));
+        if (!ctx)
+            return true;
+        ogs_cpystrn(ctx->session_id, session_id,
+                sizeof(ctx->session_id));
+        if (smf_nchf_recovery_meta(session_id, &meta))
+            ctx->meta = meta;
+        rec_record_base(ctx);
+        rec_merge_meta(ctx);
+        ctx->node = node;
+        ctx->record.state = SMF_JOP_STATE_UNRESOLVED;
+        ctx->record.recovery_stage = SMF_JOP_REC_STAGE_UNRESOLVED;
+        ctx->record.recovery_class =
+            SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED;
+        ctx->record.pfcp_pending = 0;
+        ctx->record.recovery_financial_settled = false;
+        ctx->record.recovered_ul_octets = raw_ul;
+        ctx->record.recovered_dl_octets = raw_dl;
+        ctx->record.ul_octets = cum_ul;
+        ctx->record.dl_octets = cum_dl;
+        if (urr_id)
+            ctx->record.urr_id = urr_id;
+        if (ur_seqn_valid) {
+            ctx->record.pfcp_ur_seqn = ur_seqn;
+            ctx->record.pfcp_ur_seqn_valid = true;
+        }
+        ogs_cpystrn(ctx->record.outcome_note, text,
+                sizeof(ctx->record.outcome_note));
+        (void)rec_save(ctx);
+        ogs_free(ctx);
+        ogs_error("[recovery] UNRESOLVED session=%s class=USAGE_RANGE_UNSUPPORTED "
+                  "note=%s cum_ul=%llu cum_dl=%llu",
+                session_id, text,
+                (unsigned long long)cum_ul, (unsigned long long)cum_dl);
+        return true;
+    }
+    existing.state = SMF_JOP_STATE_UNRESOLVED;
+    existing.recovery_stage = SMF_JOP_REC_STAGE_UNRESOLVED;
+    existing.recovery_class = SMF_JOP_REC_CLASS_USAGE_RANGE_UNSUPPORTED;
+    existing.pfcp_pending = 0;
+    existing.recovery_financial_settled = false;
+    existing.recovered_ul_octets = raw_ul;
+    existing.recovered_dl_octets = raw_dl;
+    existing.ul_octets = cum_ul;
+    existing.dl_octets = cum_dl;
+    if (urr_id)
+        existing.urr_id = urr_id;
+    if (ur_seqn_valid) {
+        existing.pfcp_ur_seqn = ur_seqn;
+        existing.pfcp_ur_seqn_valid = true;
+    }
+    existing.updated_at = (uint64_t)time(NULL);
+    ogs_cpystrn(existing.outcome_note, text,
+            sizeof(existing.outcome_note));
+    (void)smf_charging_journal_append(&existing);
+    ogs_error("[recovery] UNRESOLVED session=%s class=USAGE_RANGE_UNSUPPORTED "
+              "note=%s cum_ul=%llu cum_dl=%llu",
+            session_id, text,
+            (unsigned long long)cum_ul, (unsigned long long)cum_dl);
+    return true;
+}
+
 bool smf_charging_recovery_upf_restarted(ogs_pfcp_node_t *node,
         const char *session_id)
 {

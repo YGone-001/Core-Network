@@ -8,6 +8,7 @@
 #include "ngap-path.h"
 #include "fd-path.h"
 #include "nchf.h"
+#include "charging-recovery.h"
 
 static uint64_t smf_gy_sat_add(uint64_t a, uint64_t b)
 {
@@ -16,24 +17,49 @@ static uint64_t smf_gy_sat_add(uint64_t a, uint64_t b)
 
 /* Aggregate a decoded PFCP Volume Measurement into the session UL/DL
  * counters without wrap, preserving total-only reports. */
+static void smf_gy_volume_parts(const ogs_pfcp_volume_measurement_t *v,
+        uint64_t *add_ul, uint64_t *add_dl)
+{
+    uint64_t u = 0, d = 0;
+
+    if (v->ulvol)
+        u = v->uplink_volume;
+    if (v->dlvol)
+        d = v->downlink_volume;
+    if (!v->ulvol && !v->dlvol && v->tovol) {
+        u = v->total_volume;
+    } else if (v->tovol && !v->dlvol && v->total_volume > u) {
+        d = v->total_volume - u;
+    } else if (v->tovol && !v->ulvol && v->total_volume > d) {
+        u = v->total_volume - d;
+    }
+    if (add_ul) *add_ul = u;
+    if (add_dl) *add_dl = d;
+}
+
 static void smf_gy_add_volume(uint64_t *ul, uint64_t *dl,
         const ogs_pfcp_volume_measurement_t *v)
 {
     uint64_t add_ul = 0, add_dl = 0;
 
-    if (v->ulvol)
-        add_ul = v->uplink_volume;
-    if (v->dlvol)
-        add_dl = v->downlink_volume;
-    if (!v->ulvol && !v->dlvol && v->tovol) {
-        add_ul = v->total_volume;
-    } else if (v->tovol && !v->dlvol && v->total_volume > add_ul) {
-        add_dl = v->total_volume - add_ul;
-    } else if (v->tovol && !v->ulvol && v->total_volume > add_dl) {
-        add_ul = v->total_volume - add_dl;
-    }
+    smf_gy_volume_parts(v, &add_ul, &add_dl);
     *ul = smf_gy_sat_add(*ul, add_ul);
     *dl = smf_gy_sat_add(*dl, add_dl);
+}
+
+static void smf_nchf_mark_range_if_bad(smf_sess_t *sess, uint32_t urr_id,
+        uint64_t raw_ul, uint64_t raw_dl, uint32_t ur_seqn, bool seqn_valid)
+{
+    if (!sess || !smf_sess_uses_nchf(sess))
+        return;
+    if (!sess->nchf.session_id[0])
+        return;
+    if (!smf_nchf_usage_range_bad(sess))
+        return;
+    (void)smf_charging_recovery_mark_usage_range(sess->pfcp_node,
+            sess->nchf.session_id, raw_ul, raw_dl,
+            sess->gy.ul_octets, sess->gy.dl_octets, urr_id,
+            ur_seqn, seqn_valid, "usage_range_unsupported");
 }
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
@@ -1224,19 +1250,40 @@ int smf_5gc_n4_handle_session_deletion_response(
                 ogs_error("Invalid Volume Measurement");
                 continue;
             }
-            smf_gy_add_volume(&sess->gy.ul_octets, &sess->gy.dl_octets,
-                    &volume);
-            if (use_rep->duration_measurement.presence)
-                sess->gy.duration += use_rep->duration_measurement.u32;
-            if (use_rep->ur_seqn.presence) {
-                sess->gy.pfcp_ur_seqn = use_rep->ur_seqn.u32;
-                sess->gy.pfcp_ur_seqn_valid = true;
+            {
+                uint64_t raw_ul = 0, raw_dl = 0;
+                bool dup = false;
+                bool seqn_valid = use_rep->ur_seqn.presence != 0;
+                uint32_t seqn = seqn_valid ? use_rep->ur_seqn.u32 : 0;
+
+                smf_gy_volume_parts(&volume, &raw_ul, &raw_dl);
+                if (seqn_valid && smf_nchf_ur_seqn_seen(sess,
+                            urr_id, seqn)) {
+                    ogs_info("[%s:%u] skipping duplicate UR-SEQN=%u "
+                             "in deletion response", sess->session.name,
+                            sess->psi, seqn);
+                    dup = true;
+                }
+                if (!dup) {
+                    smf_gy_add_volume(&sess->gy.ul_octets,
+                            &sess->gy.dl_octets, &volume);
+                    if (use_rep->duration_measurement.presence)
+                        sess->gy.duration +=
+                            use_rep->duration_measurement.u32;
+                    if (seqn_valid) {
+                        sess->gy.pfcp_ur_seqn = seqn;
+                        sess->gy.pfcp_ur_seqn_valid = true;
+                        if (sess->nchf.session_id[0])
+                            smf_nchf_note_ur_seqn(sess, urr_id, seqn);
+                    }
+                    smf_nchf_mark_range_if_bad(sess, urr_id, raw_ul,
+                            raw_dl, seqn, seqn_valid);
+                    ogs_info("[%s] 5GC deletion usage report urr=%u "
+                             "ul=%" PRIu64 " dl=%" PRIu64,
+                            sess->session.name,
+                            urr_id, raw_ul, raw_dl);
+                }
             }
-            ogs_info("[%s] 5GC deletion usage report urr=%u "
-                     "ul=%" PRIu64 " dl=%" PRIu64,
-                    sess->session.name,
-                    urr_id, volume.uplink_volume,
-                    volume.downlink_volume);
         }
     }
     smf_test_failpoint("after-5gc-deletion-usage-parsed");
@@ -1869,17 +1916,40 @@ uint8_t smf_n4_handle_session_report_request(
                 ogs_error("Invalid Volume Measurement");
                 continue;
             }
-            smf_gy_add_volume(&sess->gy.ul_octets, &sess->gy.dl_octets,
-                    &volume);
-            sess->gy.duration += use_rep->duration_measurement.u32;
-            if (use_rep->ur_seqn.presence) {
-                sess->gy.pfcp_ur_seqn = use_rep->ur_seqn.u32;
-                sess->gy.pfcp_ur_seqn_valid = true;
+            {
+                uint64_t raw_ul = 0, raw_dl = 0;
+                bool dup = false;
+                bool seqn_valid = use_rep->ur_seqn.presence != 0;
+                uint32_t seqn = seqn_valid ? use_rep->ur_seqn.u32 : 0;
+
+                smf_gy_volume_parts(&volume, &raw_ul, &raw_dl);
+                if (seqn_valid && smf_nchf_ur_seqn_seen(sess,
+                            urr_id, seqn)) {
+                    ogs_info("[%s:%u] skipping duplicate UR-SEQN=%u "
+                             "in session report", smf_ue->imsi_bcd,
+                            sess->psi, seqn);
+                    dup = true;
+                }
+                if (!dup) {
+                    smf_gy_add_volume(&sess->gy.ul_octets,
+                            &sess->gy.dl_octets, &volume);
+                    sess->gy.duration +=
+                        use_rep->duration_measurement.u32;
+                    if (seqn_valid) {
+                        sess->gy.pfcp_ur_seqn = seqn;
+                        sess->gy.pfcp_ur_seqn_valid = true;
+                        if (sess->nchf.session_id[0])
+                            smf_nchf_note_ur_seqn(sess, urr_id, seqn);
+                    }
+                    smf_nchf_mark_range_if_bad(sess, urr_id, raw_ul,
+                            raw_dl, seqn, seqn_valid);
+                    ogs_pfcp_parse_usage_report_trigger(
+                            &rep_trig, &use_rep->usage_report_trigger);
+                    sess->gy.reporting_reason =
+                        smf_pfcp_urr_usage_report_trigger2diam_gy_reporting_reason(
+                                &rep_trig);
+                }
             }
-            ogs_pfcp_parse_usage_report_trigger(
-                    &rep_trig, &use_rep->usage_report_trigger);
-            sess->gy.reporting_reason =
-                smf_pfcp_urr_usage_report_trigger2diam_gy_reporting_reason(&rep_trig);
         }
         if (smf_sess_uses_nchf(sess)) {
             if (!sess->gy.final_unit) {

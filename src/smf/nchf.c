@@ -25,6 +25,7 @@
 #include "context.h"
 #include "event.h"
 #include "nchf.h"
+#include "nchf-response.h"
 #include "charging-journal.h"
 #include "charging-recovery.h"
 
@@ -73,6 +74,7 @@ typedef struct nchf_job_s {
     bool recovery;
     bool reply_response_received;
     bool reply_unknown;
+    bool reply_known_refusal;
     long reply_status;
 } nchf_job_t;
 
@@ -344,75 +346,6 @@ static int http_call(const char *method, const char *url, const char *body,
     return 0;
 }
 
-static bool json_u64(const cJSON *obj, const char *key, uint64_t *out)
-{
-    cJSON *item;
-
-    if (!obj || !cJSON_IsObject(obj))
-        return false;
-    item = cJSON_GetObjectItemCaseSensitive(obj, key);
-    if (!cJSON_IsNumber(item))
-        return false;
-    if (!(item->valuedouble >= 0) ||
-        item->valuedouble > (double)NCHF_MAX_EXACT_INT)
-        return false;
-    *out = (uint64_t)item->valuedouble;
-    return true;
-}
-
-static uint32_t parse_grant(const char *json, uint64_t *granted,
-        uint32_t *validity, bool *final_unit, uint32_t *unit_rc,
-        bool *well_formed)
-{
-    cJSON *root;
-    cJSON *units, *unit, *granted_obj, *fui;
-    uint32_t rc = 5012;
-
-    *granted = 0;
-    *validity = 0;
-    *final_unit = false;
-    *unit_rc = 5012;
-    *well_formed = false;
-
-    if (!json || !json[0])
-        return rc;
-
-    root = cJSON_Parse(json);
-    if (!root)
-        return rc;
-
-    units = cJSON_GetObjectItemCaseSensitive(root,
-            "multipleUnitInformation");
-    unit = cJSON_IsArray(units) ? cJSON_GetArrayItem(units, 0) : NULL;
-    if (unit && cJSON_IsObject(unit)) {
-        cJSON *item = cJSON_GetObjectItemCaseSensitive(unit, "resultCode");
-
-        if (cJSON_IsNumber(item))
-            *unit_rc = (uint32_t)item->valuedouble;
-        else
-            *unit_rc = 2001;
-        item = cJSON_GetObjectItemCaseSensitive(unit, "validityTime");
-        if (cJSON_IsNumber(item) && item->valuedouble > 0)
-            *validity = (uint32_t)item->valuedouble;
-        granted_obj = cJSON_GetObjectItemCaseSensitive(unit, "grantedUnit");
-        if (granted_obj) {
-            if (!cJSON_IsObject(granted_obj) ||
-                    !json_u64(granted_obj, "totalVolume", granted)) {
-                *unit_rc = 5012;
-                cJSON_Delete(root);
-                return 5012;
-            }
-        }
-        fui = cJSON_GetObjectItemCaseSensitive(unit, "finalUnitIndication");
-        if (fui && cJSON_IsObject(fui))
-            *final_unit = true;
-        *well_formed = true;
-        rc = *unit_rc;
-    }
-    cJSON_Delete(root);
-    return rc;
-}
-
 /* Emit exact unsigned decimal JSON numbers without double rounding. */
 static void nchf_json_add_u64(cJSON *obj, const char *key, uint64_t v)
 {
@@ -627,6 +560,7 @@ static void deliver(nchf_job_t *job, ogs_diam_gy_message_t *gy,
     msg->recovery = job->recovery;
     msg->response_received = job->reply_response_received;
     msg->transport_unknown = job->reply_unknown;
+    msg->known_refusal = job->reply_known_refusal;
     msg->http_status = job->reply_status;
 
     e = smf_event_new(SMF_EVT_NCHF_MESSAGE);
@@ -688,6 +622,8 @@ typedef struct {
     uint32_t validity;
     bool final_unit;
     bool well_formed;
+    bool known_refusal;
+    bool ambiguous;
     char ref[128];
     char producer[64];
     char apiroot[256];
@@ -907,12 +843,7 @@ static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
         }
         res->response_received = true;
         res->status = status;
-        if (job->type == SMF_JOP_RELEASE &&
-                (status == 204 || status == 410 || status == 200)) {
-            res->unit_rc = 2001;
-            res->success = true;
-            done = true;
-        } else if (job->type == SMF_JOP_CREATE && status == 201) {
+        if (job->type == SMF_JOP_CREATE && status == 201) {
             if (resp.location[0]) {
                 const char *slash = strrchr(resp.location, '/');
                 if (slash && slash[1])
@@ -921,26 +852,33 @@ static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
             if (resp.producer_id[0])
                 ogs_cpystrn(res->producer, resp.producer_id,
                         sizeof(res->producer));
-            res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc,
-                    &res->well_formed);
-            res->success = res->unit_rc == 2001;
-            done = true;
         } else if (job->type == SMF_JOP_UPDATE && status == 200) {
             if (resp.producer_id[0])
                 ogs_cpystrn(res->producer, resp.producer_id,
                         sizeof(res->producer));
-            res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc,
-                    &res->well_formed);
-            res->success = res->unit_rc == 2001;
+        }
+        {
+            smf_nchf_response_result_t ev;
+            smf_nchf_evaluate_response(job->type, status, true,
+                    resp.data, smf_self()->charging.nchf_rating_group,
+                    &ev);
+            res->unit_rc = ev.unit_rc;
+            res->granted = ev.granted;
+            res->validity = ev.validity;
+            res->final_unit = ev.final_unit;
+            res->well_formed = ev.well_formed;
+            res->success = ev.success;
+            res->known_refusal = ev.known_refusal;
+            res->ambiguous = ev.ambiguous;
+        }
+        if (job->type == SMF_JOP_RELEASE &&
+                (status == 200 || status == 204 || status == 410)) {
             done = true;
-        } else if (status == 400 || status == 403 || status == 404 ||
-                   status == 410) {
-            res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc,
-                    &res->well_formed);
-            res->success = false;
+        } else if (job->type == SMF_JOP_CREATE && status == 201) {
+            done = true;
+        } else if (job->type == SMF_JOP_UPDATE && status == 200) {
+            done = true;
+        } else if (status >= 400 && status < 500) {
             done = true;
         } else {
             ogs_warn("[nchf] %s HTTP %ld",
@@ -1013,17 +951,64 @@ static void nchf_finalize_after_release(const char *session_id)
     smf_charging_journal_close_ur_summary(session_id);
 }
 
+static bool nchf_result_ambiguous(const nchf_job_t *job,
+        const nchf_result_t *final)
+{
+    (void)job;
+    return final->ambiguous || !final->response_received;
+}
+
+static uint32_t nchf_classify_failure(const nchf_job_t *job,
+        const nchf_result_t *final, const char **note, bool *unknown)
+{
+    if (job->type == SMF_JOP_RELEASE) {
+        if (!final->response_received) {
+            *unknown = true;
+            *note = "release_transport_unknown";
+            return SMF_JOP_STATE_OUTCOME_UNKNOWN;
+        }
+        if (final->known_refusal) {
+            *unknown = false;
+            *note = "release_rejected";
+            return SMF_JOP_STATE_TERMINAL_FAILURE;
+        }
+        *unknown = true;
+        *note = "release_outcome_unknown";
+        return SMF_JOP_STATE_OUTCOME_UNKNOWN;
+    }
+    if (!final->response_received) {
+        *unknown = true;
+        *note = "transport_unknown";
+        return SMF_JOP_STATE_OUTCOME_UNKNOWN;
+    }
+    if (nchf_result_ambiguous(job, final)) {
+        *unknown = true;
+        *note = "response_unknown_http_status";
+        return SMF_JOP_STATE_OUTCOME_UNKNOWN;
+    }
+    *unknown = false;
+    *note = "remote_rejected";
+    return SMF_JOP_STATE_TERMINAL_FAILURE;
+}
+
 static void process_job(nchf_job_t *job)
 {
     nchf_result_t res, final;
     ogs_diam_gy_message_t *gy;
     uint32_t state;
+    const char *note = NULL;
+    bool unknown = false;
+    bool accepted;
 
     if (!job)
         return;
     if (!job->body)
         job->body = build_body(job);
     if (!job->body) {
+        job->reply_response_received = false;
+        job->reply_unknown = true;
+        job->reply_known_refusal = false;
+        job->reply_status = 0;
         gy = make_gy(job->type, 5012, 0, 0, false);
         if (gy)
             deliver(job, gy, job->ref, job->producer_id,
@@ -1032,6 +1017,10 @@ static void process_job(nchf_job_t *job)
     }
 
     if (!nchf_journal_record(job, SMF_JOP_STATE_DISPATCHED, NULL, NULL)) {
+        job->reply_response_received = false;
+        job->reply_unknown = true;
+        job->reply_known_refusal = false;
+        job->reply_status = 0;
         gy = make_gy(job->type, 5012, 0, 0, false);
         if (gy)
             deliver(job, gy, job->ref, job->producer_id,
@@ -1048,50 +1037,47 @@ static void process_job(nchf_job_t *job)
         res.unit_rc = 5012;
     }
     final = res;
+    accepted = final.response_received && final.success &&
+        final.well_formed && final.unit_rc == 2001;
+    if (!accepted) {
+        final.granted = 0;
+        final.validity = 0;
+        final.final_unit = false;
+    }
+
     job->reply_response_received = final.response_received;
-    job->reply_unknown = !final.response_received ||
-        (job->type == SMF_JOP_UPDATE && final.response_received &&
-         final.status != 200 &&
-         !(final.status >= 400 && final.status < 500)) ||
-        (job->type == SMF_JOP_UPDATE && final.response_received &&
-         final.status == 200 && !final.success && !final.well_formed);
     job->reply_status = final.status;
+    job->reply_known_refusal = final.response_received &&
+        !final.success && final.known_refusal;
     if (res.response_received)
         nchf_failpoint_type(job->type, "after-response-unpersisted");
 
     if (job->type == SMF_JOP_RELEASE) {
-        if (!final.response_received) {
-            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
-            nchf_journal_record(job, state, &final, "release_transport_unknown");
-        } else {
+        if (accepted) {
+            job->reply_unknown = false;
             nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
                     &final, NULL);
             nchf_test_failpoint("after-release-response");
-            if (final.success) {
-                state = SMF_JOP_STATE_COMPLETED;
-                nchf_journal_record(job, state, &final, "release_completed");
-                nchf_finalize_after_release(job->charging_session_id);
-            } else {
-                state = SMF_JOP_STATE_TERMINAL_FAILURE;
-                nchf_journal_record(job, state, &final, "release_rejected");
-            }
-        }
-    } else {
-        if (!final.response_received) {
-            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
-            nchf_journal_record(job, state, &final, "transport_unknown");
-        } else if (!final.success && job->reply_unknown) {
-            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
-            nchf_journal_record(job, state, &final,
-                    "response_unknown_http_status");
-        } else if (!final.success) {
-            state = SMF_JOP_STATE_TERMINAL_FAILURE;
-            nchf_journal_record(job, state, &final, "remote_rejected");
+            state = SMF_JOP_STATE_COMPLETED;
+            nchf_journal_record(job, state, &final, "release_completed");
+            nchf_finalize_after_release(job->charging_session_id);
         } else {
-            state = SMF_JOP_STATE_RESPONSE_RECEIVED;
-            nchf_journal_record(job, state, &final, "response_persisted");
-            nchf_failpoint_type(job->type, "after-response-persisted");
+            state = nchf_classify_failure(job, &final, &note, &unknown);
+            job->reply_unknown = unknown;
+            nchf_journal_record(job, state, &final, note);
+            if (final.response_received &&
+                    state == SMF_JOP_STATE_OUTCOME_UNKNOWN)
+                nchf_test_failpoint("after-release-response");
         }
+    } else if (accepted) {
+        job->reply_unknown = false;
+        state = SMF_JOP_STATE_RESPONSE_RECEIVED;
+        nchf_journal_record(job, state, &final, "response_persisted");
+        nchf_failpoint_type(job->type, "after-response-persisted");
+    } else {
+        state = nchf_classify_failure(job, &final, &note, &unknown);
+        job->reply_unknown = unknown;
+        nchf_journal_record(job, state, &final, note);
     }
 
     if (final.ref[0])
@@ -1103,8 +1089,10 @@ static void process_job(nchf_job_t *job)
         ogs_cpystrn(job->target_apiroot, final.apiroot,
                 sizeof(job->target_apiroot));
 
-    gy = make_gy(job->type, final.unit_rc == 2001 ? 2001 : 5012,
-            final.granted, final.validity, final.final_unit);
+    gy = make_gy(job->type, accepted ? 2001 : 5012,
+            accepted ? final.granted : 0,
+            accepted ? final.validity : 0,
+            accepted ? final.final_unit : false);
     if (gy)
         deliver(job, gy,
                 job->type == SMF_JOP_CREATE ?
@@ -1379,43 +1367,55 @@ static void process_recovery_session(const char *session_id)
             res.response_received = false;
             res.success = false;
             res.unit_rc = 5012;
-            nchf_journal_record(job, SMF_JOP_STATE_RECOVERY_REQUIRED,
-                    &res, "recovery_transport_unknown");
-            nchf_job_free(job);
-            transport_failed = true;
-            break;
         }
-        if (job->type == SMF_JOP_RELEASE) {
-            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
-                    &res, NULL);
-            if (res.success) {
+        {
+            bool accepted = res.response_received && res.success &&
+                res.well_formed && res.unit_rc == 2001;
+            if (!accepted) {
+                res.granted = 0;
+                res.validity = 0;
+                res.final_unit = false;
+            }
+            if (accepted && job->type == SMF_JOP_RELEASE) {
+                nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                        &res, NULL);
                 nchf_journal_record(job, SMF_JOP_STATE_COMPLETED,
                         &res, "recovery_release_completed");
                 release_done = true;
+            } else if (accepted) {
+                nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                        &res, "recovery_response_persisted");
+                if (res.ref[0]) {
+                    have_resource = true;
+                    ogs_cpystrn(ref, res.ref, sizeof(ref));
+                }
+                if (res.producer[0])
+                    ogs_cpystrn(producer, res.producer, sizeof(producer));
+                if (res.apiroot[0])
+                    ogs_cpystrn(apiroot, res.apiroot, sizeof(apiroot));
+                if (op->request_body[0])
+                    ogs_cpystrn(prior_body, op->request_body,
+                            sizeof(prior_body));
+            } else if (nchf_result_ambiguous(job, &res)) {
+                nchf_journal_record(job,
+                        SMF_JOP_STATE_RECOVERY_REQUIRED, &res,
+                        job->type == SMF_JOP_RELEASE ?
+                            "recovery_release_outcome_unknown" :
+                            "recovery_response_unknown");
+                transport_failed = true;
             } else {
-                nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
-                        &res, "recovery_release_rejected");
-                release_done = true;
+                nchf_journal_record(job,
+                        SMF_JOP_STATE_TERMINAL_FAILURE, &res,
+                        job->type == SMF_JOP_RELEASE ?
+                            "recovery_release_rejected" :
+                            "recovery_remote_rejected");
+                if (job->type == SMF_JOP_RELEASE)
+                    release_done = true;
             }
-        } else if (res.success) {
-            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
-                    &res, "recovery_response_persisted");
-            if (res.ref[0]) {
-                have_resource = true;
-                ogs_cpystrn(ref, res.ref, sizeof(ref));
-            }
-            if (res.producer[0])
-                ogs_cpystrn(producer, res.producer, sizeof(producer));
-            if (res.apiroot[0])
-                ogs_cpystrn(apiroot, res.apiroot, sizeof(apiroot));
-            if (op->request_body[0])
-                ogs_cpystrn(prior_body, op->request_body,
-                        sizeof(prior_body));
-        } else {
-            nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
-                    &res, "recovery_remote_rejected");
         }
         nchf_job_free(job);
+        if (transport_failed)
+            break;
     }
     free(arr);
 
@@ -1505,15 +1505,24 @@ static void process_recovery_session(const char *session_id)
                 nchf_job_free(job);
                 return;
             }
-            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
-                    &res, NULL);
-            if (res.success) {
+            if (res.success && res.well_formed && res.unit_rc == 2001) {
+                nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                        &res, NULL);
                 nchf_journal_record(job, SMF_JOP_STATE_COMPLETED,
                         &res, "cleanup_release_completed");
                 release_done = true;
-            } else {
+            } else if (res.known_refusal) {
+                nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                        &res, NULL);
                 nchf_journal_record(job, SMF_JOP_STATE_TERMINAL_FAILURE,
                         &res, "cleanup_release_rejected");
+            } else {
+                nchf_journal_record(job, SMF_JOP_STATE_RECOVERY_REQUIRED,
+                        &res, "cleanup_release_outcome_unknown");
+                ogs_warn("[journal] cleanup Release for %s outcome unknown",
+                        session_id);
+                nchf_job_free(job);
+                return;
             }
             nchf_job_free(job);
         } else {
@@ -1782,6 +1791,59 @@ static void nchf_deliver_failure(nchf_job_t *job)
     if (gy)
         deliver(job, gy, job->ref, job->producer_id,
                 job->target_apiroot, job->seq);
+}
+
+static void nchf_sess_ur_identity(smf_sess_t *sess, uint32_t *ntype,
+        char *nval, size_t nval_size)
+{
+    if (ntype)
+        *ntype = 0;
+    if (nval && nval_size)
+        nval[0] = '\0';
+    if (sess && sess->pfcp_node)
+        nchf_format_node_id(&sess->pfcp_node->node_id, ntype, nval,
+                nval_size);
+}
+
+bool smf_nchf_ur_seqn_seen(smf_sess_t *sess, uint32_t urr_id, uint32_t seqn)
+{
+    uint32_t ntype = 0;
+    char nval[128] = "";
+    uint32_t gen = 0;
+
+    if (!sess || !sess->nchf.session_id[0] || !sess->pfcp_node ||
+            !sess->smf_n4_seid || !sess->upf_n4_seid)
+        return false;
+    nchf_sess_ur_identity(sess, &ntype, nval, sizeof(nval));
+    gen = sess->pfcp_node->remote_recovery;
+    return smf_charging_journal_seqn_seen(sess->nchf.session_id,
+            sess->smf_n4_seid, sess->upf_n4_seid, ntype, nval, gen,
+            urr_id, seqn);
+}
+
+void smf_nchf_note_ur_seqn(smf_sess_t *sess, uint32_t urr_id, uint32_t seqn)
+{
+    uint32_t ntype = 0;
+    char nval[128] = "";
+    uint32_t gen = 0;
+
+    if (!sess || !sess->nchf.session_id[0] || !sess->pfcp_node ||
+            !sess->smf_n4_seid || !sess->upf_n4_seid)
+        return;
+    nchf_sess_ur_identity(sess, &ntype, nval, sizeof(nval));
+    gen = sess->pfcp_node->remote_recovery;
+    (void)smf_charging_journal_note_ur_seqn(sess->nchf.session_id,
+            sess->smf_n4_seid, sess->upf_n4_seid, ntype, nval, gen,
+            urr_id, seqn);
+}
+
+bool smf_nchf_usage_range_bad(smf_sess_t *sess)
+{
+    if (!sess)
+        return false;
+    return smf_nchf_volume_range_bad(sess->gy.ul_octets,
+            sess->gy.dl_octets, sess->gy.last_report.ul_octets,
+            sess->gy.last_report.dl_octets);
 }
 
 void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
@@ -2103,6 +2165,7 @@ void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
                 sizeof(sess->nchf.target_apiroot));
     sess->nchf.reply_response_received = msg->response_received;
     sess->nchf.reply_transport_unknown = msg->transport_unknown;
+    sess->nchf.reply_known_refusal = msg->known_refusal;
     sess->nchf.reply_http_status = msg->http_status;
     if (msg->seq > sess->nchf.seq)
         sess->nchf.seq = msg->seq;
@@ -2584,7 +2647,23 @@ void smf_nchf_detached_cleanup(const char *op_id)
         return;
     if (!smf_charging_journal_get(op_id, &op))
         return;
-    if (op.op_type == SMF_JOP_RELEASE || !op.charging_session_id[0])
+    if (op.op_type == SMF_JOP_RELEASE) {
+        if (op.charging_session_id[0] &&
+                (op.state == SMF_JOP_STATE_TERMINAL_FAILURE ||
+                 op.state == SMF_JOP_STATE_OUTCOME_UNKNOWN ||
+                 op.state == SMF_JOP_STATE_RECOVERY_REQUIRED)) {
+            const char *note = op.outcome_note[0] ? op.outcome_note :
+                "release_unresolved";
+            (void)smf_charging_recovery_mark_unresolved(NULL,
+                    op.charging_session_id,
+                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE, note);
+            ogs_error("[nchf] detached Release outcome unresolved "
+                      "session=%s op=%s note=%s",
+                    op.charging_session_id, op_id, note);
+        }
+        return;
+    }
+    if (!op.charging_session_id[0])
         return;
     pthread_mutex_lock(&nchf.lock);
     nchf_recovery_add(op.charging_session_id);

@@ -610,6 +610,7 @@ typedef struct smf_sess_s {
         uint64_t prev_report_dl;
         bool reply_response_received;
         bool reply_transport_unknown;
+        bool reply_known_refusal;
         long reply_http_status;
         bool created;                 /* CHF resource established */
         bool released;                /* CHF resource released */

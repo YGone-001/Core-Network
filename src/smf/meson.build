@@ -94,6 +94,7 @@ libsmf_sources = files('''
     gx-handler.c
     gy-handler.c
     nchf.c
+    nchf-response.c
     charging-journal.c
     charging-recovery.c
     pfcp-path.c
