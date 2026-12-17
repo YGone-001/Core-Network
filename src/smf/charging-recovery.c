@@ -1727,8 +1727,16 @@ static rec_ctx_t *rec_load_or_create(const char *session_id,
 static bool rec_session_unknown_establishment(const char *session_id)
 {
     smf_journal_op_t *all;
+    smf_nchf_recovery_meta_t meta;
     size_t count = 0, i;
     bool found = false;
+
+    /* Completed/released resources and sessions whose PFCP establishment
+     * already recorded an UP F-SEID are not unknown establishments. */
+    if (!smf_nchf_recovery_meta(session_id, &meta))
+        return false;
+    if (meta.release_completed || meta.pfcp_up_seid)
+        return false;
 
     all = smf_charging_journal_get_all(&count);
     if (!all)

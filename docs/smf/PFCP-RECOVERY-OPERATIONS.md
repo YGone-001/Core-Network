@@ -19,7 +19,7 @@ Recovery requires identity verification before gating, deletion or settlement: U
 
 ## 3. Unknown PFCP establishment outcome
 
-Standard PFCP has no generic remote session enumeration or lookup by CP F-SEID. If PFCP Session Establishment was dispatched but the UP F-SEID was not durably recorded, the SMF cannot safely query or delete the unknown UPF session. It persists UNRESOLVED class=UNKNOWN_ESTABLISHMENT and leaves the CHF reservation active as visible exposure. It does not invent a session-list procedure or force a global UPF reset. If establishment was never dispatched, legacy cleanup Release remains the safe path.
+Standard PFCP has no generic remote session enumeration or lookup by CP F-SEID. If PFCP Session Establishment was dispatched but the UP F-SEID was not durably recorded, the SMF cannot safely query or delete the unknown UPF session. It persists UNRESOLVED class=UNKNOWN_ESTABLISHMENT and leaves the CHF reservation active as visible exposure. It does not invent a session-list procedure or force a global UPF reset. If establishment was never dispatched, legacy cleanup Release remains the safe path. Completed sessions with release_completed or a recorded UP F-SEID are never reclassified as UNKNOWN_ESTABLISHMENT during startup recovery.
 
 ## 4. Final Usage and PFCP deletion durability
 
