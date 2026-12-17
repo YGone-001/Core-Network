@@ -39,7 +39,7 @@ A per-session deterministic UR-SEQN summary record (SMF_JOP_UR_SEQN_SUMMARY) per
 
 ## 6. Supported usage counter range and invalid journal evidence
 
-Journal 64-bit amounts are stored as unsigned decimal strings; invalid decimal strings or negative/out-of-range values fail journal loading closed. UPF counters and SMF deltas use overflow-checked/saturating uint64 arithmetic. The supported Nchf financial volume range is 0..2^53-1 (exact JSON integer limit). Recovery or normal Nchf propagation of usage exceeding that range is rejected/quarantined as UNRESOLVED class=USAGE_RANGE_UNSUPPORTED (same-session PFCP counter regression is UNRESOLVED class=COUNTER_REGRESSION); it is never rounded down or converted through floating-point financial arithmetic. 32-bit PFCP unsigned fields and signed 64-bit journal persistence boundaries are preserved without truncation.
+Journal 64-bit amounts are stored as unsigned decimal strings; invalid decimal strings or negative/out-of-range values fail journal loading closed. UPF counters and SMF deltas use overflow-checked/saturating uint64 arithmetic. The supported Nchf financial volume range is 0..2^53-1 (exact JSON integer limit). Nchf request volume/integer fields are emitted as exact decimal JSON tokens (not binary64-formatted numbers), so values up to 2^53-1 round-trip without scientific-notation or mantissa rounding. Recovery or normal Nchf propagation of usage exceeding that range is rejected/quarantined as UNRESOLVED class=USAGE_RANGE_UNSUPPORTED (same-session PFCP counter regression is UNRESOLVED class=COUNTER_REGRESSION); it is never rounded down or converted through floating-point financial arithmetic. PFCP Volume Measurement aggregation is saturating and preserves total-only reports; 32-bit PFCP unsigned fields and 64-bit journal decimal-string persistence boundaries are preserved without truncation.
 
 ## 7. Unresolved charging exposure lifecycle
 
@@ -71,7 +71,7 @@ OCS correlation uses existing read-only HTTP endpoints /reservation-info?session
 
 ## 9. Pending report / Query URR concurrency
 
-UPF Session Report Response commits a pending snapshot only when the response transaction's original report UR-SEQN matches the pending report; a delayed old acknowledgement cannot commit a newer pending report or overwrite a snapshot already advanced by Query URR. Query URR response cache is per URR (keyed by URR ID + Query URR Reference), holds up to two usage report entries, is overwritten by a new reference and cleared when the URR/session is removed.
+UPF Session Report Response commits a pending snapshot only when the response transaction's original URR-ID and report UR-SEQN both match the pending report; a delayed old acknowledgement cannot commit a newer pending report, and a response for one URR cannot commit another URR's pending snapshot even when their per-URR UR-SEQNs are equal. Query URR response cache is per URR (keyed by URR ID + Query URR Reference), holds up to two usage report entries, is overwritten by a new reference and cleared when the URR/session is removed; a Query URR without a Query URR Reference is always evaluated fresh rather than served from the cache.
 
 ## 10. Authorization boundaries
 
@@ -90,7 +90,10 @@ the counters.  No fixed correction constant is subtracted or added.
 When the quota is exhausted or a packet is rejected by this admission gate, the
 UPF sends a Usage Report with the Volume Quota trigger (once per pending report
 window) and keeps forwarding blocked for that URR until the SMF installs a new
-grant through PFCP Update URR.  Accepting a Session Report Response advances the
+positive grant through PFCP Update URR. A zero or absent grant never renews the
+quota baseline and never clears the blocked state; quota baseline/blocking state
+is updated only after the complete PFCP Session Modification request has been
+validated and accepted.  Accepting a Session Report Response advances the
 pending snapshot; a delayed acknowledgement is matched by its original UR-SEQN
 and cannot commit a newer snapshot or overwrite Query URR state.  Query URR while
 a report is pending returns the pending snapshot as its own entry followed by
@@ -111,3 +114,12 @@ DNN matching for SMF Nchf charging-path selection is case-insensitive (3GPP DNN
 labels are case-insensitive), and the Nchf request body `dnnId` is canonicalized
 to lowercase before sending to CHF so it matches canonical tariff rules. The
 original DNN is preserved for PDU session handling.
+## 13. Nchf quota response and failure handling
+
+SMF Nchf Create/Update response handling:
+
+- A valid positive grant installs PFCP Update URR with the granted volume and threshold; UPF renews its per-grant baseline only after accepting the complete modification.
+- A 2001 response with no grantedUnit (or grantedUnit totalVolume 0) from CHF (including OCS balance exhaustion / Final-Unit TERMINATE) does not install or renew any PFCP quota. With finalUnitIndication the SMF sends PFCP Session Deletion first, collects the final usage from the deletion response, and then sends Nchf Release carrying that remaining usage; it does not send an early zero-usage Release.
+- HTTP 4xx Update refusal is treated as a definite pre-execution refusal: the pre-Update report snapshot is restored so the termination Release settles the unreported usage, and no new quota is installed.
+- HTTP timeout, malformed/invalid 200 Update responses and other non-4xx failure statuses are treated as unknown outcome: the journal keeps OUTCOME_UNKNOWN, the UPF old grant and quota-blocked state stay intact, no zero-usage Release is emitted, the charging exposure is marked UNRESOLVED (RETRY_EXHAUSTED), and recovery on restart replays the identical Update operation/sequence idempotently before cleanup Release.
+- Update retries are bounded by the configured retry count; a delayed/retransmitted response cannot install a second grant because operation identity (ChargingDataRef + invocationSequenceNumber + payload fingerprint) is stable.

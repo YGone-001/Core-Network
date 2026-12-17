@@ -71,6 +71,9 @@ typedef struct nchf_job_s {
     bool pfcp_ur_seqn_valid;
     char *body;
     bool recovery;
+    bool reply_response_received;
+    bool reply_unknown;
+    long reply_status;
 } nchf_job_t;
 
 typedef struct {
@@ -358,7 +361,8 @@ static bool json_u64(const cJSON *obj, const char *key, uint64_t *out)
 }
 
 static uint32_t parse_grant(const char *json, uint64_t *granted,
-        uint32_t *validity, bool *final_unit, uint32_t *unit_rc)
+        uint32_t *validity, bool *final_unit, uint32_t *unit_rc,
+        bool *well_formed)
 {
     cJSON *root;
     cJSON *units, *unit, *granted_obj, *fui;
@@ -368,6 +372,7 @@ static uint32_t parse_grant(const char *json, uint64_t *granted,
     *validity = 0;
     *final_unit = false;
     *unit_rc = 5012;
+    *well_formed = false;
 
     if (!json || !json[0])
         return rc;
@@ -379,7 +384,7 @@ static uint32_t parse_grant(const char *json, uint64_t *granted,
     units = cJSON_GetObjectItemCaseSensitive(root,
             "multipleUnitInformation");
     unit = cJSON_IsArray(units) ? cJSON_GetArrayItem(units, 0) : NULL;
-    if (unit) {
+    if (unit && cJSON_IsObject(unit)) {
         cJSON *item = cJSON_GetObjectItemCaseSensitive(unit, "resultCode");
 
         if (cJSON_IsNumber(item))
@@ -390,15 +395,34 @@ static uint32_t parse_grant(const char *json, uint64_t *granted,
         if (cJSON_IsNumber(item) && item->valuedouble > 0)
             *validity = (uint32_t)item->valuedouble;
         granted_obj = cJSON_GetObjectItemCaseSensitive(unit, "grantedUnit");
-        if (granted_obj)
-            (void)json_u64(granted_obj, "totalVolume", granted);
+        if (granted_obj) {
+            if (!cJSON_IsObject(granted_obj) ||
+                    !json_u64(granted_obj, "totalVolume", granted)) {
+                *unit_rc = 5012;
+                cJSON_Delete(root);
+                return 5012;
+            }
+        }
         fui = cJSON_GetObjectItemCaseSensitive(unit, "finalUnitIndication");
         if (fui && cJSON_IsObject(fui))
             *final_unit = true;
+        *well_formed = true;
         rc = *unit_rc;
     }
     cJSON_Delete(root);
     return rc;
+}
+
+/* Emit exact unsigned decimal JSON numbers without double rounding. */
+static void nchf_json_add_u64(cJSON *obj, const char *key, uint64_t v)
+{
+    char buf[32];
+    cJSON *raw;
+
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
+    raw = cJSON_CreateRaw(buf);
+    if (raw)
+        cJSON_AddItemToObject(obj, key, raw);
 }
 
 static char *build_body(const nchf_job_t *job)
@@ -419,8 +443,7 @@ static char *build_body(const nchf_job_t *job)
     }
 
     cJSON_AddStringToObject(root, "invocationTimeStamp", job->timestamp);
-    cJSON_AddNumberToObject(root, "invocationSequenceNumber",
-            (double)job->seq);
+    nchf_json_add_u64(root, "invocationSequenceNumber", job->seq);
     {
         char supi[48];
         snprintf(supi, sizeof(supi), "imsi-%s", job->imsi);
@@ -442,12 +465,11 @@ static char *build_body(const nchf_job_t *job)
         cJSON_Delete(root);
         return NULL;
     }
-    cJSON_AddNumberToObject(unit, "ratingGroup",
-            (double)smf_self()->charging.nchf_rating_group);
+    nchf_json_add_u64(unit, "ratingGroup",
+            smf_self()->charging.nchf_rating_group);
     requested = cJSON_CreateObject();
     if (requested) {
-        cJSON_AddNumberToObject(requested, "totalVolume",
-                (double)job->requested);
+        nchf_json_add_u64(requested, "totalVolume", job->requested);
         cJSON_AddItemToObject(unit, "requestedUnit", requested);
     }
     if (job->used > 0) {
@@ -456,9 +478,8 @@ static char *build_body(const nchf_job_t *job)
             cJSON *container = cJSON_CreateObject();
 
             if (container) {
-                cJSON_AddNumberToObject(container, "totalVolume",
-                        (double)job->used);
-                cJSON_AddNumberToObject(container, "localSequenceNumber", 1);
+                nchf_json_add_u64(container, "totalVolume", job->used);
+                nchf_json_add_u64(container, "localSequenceNumber", 1);
                 cJSON_AddItemToArray(used, container);
             }
             cJSON_AddItemToObject(unit, "usedUnitContainer", used);
@@ -468,8 +489,7 @@ static char *build_body(const nchf_job_t *job)
     cJSON_AddItemToObject(root, "multipleUnitUsage", units);
 
     pdu_chg = cJSON_CreateObject();
-    cJSON_AddNumberToObject(pdu_chg, "chargingId",
-            (double)job->charging_id);
+    nchf_json_add_u64(pdu_chg, "chargingId", job->charging_id);
     pdu_info = cJSON_CreateObject();
     if (pdu_info) {
         char dnn[sizeof(job->dnn)];
@@ -478,7 +498,7 @@ static char *build_body(const nchf_job_t *job)
         ogs_cpystrn(dnn, job->dnn, sizeof(dnn));
         for (di = 0; dnn[di]; di++)
             dnn[di] = (char)tolower((unsigned char)dnn[di]);
-        cJSON_AddNumberToObject(pdu_info, "pduSessionID", (double)job->psi);
+        nchf_json_add_u64(pdu_info, "pduSessionID", job->psi);
         cJSON_AddStringToObject(pdu_info, "dnnId", dnn);
         cJSON_AddItemToObject(pdu_chg, "pduSessionInformation", pdu_info);
     }
@@ -605,6 +625,9 @@ static void deliver(nchf_job_t *job, ogs_diam_gy_message_t *gy,
         ogs_cpystrn(msg->session_id, job->charging_session_id,
                 sizeof(msg->session_id));
     msg->recovery = job->recovery;
+    msg->response_received = job->reply_response_received;
+    msg->transport_unknown = job->reply_unknown;
+    msg->http_status = job->reply_status;
 
     e = smf_event_new(SMF_EVT_NCHF_MESSAGE);
     if (!e) {
@@ -664,6 +687,7 @@ typedef struct {
     uint64_t granted;
     uint32_t validity;
     bool final_unit;
+    bool well_formed;
     char ref[128];
     char producer[64];
     char apiroot[256];
@@ -898,7 +922,8 @@ static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
                 ogs_cpystrn(res->producer, resp.producer_id,
                         sizeof(res->producer));
             res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc);
+                    &res->validity, &res->final_unit, &res->unit_rc,
+                    &res->well_formed);
             res->success = res->unit_rc == 2001;
             done = true;
         } else if (job->type == SMF_JOP_UPDATE && status == 200) {
@@ -906,13 +931,15 @@ static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
                 ogs_cpystrn(res->producer, resp.producer_id,
                         sizeof(res->producer));
             res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc);
+                    &res->validity, &res->final_unit, &res->unit_rc,
+                    &res->well_formed);
             res->success = res->unit_rc == 2001;
             done = true;
         } else if (status == 400 || status == 403 || status == 404 ||
                    status == 410) {
             res->unit_rc = parse_grant(resp.data, &res->granted,
-                    &res->validity, &res->final_unit, &res->unit_rc);
+                    &res->validity, &res->final_unit, &res->unit_rc,
+                    &res->well_formed);
             res->success = false;
             done = true;
         } else {
@@ -1021,6 +1048,14 @@ static void process_job(nchf_job_t *job)
         res.unit_rc = 5012;
     }
     final = res;
+    job->reply_response_received = final.response_received;
+    job->reply_unknown = !final.response_received ||
+        (job->type == SMF_JOP_UPDATE && final.response_received &&
+         final.status != 200 &&
+         !(final.status >= 400 && final.status < 500)) ||
+        (job->type == SMF_JOP_UPDATE && final.response_received &&
+         final.status == 200 && !final.success && !final.well_formed);
+    job->reply_status = final.status;
     if (res.response_received)
         nchf_failpoint_type(job->type, "after-response-unpersisted");
 
@@ -1045,6 +1080,10 @@ static void process_job(nchf_job_t *job)
         if (!final.response_received) {
             state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
             nchf_journal_record(job, state, &final, "transport_unknown");
+        } else if (!final.success && job->reply_unknown) {
+            state = SMF_JOP_STATE_OUTCOME_UNKNOWN;
+            nchf_journal_record(job, state, &final,
+                    "response_unknown_http_status");
         } else if (!final.success) {
             state = SMF_JOP_STATE_TERMINAL_FAILURE;
             nchf_journal_record(job, state, &final, "remote_rejected");
@@ -1177,7 +1216,7 @@ static char *nchf_build_cleanup_release_body(const char *prior_body,
     cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationTimeStamp");
     cJSON_AddStringToObject(root, "invocationTimeStamp", ts);
     cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationSequenceNumber");
-    cJSON_AddNumberToObject(root, "invocationSequenceNumber", (double)seq);
+    nchf_json_add_u64(root, "invocationSequenceNumber", seq);
 
     units = cJSON_GetObjectItemCaseSensitive(root, "multipleUnitUsage");
     unit = cJSON_IsArray(units) ? cJSON_GetArrayItem(units, 0) : NULL;
@@ -1189,7 +1228,7 @@ static char *nchf_build_cleanup_release_body(const char *prior_body,
     item = cJSON_GetObjectItemCaseSensitive(unit, "requestedUnit");
     if (item) {
         cJSON_DeleteItemFromObjectCaseSensitive(item, "totalVolume");
-        cJSON_AddNumberToObject(item, "totalVolume", 0);
+        nchf_json_add_u64(item, "totalVolume", 0);
     }
     out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -1736,6 +1775,9 @@ static void nchf_deliver_failure(nchf_job_t *job)
 
     if (!job)
         return;
+    job->reply_response_received = false;
+    job->reply_unknown = true;
+    job->reply_status = 0;
     gy = make_gy(job->type, 5012, 0, 0, false);
     if (gy)
         deliver(job, gy, job->ref, job->producer_id,
@@ -1750,6 +1792,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
     uint64_t ul = 0, dl = 0, cur, used = 0;
     bool update_report = false;
     bool counter_regression = false;
+    bool range_unsupported = false;
 
     if (!sess || !nchf.enabled)
         return;
@@ -1836,6 +1879,12 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         job->ul_octets = sess->gy.ul_octets;
         job->dl_octets = sess->gy.dl_octets;
     } else if (cc_request_type == OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST) {
+        if (sess->nchf.update_unresolved) {
+            ogs_warn("[nchf] skip Update with unresolved previous outcome "
+                     "psi=%u", sess->psi);
+            ogs_free(job);
+            return;
+        }
         if (!sess->nchf.created || sess->nchf.update_pending ||
                 sess->nchf.release_pending || sess->nchf.released) {
             ogs_warn("[nchf] skip Update psi=%u created=%d update_pending=%d "
@@ -1848,14 +1897,19 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         job->type = SMF_JOP_UPDATE;
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
-        cur = ul + dl;
-        if (cur >= (sess->gy.last_report.ul_octets +
-                    sess->gy.last_report.dl_octets))
-            used = cur - (sess->gy.last_report.ul_octets +
-                          sess->gy.last_report.dl_octets);
-        else {
-            used = 0;
-            counter_regression = true;
+        if (ul > UINT64_MAX - dl || ul > NCHF_MAX_EXACT_INT ||
+                dl > NCHF_MAX_EXACT_INT) {
+            range_unsupported = true;
+        } else {
+            cur = ul + dl;
+            if (cur >= (sess->gy.last_report.ul_octets +
+                        sess->gy.last_report.dl_octets))
+                used = cur - (sess->gy.last_report.ul_octets +
+                              sess->gy.last_report.dl_octets);
+            else {
+                used = 0;
+                counter_regression = true;
+            }
         }
         update_report = true;
         job->ul_octets = ul;
@@ -1865,6 +1919,12 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         job->requested = 0;
         ogs_cpystrn(job->ref, sess->nchf.ref, sizeof(job->ref));
     } else {
+        if (sess->nchf.update_unresolved) {
+            ogs_error("[nchf] Release suppressed: prior Update outcome "
+                     "unresolved psi=%u", sess->psi);
+            ogs_free(job);
+            return;
+        }
         if (sess->nchf.release_pending || sess->nchf.released) {
             ogs_warn("[nchf] Release already pending/done psi=%u", sess->psi);
             ogs_free(job);
@@ -1878,14 +1938,19 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         job->type = SMF_JOP_RELEASE;
         ul = sess->gy.ul_octets;
         dl = sess->gy.dl_octets;
-        cur = ul + dl;
-        if (cur >= (sess->gy.last_report.ul_octets +
-                    sess->gy.last_report.dl_octets))
-            used = cur - (sess->gy.last_report.ul_octets +
-                          sess->gy.last_report.dl_octets);
-        else {
-            used = 0;
-            counter_regression = true;
+        if (ul > UINT64_MAX - dl || ul > NCHF_MAX_EXACT_INT ||
+                dl > NCHF_MAX_EXACT_INT) {
+            range_unsupported = true;
+        } else {
+            cur = ul + dl;
+            if (cur >= (sess->gy.last_report.ul_octets +
+                        sess->gy.last_report.dl_octets))
+                used = cur - (sess->gy.last_report.ul_octets +
+                              sess->gy.last_report.dl_octets);
+            else {
+                used = 0;
+                counter_regression = true;
+            }
         }
         update_report = true;
         job->ul_octets = ul;
@@ -1911,8 +1976,7 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         return;
     }
 
-    if (ul > UINT64_MAX - dl ||
-            used > NCHF_MAX_EXACT_INT ||
+    if (range_unsupported || used > NCHF_MAX_EXACT_INT ||
             job->requested > NCHF_MAX_EXACT_INT) {
         ogs_error("[nchf] unsupported volume range psi=%u ul=%llu dl=%llu "
                   "used=%llu requested=%llu", sess->psi,
@@ -1955,6 +2019,9 @@ void smf_nchf_send(smf_sess_t *sess, ogs_pool_id_t xact_id,
         sess->nchf.update_pending = true;
         sess->nchf.seq = job->seq;
         if (update_report) {
+            sess->nchf.prev_report_valid = true;
+            sess->nchf.prev_report_ul = sess->gy.last_report.ul_octets;
+            sess->nchf.prev_report_dl = sess->gy.last_report.dl_octets;
             sess->gy.last_report.ul_octets = ul;
             sess->gy.last_report.dl_octets = dl;
         }
@@ -2012,6 +2079,10 @@ void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
             break;
         case OGS_DIAM_GY_CC_REQUEST_TYPE_UPDATE_REQUEST:
             sess->nchf.update_pending = false;
+            if (ok) {
+                sess->nchf.prev_report_valid = false;
+                sess->nchf.update_unresolved = false;
+            }
             break;
         case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
             sess->nchf.release_pending = false;
@@ -2030,6 +2101,9 @@ void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
     if (msg->target_apiroot[0])
         ogs_cpystrn(sess->nchf.target_apiroot, msg->target_apiroot,
                 sizeof(sess->nchf.target_apiroot));
+    sess->nchf.reply_response_received = msg->response_received;
+    sess->nchf.reply_transport_unknown = msg->transport_unknown;
+    sess->nchf.reply_http_status = msg->http_status;
     if (msg->seq > sess->nchf.seq)
         sess->nchf.seq = msg->seq;
     if (msg->op_id[0] && msg->gy_message &&
@@ -2155,7 +2229,7 @@ static char *nchf_build_update_body_from_prior(const char *prior_body,
     cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationTimeStamp");
     cJSON_AddStringToObject(root, "invocationTimeStamp", ts);
     cJSON_DeleteItemFromObjectCaseSensitive(root, "invocationSequenceNumber");
-    cJSON_AddNumberToObject(root, "invocationSequenceNumber", (double)seq);
+    nchf_json_add_u64(root, "invocationSequenceNumber", seq);
 
     units = cJSON_GetObjectItemCaseSensitive(root, "multipleUnitUsage");
     unit = cJSON_IsArray(units) ? cJSON_GetArrayItem(units, 0) : NULL;
@@ -2171,7 +2245,7 @@ static char *nchf_build_update_body_from_prior(const char *prior_body,
     }
     if (requested) {
         cJSON_DeleteItemFromObjectCaseSensitive(requested, "totalVolume");
-        cJSON_AddNumberToObject(requested, "totalVolume", 0);
+        nchf_json_add_u64(requested, "totalVolume", 0);
     }
     cJSON_DeleteItemFromObjectCaseSensitive(unit, "usedUnitContainer");
     used_arr = cJSON_CreateArray();
@@ -2184,8 +2258,8 @@ static char *nchf_build_update_body_from_prior(const char *prior_body,
         cJSON_Delete(root);
         return NULL;
     }
-    cJSON_AddNumberToObject(container, "totalVolume", (double)used);
-    cJSON_AddNumberToObject(container, "localSequenceNumber", 1);
+    nchf_json_add_u64(container, "totalVolume", used);
+    nchf_json_add_u64(container, "localSequenceNumber", 1);
     cJSON_AddItemToArray(used_arr, container);
     cJSON_AddItemToObject(unit, "usedUnitContainer", used_arr);
 

@@ -18,6 +18,9 @@ typedef struct smf_nchf_message_s {
     char op_id[65];
     char session_id[65];
     bool recovery;
+    bool response_received;
+    bool transport_unknown;
+    long http_status;
     uint32_t seq;
 } smf_nchf_message_t;
 

@@ -396,6 +396,19 @@ uint32_t smf_gy_handle_cca_update_request_5gc(
     }
     urr = bearer->urr;
 
+    sess->gy.final_unit = gy_message->cca.final.cc_final_action_present;
+    if (gy_message->cca.granted.cc_total_octets_present &&
+            gy_message->cca.granted.cc_total_octets == 0) {
+        /* No positive replacement grant: never install a zero/empty quota
+         * update or renew the UPF baseline. Keep UPF blocked on the old
+         * baseline; termination (if FUI) happens through final deletion. */
+        ogs_info("[Nchf Update] imsi=%s dnn=%s granted=0 threshold=%u "
+                 "final_unit=%d action=no_pfcp_quota_install",
+                smf_ue->imsi_bcd, sess->session.name,
+                gy_message->cca.volume_threshold, sess->gy.final_unit);
+        return ER_DIAMETER_SUCCESS;
+    }
+
     prev_meas_method = urr->meas_method;
     prev_rep_triggers = urr->rep_triggers;
     prev_quota_validity_time = urr->quota_validity_time;

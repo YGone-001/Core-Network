@@ -9,6 +9,33 @@
 #include "fd-path.h"
 #include "nchf.h"
 
+static uint64_t smf_gy_sat_add(uint64_t a, uint64_t b)
+{
+    return b > UINT64_MAX - a ? UINT64_MAX : a + b;
+}
+
+/* Aggregate a decoded PFCP Volume Measurement into the session UL/DL
+ * counters without wrap, preserving total-only reports. */
+static void smf_gy_add_volume(uint64_t *ul, uint64_t *dl,
+        const ogs_pfcp_volume_measurement_t *v)
+{
+    uint64_t add_ul = 0, add_dl = 0;
+
+    if (v->ulvol)
+        add_ul = v->uplink_volume;
+    if (v->dlvol)
+        add_dl = v->downlink_volume;
+    if (!v->ulvol && !v->dlvol && v->tovol) {
+        add_ul = v->total_volume;
+    } else if (v->tovol && !v->dlvol && v->total_volume > add_ul) {
+        add_dl = v->total_volume - add_ul;
+    } else if (v->tovol && !v->ulvol && v->total_volume > add_dl) {
+        add_ul = v->total_volume - add_dl;
+    }
+    *ul = smf_gy_sat_add(*ul, add_ul);
+    *dl = smf_gy_sat_add(*dl, add_dl);
+}
+
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
     switch (gtp_version) {
@@ -1197,10 +1224,8 @@ int smf_5gc_n4_handle_session_deletion_response(
                 ogs_error("Invalid Volume Measurement");
                 continue;
             }
-            if (volume.ulvol)
-                sess->gy.ul_octets += volume.uplink_volume;
-            if (volume.dlvol)
-                sess->gy.dl_octets += volume.downlink_volume;
+            smf_gy_add_volume(&sess->gy.ul_octets, &sess->gy.dl_octets,
+                    &volume);
             if (use_rep->duration_measurement.presence)
                 sess->gy.duration += use_rep->duration_measurement.u32;
             if (use_rep->ur_seqn.presence) {
@@ -1645,10 +1670,8 @@ uint8_t smf_epc_n4_handle_session_deletion_response(
             ogs_error("Invalid Volume Measurement");
             continue;
         }
-        if (volume.ulvol)
-            sess->gy.ul_octets += volume.uplink_volume;
-        if (volume.dlvol)
-            sess->gy.dl_octets += volume.downlink_volume;
+        smf_gy_add_volume(&sess->gy.ul_octets, &sess->gy.dl_octets,
+                &volume);
         sess->gy.duration += use_rep->duration_measurement.u32;
         ogs_pfcp_parse_usage_report_trigger(
                 &rep_trig, &use_rep->usage_report_trigger);
@@ -1846,10 +1869,8 @@ uint8_t smf_n4_handle_session_report_request(
                 ogs_error("Invalid Volume Measurement");
                 continue;
             }
-            if (volume.ulvol)
-                sess->gy.ul_octets += volume.uplink_volume;
-            if (volume.dlvol)
-                sess->gy.dl_octets += volume.downlink_volume;
+            smf_gy_add_volume(&sess->gy.ul_octets, &sess->gy.dl_octets,
+                    &volume);
             sess->gy.duration += use_rep->duration_measurement.u32;
             if (use_rep->ur_seqn.presence) {
                 sess->gy.pfcp_ur_seqn = use_rep->ur_seqn.u32;

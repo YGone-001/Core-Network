@@ -603,7 +603,14 @@ typedef struct smf_sess_s {
         bool create_sent;             /* Create request has been emitted */
         bool create_pending;          /* waiting for Create response */
         bool update_pending;          /* waiting for Update response */
+        bool update_unresolved;       /* Update outcome unknown; keep blocked */
         bool release_pending;         /* waiting for Release response */
+        bool prev_report_valid;       /* snapshot before last Update */
+        uint64_t prev_report_ul;
+        uint64_t prev_report_dl;
+        bool reply_response_received;
+        bool reply_transport_unknown;
+        long reply_http_status;
         bool created;                 /* CHF resource established */
         bool released;                /* CHF resource released */
         char ref[128];                /* ChargingDataRef */

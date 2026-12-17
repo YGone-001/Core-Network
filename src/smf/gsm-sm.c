@@ -10,6 +10,7 @@
 #include "nudm-handler.h"
 #include "npcf-handler.h"
 #include "nchf.h"
+#include "charging-recovery.h"
 #include "namf-handler.h"
 #include "gsm-handler.h"
 #include "ngap-handler.h"
@@ -1173,6 +1174,36 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 if (diam_err == ER_DIAMETER_SUCCESS && !pfcp_sent)
                     smf_nchf_on_pfcp_result(sess, true);
                 if (diam_err != ER_DIAMETER_SUCCESS) {
+                    if (sess->nchf.reply_transport_unknown) {
+                        /* CHF outcome unknown. Keep the old grant and the
+                         * quota-blocked state, preserve reservation usage for
+                         * bounded retry/recovery, and never send a zero-usage
+                         * Release. */
+                        sess->nchf.update_unresolved = true;
+                        if (sess->nchf.session_id[0])
+                            (void)smf_charging_recovery_mark_unresolved(
+                                    sess->pfcp_node,
+                                    sess->nchf.session_id,
+                                    SMF_JOP_REC_CLASS_RETRY_EXHAUSTED,
+                                    "nchf_update_outcome_unknown");
+                        ogs_error("[%s:%d] Nchf Update outcome unknown (%u); "
+                                "keeping quota blocked and reservation "
+                                "exposure unresolved",
+                                sess->session.name, sess->psi, diam_err);
+                        break;
+                    }
+                    if (sess->nchf.reply_http_status >= 400 &&
+                            sess->nchf.reply_http_status < 500 &&
+                            sess->nchf.prev_report_valid) {
+                        /* Definite pre-execution CHF refusal: restore the
+                         * pre-Update report snapshot so termination Release
+                         * settles the usage that was never accepted. */
+                        sess->gy.last_report.ul_octets =
+                            sess->nchf.prev_report_ul;
+                        sess->gy.last_report.dl_octets =
+                            sess->nchf.prev_report_dl;
+                        sess->nchf.prev_report_valid = false;
+                    }
                     ogs_error("[%s:%d] Nchf Update failed (%u), releasing",
                             sess->session.name, sess->psi, diam_err);
                     e->h.sbi.state =
@@ -1183,7 +1214,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         gy_message->cca.granted.cc_total_octets == 0) {
                     ogs_info("[Nchf FUI] Balance exhausted, "
                             "triggering PFCP session deletion");
-                    smf_nchf_start_release(sess);
+                    /* Final Usage is collected from the PFCP deletion
+                     * response before Nchf Release is sent. */
                     e->h.sbi.state =
                         OGS_PFCP_DELETE_TRIGGER_SMF_INITIATED;
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_pfcp_deletion);
