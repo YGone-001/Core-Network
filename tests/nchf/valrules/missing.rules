@@ -1,0 +1,3 @@
+op=create status=201 grant=100
+op=update status=200 body={"multipleUnitInformation":[{"resultCode":2001,"grantedUnit":{"totalVolume":100}}]}
+op=release status=204

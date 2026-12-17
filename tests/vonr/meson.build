@@ -21,3 +21,7 @@ test5gc_vonr_simple_exe = executable('vonr-simple',
     sources : files('abts-simple-main.c', 'simple-test.c'),
     c_args : testunit_core_cc_flags,
     dependencies : libtest5gc_dep)
+test5gc_quota_fixture_exe = executable('quota-fixture',
+    sources : files('abts-simple-main.c', 'quota-fixture.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libtest5gc_dep)
