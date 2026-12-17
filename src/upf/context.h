@@ -189,6 +189,7 @@ bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
         size_t size);
 void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bool is_uplink);
 void upf_sess_urr_acc_quota_renew(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
+void upf_sess_urr_acc_quota_block_install(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 void upf_sess_urr_acc_resume_after_report(upf_sess_t *sess);
 void upf_sess_urr_acc_fill_usage_report(upf_sess_t *sess, const ogs_pfcp_urr_t *urr,
                                         ogs_pfcp_user_plane_report_t *report, unsigned int idx);
@@ -197,7 +198,7 @@ void upf_sess_urr_acc_prepare_report(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
         const ogs_pfcp_user_plane_report_t *report);
 void upf_sess_urr_acc_commit_pending(upf_sess_t *sess);
 void upf_sess_urr_acc_commit_pending_seqn(upf_sess_t *sess,
-        uint32_t seqn, bool valid);
+        uint32_t urr_id, bool urr_valid, uint32_t seqn, bool valid);
 void upf_sess_arm_retention(upf_sess_t *sess);
 
 #define UPF_RETAINED_SESSION_TIMEOUT_SEC 300

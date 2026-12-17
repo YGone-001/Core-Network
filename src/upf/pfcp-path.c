@@ -389,6 +389,8 @@ int upf_pfcp_send_session_report_request(
     if (report->num_of_usage_report > 0) {
         xact->app_report_seqn_valid = true;
         xact->app_report_seqn = report->usage_report[0].seqn;
+        xact->app_report_urr_id_valid = true;
+        xact->app_report_urr_id = report->usage_report[0].id;
     }
 
     n4buf = ogs_pfcp_build_session_report_request(h.type, report);

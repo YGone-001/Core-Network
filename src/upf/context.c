@@ -883,6 +883,19 @@ void upf_sess_urr_acc_quota_renew(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
     urr_acc->quota_blocked = false;
 }
 
+void upf_sess_urr_acc_quota_block_install(upf_sess_t *sess,
+        ogs_pfcp_urr_t *urr)
+{
+    upf_sess_urr_acc_t *urr_acc;
+
+    if (!sess || !urr || urr->id == 0 || urr->id > OGS_MAX_NUM_OF_URR)
+        return;
+    urr_acc = &sess->urr_acc[urr->id-1];
+    /* Zero/no-grant update: keep the old quota baseline and keep forwarding
+     * blocked until an actually positive quota is accepted. */
+    urr_acc->quota_blocked = true;
+}
+
 void upf_sess_urr_acc_resume_after_report(upf_sess_t *sess)
 {
     ogs_pfcp_urr_t *urr = NULL;
@@ -1080,10 +1093,12 @@ void upf_sess_urr_acc_commit_pending(upf_sess_t *sess)
 }
 
 void upf_sess_urr_acc_commit_pending_seqn(upf_sess_t *sess,
-        uint32_t seqn, bool valid)
+        uint32_t urr_id, bool urr_valid, uint32_t seqn, bool valid)
 {
     unsigned int i;
 
+    if (!sess)
+        return;
     if (!valid) {
         upf_sess_urr_acc_commit_pending(sess);
         return;
@@ -1092,6 +1107,10 @@ void upf_sess_urr_acc_commit_pending_seqn(upf_sess_t *sess,
         upf_sess_urr_acc_t *urr_acc = &sess->urr_acc[i];
 
         if (!urr_acc->report_pending)
+            continue;
+        /* UR-SEQN is scoped per URR; a matching sequence number from a
+         * different URR must never commit this URR's pending snapshot. */
+        if (urr_valid && urr_id != i + 1)
             continue;
         if (urr_acc->pending_report.seqn != seqn)
             continue;
@@ -1125,10 +1144,10 @@ bool upf_sess_urr_acc_query(upf_sess_t *sess, ogs_pfcp_urr_t *urr,
     memset(report, 0, sizeof(*report));
     report->type.usage_report = 1;
 
-    if (urr_acc->query_cache_valid &&
+    if (ref_len > 0 && urr_acc->query_cache_valid &&
             urr_acc->query_urr_id == urr->id &&
             urr_acc->query_ref_len == ref_len &&
-            (!ref_len || memcmp(urr_acc->query_ref, ref, ref_len) == 0)) {
+            memcmp(urr_acc->query_ref, ref, ref_len) == 0) {
         report->num_of_usage_report = urr_acc->query_num;
         for (i = 0; i < urr_acc->query_num; i++) {
             report->usage_report[i].id = urr_acc->query_urr_id;

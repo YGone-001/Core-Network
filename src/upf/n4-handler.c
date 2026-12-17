@@ -339,8 +339,6 @@ void upf_n4_handle_session_modification_request(
                 &cause_value, &offending_ie_value);
         if (updated_urr == NULL)
             break;
-        if (req->update_urr[i].volume_quota.presence)
-            upf_sess_urr_acc_quota_renew(sess, updated_urr);
     }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
@@ -454,6 +452,29 @@ void upf_n4_handle_session_modification_request(
             if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
                 goto cleanup;
         }
+    }
+
+    /* Apply quota admission state changes only after the whole modification
+     * has been validated and accepted. A positive new quota renews the
+     * per-grant baseline and clears blocking; a zero grant must never renew
+     * the baseline or unblock forwarding. */
+    for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        ogs_pfcp_urr_t *updated_urr;
+
+        if (!req->update_urr[i].presence ||
+                !req->update_urr[i].volume_quota.presence)
+            continue;
+        if (!req->update_urr[i].urr_id.presence)
+            continue;
+        updated_urr = ogs_pfcp_urr_find(&sess->pfcp,
+                req->update_urr[i].urr_id.u32);
+        if (!updated_urr)
+            continue;
+        if (updated_urr->vol_quota.tovol &&
+                updated_urr->vol_quota.total_volume > 0)
+            upf_sess_urr_acc_quota_renew(sess, updated_urr);
+        else if (updated_urr->vol_quota.tovol)
+            upf_sess_urr_acc_quota_block_install(sess, updated_urr);
     }
 
     /* Send Buffered Packet to gNB/SGW */
@@ -599,6 +620,7 @@ void upf_n4_handle_session_report_response(
     } else {
         if (sess) {
             upf_sess_urr_acc_commit_pending_seqn(sess,
+                    xact->app_report_urr_id, xact->app_report_urr_id_valid,
                     xact->app_report_seqn, xact->app_report_seqn_valid);
             upf_sess_urr_acc_resume_after_report(sess);
         }
