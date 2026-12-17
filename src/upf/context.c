@@ -872,8 +872,11 @@ bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
                     urr->id);
         urr_acc->quota_blocked = true;
         admitted = false;
-        if (!urr_acc->report_pending &&
-                urr_acc->total_octets > urr_acc->last_report.total_octets) {
+        /* Report the block even when no octet was measured yet (for
+         * example the first packet is larger than the whole grant).  The
+         * forced volume-quota trigger lets the SMF/CHF decide renewal or
+         * termination; without it the session would stay blocked silently. */
+        if (!urr_acc->report_pending) {
             upf_sess_urr_acc_send_usage_report(sess, urr, true);
         }
     }
