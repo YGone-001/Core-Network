@@ -176,3 +176,26 @@ SMF Nchf Create/Update response handling:
   (real OCS+SMF: prepared nonzero Release, OCS HOLD cleanup, late 410, UNRESOLVED journal and
   preserved usage), `run-inflight-renewal-ocs.sh` (real OCS+SMF/UPF hold at settlement,
   in-flight bytes counted against renewal, exact debit/forwarding).
+
+## 16. Dual-repo release gate closure: late outcome persistence and Core CI first-error diagnostics (2026-12-18)
+
+- OCS late-invocation handling now returns 410/404 only after the unresolved/closure outcome is
+  fully durable (state=1). If outcome begin/group/finish persistence fails, OCS returns HTTP 503
+  `LATE_USAGE_OUTCOME_PERSIST_FAILED`; an incomplete state=0 record is resumed only by the same
+  request identity/fingerprint. SMF's evaluator treats 5xx as ambiguous/outcome-unknown (not a
+  known 4xx refusal and never committed settlement), so the journal keeps the operation pending
+  with original used/UL/DL and retry semantics; a late 410 with cause
+  `FINAL_USAGE_UNRESOLVED_AFTER_RELEASE` remains UNRESOLVED exposure; committed Release replay
+  remains 200/204 only. Retry/conflict/replay preserve the original usage and identity.
+- OCS protocol-5 renewal shares the durable session admission barrier with cleanup/termination:
+  renewal first blocks cleanup; cleanup/termination first refuses renewal with no new target
+  reservation or grant. SMF grants remain bounded by effective renewal quota and UPF last-report
+  baseline as documented in section 15.
+- Core CI diagnostics: `tests/common/application.c` child worker failures now log the first
+  failing NF name/index, spawn/exit/join result and a redacted output tail before the generic
+  assertion; the Ubuntu CI workflow verifies the MongoDB service port is reachable before
+  `Test xCloud` and dumps the Meson test log tail on failure. No test retry, timeout increase
+  or assertion weakening is used.
+- Paired isolated qualification re-runs the OCS late-release/outcome suites and Core real
+  OCS+SMF/UPF late-release/in-flight renewal fullpath scripts against the same candidate pair;
+  results and acceptance ledger are recorded in local ignored reports only.

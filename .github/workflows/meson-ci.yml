@@ -74,5 +74,21 @@ jobs:
         CC: gcc
     - name : Build xCloud
       run: ninja -C build
+    - name: Verify MongoDB service readiness
+      run: |
+        for i in $(seq 1 60); do
+          if timeout 1 bash -c '</dev/tcp/127.0.0.1/27017' 2>/dev/null; then
+            echo "MongoDB service reachable on 127.0.0.1:27017 after ${i}s"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "ERROR: MongoDB service on 127.0.0.1:27017 is unreachable after 60s" >&2
+        exit 1
     - name: Test xCloud
       run: meson test -C build -v
+    - name: Show failed test diagnostics
+      if: failure()
+      run: |
+        echo '--- failed test log (tail) ---'
+        tail -n 400 build/meson-logs/testlog.txt || true

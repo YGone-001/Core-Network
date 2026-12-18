@@ -74,9 +74,14 @@ static void child_main(void *data)
     ogs_proc_t *current = NULL;
     FILE *out = NULL;
     char buf[OGS_HUGE_LEN];
+    char tail[4096];
+    char command[OGS_MAX_FILEPATH_LEN];
+    size_t tail_len = 0;
     int ret = 0, out_return_code = 0;
 
     current = &process[arg->slot];
+    tail[0] = '\0';
+    ogs_cpystrn(command, arg->command, sizeof(command));
 
     // get name and index of NF into the process.
     current->nf_name = ogs_strdup(thread_data->nf_name);
@@ -86,6 +91,10 @@ static void child_main(void *data)
             ogs_proc_option_combined_stdout_stderr|
             ogs_proc_option_inherit_environment,
             current);
+    if (ret != 0) {
+        ogs_error("[test-child] NF=%s[%d] spawn failed ret=%d command=%s",
+                thread_data->nf_name, thread_data->index, ret, command);
+    }
     ogs_assert(ret == 0);
     out = ogs_proc_stdout(current);
     ogs_assert(out);
@@ -93,10 +102,35 @@ static void child_main(void *data)
     ogs_free(arg);
 
     while(fgets(buf, OGS_HUGE_LEN, out)) {
+        size_t n = strlen(buf);
         printf("%s", buf);
+        fflush(stdout);
+        if (n >= sizeof(tail) - 1) {
+            memcpy(tail, buf + n - (sizeof(tail) - 1),
+                    sizeof(tail) - 1);
+            tail_len = sizeof(tail) - 1;
+            tail[tail_len] = '\0';
+        } else if (n > 0) {
+            if (tail_len + n > sizeof(tail) - 1) {
+                size_t drop = tail_len + n - (sizeof(tail) - 1);
+                memmove(tail, tail + drop, tail_len - drop);
+                tail_len -= drop;
+            }
+            memcpy(tail + tail_len, buf, n);
+            tail_len += n;
+            tail[tail_len] = '\0';
+        }
     }
 
     ret = ogs_proc_join(current, &out_return_code);
+    if (ret != 0 || out_return_code != 0) {
+        ogs_error("[test-child] NF=%s[%d] exit=%d join_ret=%d command=%s",
+                current->nf_name, current->index, out_return_code, ret,
+                command);
+        if (tail_len)
+            ogs_error("[test-child] NF=%s[%d] output_tail=%s",
+                    current->nf_name, current->index, tail);
+    }
     ogs_assert(ret == 0);
     ogs_assert(out_return_code == 0);
 
