@@ -21,7 +21,14 @@ typedef struct smf_nchf_message_s {
     bool response_received;
     bool transport_unknown;
     bool known_refusal;
+    bool resource_closed;
+    bool unresolved_financial;
+    bool settlement_committed;
+    char cause[64];
     long http_status;
+    uint64_t used;
+    uint64_t ul_octets;
+    uint64_t dl_octets;
     uint32_t seq;
 } smf_nchf_message_t;
 

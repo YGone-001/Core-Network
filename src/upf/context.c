@@ -886,11 +886,25 @@ bool upf_sess_urr_acc_admit_pdr(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr,
 void upf_sess_urr_acc_quota_renew(upf_sess_t *sess, ogs_pfcp_urr_t *urr)
 {
     upf_sess_urr_acc_t *urr_acc;
+    uint64_t baseline;
 
     if (!sess || !urr || urr->id == 0 || urr->id > OGS_MAX_NUM_OF_URR)
         return;
     urr_acc = &sess->urr_acc[urr->id-1];
-    urr_acc->quota_base_total = urr_acc->total_octets;
+    /*
+     * Count the new grant from the last acknowledged usage report, not from
+     * the current counter.  Bytes that were forwarded under the old grant
+     * after the report was sent are still in flight when the renewal is
+     * acknowledged: they must consume the new grant (or be immediately
+     * blocked) instead of disappearing into a reset baseline and being
+     * promised twice. The baseline never moves backwards.
+     */
+    baseline = urr_acc->last_report.total_octets;
+    if (baseline > urr_acc->total_octets)
+        baseline = urr_acc->total_octets;
+    if (baseline < urr_acc->quota_base_total)
+        baseline = urr_acc->quota_base_total;
+    urr_acc->quota_base_total = baseline;
     urr_acc->quota_blocked = false;
 }
 

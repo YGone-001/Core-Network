@@ -1192,6 +1192,32 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                                 sess->session.name, sess->psi, diam_err);
                         break;
                     }
+                    if (sess->nchf.reply_unresolved_financial ||
+                            (sess->nchf.reply_resource_closed &&
+                             sess->nchf.reply_used > 0)) {
+                        ogs_error("[%s:%d] Nchf Update final usage unresolved "
+                                  "http=%ld cause=%s used=%llu",
+                                sess->session.name, sess->psi,
+                                sess->nchf.reply_http_status,
+                                sess->nchf.reply_cause,
+                                (unsigned long long)sess->nchf.reply_used);
+                        if (sess->nchf.session_id[0])
+                            (void)smf_charging_recovery_mark_release_unresolved(
+                                    sess->pfcp_node,
+                                    sess->nchf.session_id,
+                                    "final_usage_unresolved_after_release",
+                                    sess->nchf.reply_used,
+                                    sess->nchf.reply_ul_octets,
+                                    sess->nchf.reply_dl_octets,
+                                    (uint32_t)sess->nchf.reply_http_status,
+                                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                    } else if (sess->nchf.reply_resource_closed) {
+                        ogs_warn("[%s:%d] Nchf Update resource closed http=%ld "
+                                 "cause=%s",
+                                sess->session.name, sess->psi,
+                                sess->nchf.reply_http_status,
+                                sess->nchf.reply_cause);
+                    }
                     if (sess->nchf.prev_report_valid) {
                         /* Definite CHF refusal (HTTP 4xx or a well-formed
                          * non-2001 unit result): restore the pre-Update
@@ -1223,27 +1249,63 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             case OGS_DIAM_GY_CC_REQUEST_TYPE_TERMINATION_REQUEST:
                 ogs_info("[%s:%d] Nchf Release response rc=%u known_refusal=%d "
-                        "transport_unknown=%d",
+                        "transport_unknown=%d resource_closed=%d "
+                        "unresolved_financial=%d committed=%d cause=%s",
                         sess->session.name, sess->psi,
                         gy_message->cca.result_code,
                         sess->nchf.reply_known_refusal,
-                        sess->nchf.reply_transport_unknown);
+                        sess->nchf.reply_transport_unknown,
+                        sess->nchf.reply_resource_closed,
+                        sess->nchf.reply_unresolved_financial,
+                        sess->nchf.reply_settlement_committed,
+                        sess->nchf.reply_cause);
                 if (gy_message->result_code != ER_DIAMETER_SUCCESS ||
                         gy_message->cca.result_code != ER_DIAMETER_SUCCESS) {
-                    const char *note =
-                        (sess->nchf.reply_known_refusal ||
-                         (sess->nchf.reply_http_status >= 400 &&
-                          sess->nchf.reply_http_status < 500)) ?
-                            "release_rejected" :
-                            "release_outcome_unknown";
-                    ogs_error("[%s:%d] Nchf Release unresolved: %s",
-                            sess->session.name, sess->psi, note);
-                    if (sess->nchf.session_id[0])
-                        (void)smf_charging_recovery_mark_unresolved(
-                                sess->pfcp_node,
-                                sess->nchf.session_id,
-                                SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
-                                note);
+                    if (sess->nchf.reply_unresolved_financial ||
+                            (sess->nchf.reply_resource_closed &&
+                             sess->nchf.reply_used > 0)) {
+                        const char *note =
+                            "release_final_usage_unresolved";
+                        ogs_error("[%s:%d] Nchf Release unresolved: %s "
+                                  "http=%ld cause=%s used=%llu",
+                                sess->session.name, sess->psi, note,
+                                sess->nchf.reply_http_status,
+                                sess->nchf.reply_cause,
+                                (unsigned long long)sess->nchf.reply_used);
+                        if (sess->nchf.session_id[0])
+                            (void)smf_charging_recovery_mark_release_unresolved(
+                                    sess->pfcp_node,
+                                    sess->nchf.session_id, note,
+                                    sess->nchf.reply_used,
+                                    sess->nchf.reply_ul_octets,
+                                    sess->nchf.reply_dl_octets,
+                                    (uint32_t)sess->nchf.reply_http_status,
+                                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                    } else if (sess->nchf.reply_resource_closed) {
+                        ogs_warn("[%s:%d] Nchf Release resource closed "
+                                 "zero tail http=%ld cause=%s",
+                                sess->session.name, sess->psi,
+                                sess->nchf.reply_http_status,
+                                sess->nchf.reply_cause);
+                    } else {
+                        const char *note =
+                            (sess->nchf.reply_known_refusal ||
+                             (sess->nchf.reply_http_status >= 400 &&
+                              sess->nchf.reply_http_status < 500)) ?
+                                "release_rejected" :
+                                "release_outcome_unknown";
+                        ogs_error("[%s:%d] Nchf Release unresolved: %s",
+                                sess->session.name, sess->psi, note);
+                        if (sess->nchf.session_id[0])
+                            (void)smf_charging_recovery_mark_release_unresolved(
+                                    sess->pfcp_node,
+                                    sess->nchf.session_id, note,
+                                    sess->nchf.reply_used,
+                                    sess->nchf.reply_ul_octets,
+                                    sess->nchf.reply_dl_octets,
+                                    (uint32_t)sess->nchf.reply_http_status,
+                                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                    }
                 }
                 break;
             default:

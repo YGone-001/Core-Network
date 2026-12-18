@@ -76,14 +76,14 @@ has "$TMP/beforeblock.out" "skip Update with unresolved previous outcome" "later
 has "$TMP/beforeblock.out" "inner_ip_bytes=1000" "forwarding bounded at original 1000 grant"
 lacks "$TMP/beforeblock.out" "Release queued" "ambiguous pre-block update suppresses Release"
 
-for spec in "release500:release_outcome_unknown:6" "release403:release_rejected:8" "release410:release_completed:5"; do
+for spec in "release500:release_outcome_unknown:6" "release403:release_rejected:8" "release410:release_final_usage_unresolved:10" "release410unresolved:release_final_usage_unresolved:10" "release410closed:release_final_usage_unresolved:10"; do
     n="${spec%%:*}"; rest="${spec#*:}"; note="${rest%%:*}"; state="${rest##*:}"
     run_case "$n" "valrules/$n.rules" 400 6 28 100
     has "$TMP/$n.out" "Release response after session removal" "$n release response processed"
     python3 - "$TMP/$n/journal/charging.journal" "$note" "$state" <<'PY' > "$TMP/$n.journalcheck"
 import struct,json,sys
 p,note,state=sys.argv[1],sys.argv[2],int(sys.argv[3])
-d=open(p,'rb').read(); off=0; found=False; rec=False
+d=open(p,'rb').read(); off=0; found=False; rec=False; recusage=False; opusage=False
 while off+32<=len(d):
     if d[off:off+4]!=b'SMFJ': break
     ln=struct.unpack('>I',d[off+8:off+12])[0]
@@ -93,12 +93,17 @@ while off+32<=len(d):
         found=True
     if o.get('op_type')==4 and o.get('recovery_class')==11 and o.get('outcome_note')==note:
         rec=True
+        if int(o.get('used',0) or 0) > 0: recusage=True
+    if o.get('op_type')==3 and int(o.get('used',0) or 0) > 0 and o.get('outcome_note')==note:
+        opusage=True
 print('ok' if found else 'no_release_op')
 print('ok' if (rec or note=='release_completed') else 'no_unresolved_exposure')
+print('usageok' if (note=='release_completed' or (recusage and opusage)) else 'no_preserved_usage')
 PY
     has "$TMP/$n.journalcheck" "^ok$" "$n journal state matches"
     if [ "$note" != "release_completed" ]; then
-        has "$TMP/$n.journalcheck" "ok" "$n unresolved Release exposure retained"
+        has "$TMP/$n.journalcheck" "^ok$" "$n unresolved Release exposure retained"
+        has "$TMP/$n.journalcheck" "usageok" "$n unresolved Release usage preserved"
     fi
 done
 

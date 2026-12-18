@@ -220,8 +220,8 @@ static void http_decision_contract(void)
             true, false, false, 0, true, false);
     expect_eval("release 200 accepted", 3, 200, true, "",
             true, false, false, 0, true, false);
-    expect_eval("release 410 accepted", 3, 410, true, "",
-            true, false, false, 0, true, false);
+    expect_eval("release 410 is closure not settlement", 3, 410, true, "",
+            false, false, false, 0, false, false);
     expect_eval("release 403 known refusal", 3, 403, true, pos,
             false, true, false, 0, false, false);
     expect_eval("release 500 unresolved", 3, 500, true, "",
@@ -230,6 +230,84 @@ static void http_decision_contract(void)
             false, false, true, 0, false, false);
     expect_eval("update timeout unresolved", 2, 0, false, "",
             false, false, true, 0, false, false);
+}
+
+static void expect_disposition(const char *name, uint32_t op, long status,
+        const char *body, bool e_closed, bool e_unresolved, bool e_committed,
+        const char *e_cause)
+{
+    smf_nchf_response_result_t r;
+
+    checks++;
+    smf_nchf_evaluate_response(op, status, true, body, 1001, &r);
+    if (r.resource_closed != e_closed ||
+            r.unresolved_financial != e_unresolved ||
+            r.settlement_committed != e_committed ||
+            strcmp(r.cause, e_cause ? e_cause : "") != 0) {
+        printf("FAIL %s: closed=%d unresolved=%d committed=%d cause=%s\n",
+                name, r.resource_closed, r.unresolved_financial,
+                r.settlement_committed, r.cause);
+        failures++;
+    }
+}
+
+static void release_closure_contract(void)
+{
+    const char *closed_body =
+        "{\"status\":410,\"cause\":\"CHARGING_DATA_RESOURCE_RELEASED\"}";
+    const char *unresolved_body =
+        "{\"status\":410,\"cause\":\"FINAL_USAGE_UNRESOLVED_AFTER_RELEASE\"}";
+
+    expect_disposition("204 committed settlement", 3, 204, "",
+            false, false, true, "");
+    expect_disposition("410 zero-tail resource closure", 3, 410,
+            closed_body, true, false, false,
+            "CHARGING_DATA_RESOURCE_RELEASED");
+    expect_disposition("410 nonzero tail unresolved", 3, 410,
+            unresolved_body, true, true, false,
+            "FINAL_USAGE_UNRESOLVED_AFTER_RELEASE");
+    expect_disposition("410 bare closure has no proof", 3, 410, "",
+            true, false, false, "");
+    expect_disposition("403 remains known refusal", 3, 403,
+            "{\"cause\":\"CONSUMER_NOT_ALLOWED\"}",
+            false, false, false, "CONSUMER_NOT_ALLOWED");
+    expect_disposition("update 410 unresolved tail", 2, 410,
+            unresolved_body, true, true, false,
+            "FINAL_USAGE_UNRESOLVED_AFTER_RELEASE");
+    expect_disposition("update 410 resource closed", 2, 410,
+            closed_body, false, false, false,
+            "CHARGING_DATA_RESOURCE_RELEASED");
+}
+
+
+static void effective_grant_contract(void)
+{
+    struct { uint64_t granted, cul, cdl, bul, bdl; uint32_t oth, e_eff, e_th; } c[] = {
+        {1000, 1000, 0, 900, 0, 100, 900, 90},
+        {1000, 900, 0, 900, 0, 100, 1000, 100},
+        {1000, 1100, 0, 900, 0, 100, 800, 80},
+        {1000, 1900, 0, 900, 0, 100, 0, 0},
+        {1000, 5000, 0, 900, 0, 100, 0, 0},
+        {1000, 50, 50, 100, 0, 100, 1000, 100},
+        {5, 101, 0, 100, 0, 1, 4, 0},
+        {5, 110, 0, 100, 0, 1, 0, 0},
+        {1000, UINT64_MAX, 1, 0, 0, 100, 0, 0},
+        {1000, 10, 0, UINT64_MAX, 1, 100, 1000, 100},
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        uint32_t th = 0;
+        uint64_t eff = smf_nchf_effective_grant(c[i].granted, c[i].cul,
+                c[i].cdl, c[i].bul, c[i].bdl, c[i].oth, &th);
+        checks++;
+        if (eff != c[i].e_eff || th != c[i].e_th) {
+            printf("FAIL effective case %zu: eff=%llu/%llu th=%u/%u\n",
+                    i, (unsigned long long)eff,
+                    (unsigned long long)c[i].e_eff, th, c[i].e_th);
+            failures++;
+        }
+    }
 }
 
 static void range_contract(void)
@@ -267,6 +345,8 @@ int main(void)
     valid_zero_and_refusal();
     invalid_rejections();
     http_decision_contract();
+    release_closure_contract();
+    effective_grant_contract();
     range_contract();
     printf("nchf-response-test: %d checks, %d failures\n",
             checks, failures);

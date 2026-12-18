@@ -1165,6 +1165,19 @@ static void rec_advance(rec_ctx_t *ctx)
                     rec_finish(ctx);
                     return;
                 }
+                if (op.state == SMF_JOP_STATE_UNRESOLVED) {
+                    ctx->record.used = op.used;
+                    ctx->record.ul_octets = op.ul_octets;
+                    ctx->record.dl_octets = op.dl_octets;
+                    ctx->record.http_status = op.http_status;
+                    ctx->record.result_code = op.result_code;
+                    rec_unresolve(ctx,
+                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                            op.outcome_note[0] ? op.outcome_note :
+                                "release_final_usage_unresolved");
+                    rec_finish(ctx);
+                    return;
+                }
                 if (op.state == SMF_JOP_STATE_TERMINAL_FAILURE) {
                     rec_unresolve(ctx,
                             SMF_JOP_REC_CLASS_UNRESOLVED_USAGE,
@@ -1527,6 +1540,18 @@ void smf_charging_recovery_on_nchf(const smf_nchf_message_t *msg)
                     SMF_JOP_REC_CLASS_UPF_ALIVE,
                     SMF_JOP_STATE_RECOVERY_REQUIRED,
                     "release_transport_unknown");
+            rec_finish(ctx);
+            return;
+        }
+        if (op.state == SMF_JOP_STATE_UNRESOLVED) {
+            ctx->record.used = op.used;
+            ctx->record.ul_octets = op.ul_octets;
+            ctx->record.dl_octets = op.dl_octets;
+            ctx->record.http_status = op.http_status;
+            ctx->record.result_code = op.result_code;
+            rec_unresolve(ctx, SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                    op.outcome_note[0] ? op.outcome_note :
+                        "release_final_usage_unresolved");
             rec_finish(ctx);
             return;
         }
@@ -2039,6 +2064,79 @@ bool smf_charging_recovery_mark_unresolved(ogs_pfcp_node_t *node,
     (void)smf_charging_journal_append(&existing);
     ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s",
             session_id, cls, note);
+    return true;
+}
+
+bool smf_charging_recovery_mark_release_unresolved(ogs_pfcp_node_t *node,
+        const char *session_id, const char *note, uint64_t used,
+        uint64_t ul_octets, uint64_t dl_octets, uint32_t http_status,
+        uint32_t cls)
+{
+    rec_ctx_t *ctx;
+    char id[65];
+    smf_journal_op_t existing;
+    smf_nchf_recovery_meta_t meta;
+
+    if (!session_id || !session_id[0])
+        return false;
+    if (!note)
+        note = "release_final_usage_unresolved";
+    if (!cls)
+        cls = SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE;
+    rec_make_record_id(session_id, id);
+    if (!smf_charging_journal_get(id, &existing)) {
+        ctx = ogs_calloc(1, sizeof(*ctx));
+        if (!ctx)
+            return true;
+        ogs_cpystrn(ctx->session_id, session_id,
+                sizeof(ctx->session_id));
+        if (smf_nchf_recovery_meta(session_id, &meta))
+            ctx->meta = meta;
+        rec_record_base(ctx);
+        rec_merge_meta(ctx);
+        ctx->node = node;
+        ctx->record.state = SMF_JOP_STATE_UNRESOLVED;
+        ctx->record.recovery_stage = SMF_JOP_REC_STAGE_UNRESOLVED;
+        ctx->record.recovery_class = cls;
+        ctx->record.pfcp_pending = 0;
+        ctx->record.recovery_financial_settled = false;
+        ctx->record.used = used;
+        ctx->record.ul_octets = ul_octets;
+        ctx->record.dl_octets = dl_octets;
+        ctx->record.http_status = http_status;
+        ctx->record.result_code = 5012;
+        ogs_cpystrn(ctx->record.outcome_note, note,
+                sizeof(ctx->record.outcome_note));
+        (void)rec_save(ctx);
+        ogs_free(ctx);
+        ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s "
+                  "used=%llu ul=%llu dl=%llu http=%u",
+                session_id, cls, note, (unsigned long long)used,
+                (unsigned long long)ul_octets,
+                (unsigned long long)dl_octets, http_status);
+        return true;
+    }
+    if (existing.state == SMF_JOP_STATE_COMPLETED)
+        return true;
+    existing.state = SMF_JOP_STATE_UNRESOLVED;
+    existing.recovery_stage = SMF_JOP_REC_STAGE_UNRESOLVED;
+    existing.recovery_class = cls;
+    existing.pfcp_pending = 0;
+    existing.recovery_financial_settled = false;
+    existing.used = used;
+    existing.ul_octets = ul_octets;
+    existing.dl_octets = dl_octets;
+    existing.http_status = http_status;
+    existing.result_code = 5012;
+    existing.updated_at = (uint64_t)time(NULL);
+    ogs_cpystrn(existing.outcome_note, note,
+            sizeof(existing.outcome_note));
+    (void)smf_charging_journal_append(&existing);
+    ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s "
+              "used=%llu ul=%llu dl=%llu http=%u",
+            session_id, cls, note, (unsigned long long)used,
+            (unsigned long long)ul_octets,
+            (unsigned long long)dl_octets, http_status);
     return true;
 }
 

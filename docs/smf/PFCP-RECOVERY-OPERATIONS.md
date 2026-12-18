@@ -154,3 +154,25 @@ SMF Nchf Create/Update response handling:
 - Release delivery during `wait_5gc_n1_n2_release` is adopted before FSM dispatch and handled
   explicitly; if both N1 and N2 legs are already released the cleanup transition is completed
   instead of logging an unmatched event.
+
+## 15. Grant/Release disposition, late Release exposure and renewal quota coverage (2026-12-18)
+
+- `smf_nchf_evaluate_response` separates Release 200/204 committed settlement, HTTP 410
+  resource closure (never success), and unresolved financial exposure. Cause
+  `FINAL_USAGE_UNRESOLVED_AFTER_RELEASE` or nonzero reported usage on a 410 is persisted as
+  UNRESOLVED exposure (class MISSING_FINAL_USAGE) with exact `used/ul/dl` preserved; a bare or
+  zero 410 remains distinct resource closure (`release_resource_closed`). Normal, detached and
+  recovery paths classify and preserve this metadata consistently; recovery treats UNRESOLVED
+  Release as terminal unresolved exposure rather than redispatching indefinitely.
+- Renewal PFCP quota is the OCS grant minus usage already reported to SMF after the OCS
+  baseline window: `effective = max(0, G - (cur_cumulative - last_ocs_baseline))`
+  (`smf_nchf_effective_grant`, unit-tested in the response test). `gy-handler.c` installs this
+  effective quota for both Nchf and Gy updates; UPF sets `quota_base_total` from its last
+  acknowledged usage report so in-flight old-grant bytes consume the new grant instead of a
+  reset baseline. Together they prevent double-granting in-flight bytes during positive or
+  partial renewal.
+- Unit tests now run 70 checks (`nchf-response`). Reproducible real-component scripts:
+  `tests/nchf/run-nchf-regressions.sh` (45 assertions), `run-late-release-fullpath.sh`
+  (real OCS+SMF: prepared nonzero Release, OCS HOLD cleanup, late 410, UNRESOLVED journal and
+  preserved usage), `run-inflight-renewal-ocs.sh` (real OCS+SMF/UPF hold at settlement,
+  in-flight bytes counted against renewal, exact debit/forwarding).

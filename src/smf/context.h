@@ -611,6 +611,13 @@ typedef struct smf_sess_s {
         bool reply_response_received;
         bool reply_transport_unknown;
         bool reply_known_refusal;
+        bool reply_resource_closed;
+        bool reply_unresolved_financial;
+        bool reply_settlement_committed;
+        char reply_cause[64];
+        uint64_t reply_used;
+        uint64_t reply_ul_octets;
+        uint64_t reply_dl_octets;
         long reply_http_status;
         bool created;                 /* CHF resource established */
         bool released;                /* CHF resource released */

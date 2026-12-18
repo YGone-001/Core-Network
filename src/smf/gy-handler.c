@@ -22,10 +22,13 @@
 #include "pfcp-path.h"
 #include "gy-handler.h"
 #include "binding.h"
+#include "nchf-response.h"
 
-static void urr_update_volume(smf_sess_t *sess, ogs_pfcp_urr_t *urr, ogs_diam_gy_message_t *gy_message)
+static void urr_update_volume_apply(smf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        ogs_diam_gy_message_t *gy_message, bool granted_present,
+        uint64_t granted, uint32_t threshold)
 {
-    if (gy_message->cca.granted.cc_total_octets_present || gy_message->cca.volume_threshold) {
+    if (granted_present || threshold) {
         urr->meas_method |= OGS_PFCP_MEASUREMENT_METHOD_VOLUME;
         ogs_assert(sess->pfcp_node);
         if (sess->pfcp_node->up_function_features.mnop)
@@ -35,11 +38,11 @@ static void urr_update_volume(smf_sess_t *sess, ogs_pfcp_urr_t *urr, ogs_diam_gy
     }
 
     /* Volume Quota */
-    if (gy_message->cca.granted.cc_total_octets_present) {
-        ogs_debug("Adding Volume Quota total_octets=%" PRIu64, gy_message->cca.granted.cc_total_octets);
+    if (granted_present) {
+        ogs_debug("Adding Volume Quota total_octets=%" PRIu64, granted);
         urr->rep_triggers.volume_quota = 1;
         urr->vol_quota.tovol = 1;
-        urr->vol_quota.total_volume = gy_message->cca.granted.cc_total_octets;
+        urr->vol_quota.total_volume = granted;
     } else {
         urr->rep_triggers.volume_quota = 0;
         urr->vol_quota.tovol = 0;
@@ -47,18 +50,49 @@ static void urr_update_volume(smf_sess_t *sess, ogs_pfcp_urr_t *urr, ogs_diam_gy
     }
 
     /* Volume Threshold, requires Volume Quota for calculations */
-    if (gy_message->cca.volume_threshold &&
-        gy_message->cca.granted.cc_total_octets >= gy_message->cca.volume_threshold) {
-        ogs_debug("Adding Volume Threshold total_octets=%" PRIu32, gy_message->cca.volume_threshold);
+    if (threshold && granted_present && granted >= threshold) {
+        ogs_debug("Adding Volume Threshold total_octets=%" PRIu32, threshold);
         urr->rep_triggers.volume_threshold = 1;
         urr->vol_threshold.tovol = 1;
-        urr->vol_threshold.total_volume = (gy_message->cca.granted.cc_total_octets -
-                                           gy_message->cca.volume_threshold);
+        urr->vol_threshold.total_volume = granted - threshold;
     } else {
         urr->rep_triggers.volume_threshold = 0;
         urr->vol_threshold.tovol = 0;
         urr->vol_threshold.total_volume = 0;
     }
+}
+
+static void urr_update_volume(smf_sess_t *sess, ogs_pfcp_urr_t *urr,
+        ogs_diam_gy_message_t *gy_message)
+{
+    urr_update_volume_apply(sess, urr, gy_message,
+            gy_message->cca.granted.cc_total_octets_present,
+            gy_message->cca.granted.cc_total_octets,
+            gy_message->cca.volume_threshold);
+}
+
+/*
+ * Convert the OCS grant into the remaining PFCP entitlement at the moment the
+ * renewal is installed. Usage already reported to SMF after the baseline that
+ * OCS settled (during the Update round trip) consumes part of the new grant;
+ * with the UPF measuring the new quota from its last acknowledged report, this
+ * prevents any in-flight or reported byte from being promised twice.
+ */
+static void urr_effective_volume(smf_sess_t *sess,
+        ogs_diam_gy_message_t *gy_message, uint64_t *effective,
+        uint32_t *threshold)
+{
+    uint64_t granted = gy_message->cca.granted.cc_total_octets;
+
+    *effective = granted;
+    *threshold = gy_message->cca.volume_threshold;
+    if (!gy_message->cca.granted.cc_total_octets_present)
+        return;
+    *effective = smf_nchf_effective_grant(granted,
+            sess->gy.ul_octets, sess->gy.dl_octets,
+            sess->gy.last_report.ul_octets,
+            sess->gy.last_report.dl_octets,
+            *threshold, threshold);
 }
 
 static void urr_update_time(smf_sess_t *sess, ogs_pfcp_urr_t *urr, ogs_diam_gy_message_t *gy_message)
@@ -290,7 +324,18 @@ uint32_t smf_gy_handle_cca_update_request(
     prev_time_threshold = urr->time_threshold;
 
     urr_update_time(sess, urr, gy_message);
-    urr_update_volume(sess, urr, gy_message);
+    {
+        uint64_t effective = 0;
+        uint32_t threshold = 0;
+        urr_effective_volume(sess, gy_message, &effective, &threshold);
+        if (effective != gy_message->cca.granted.cc_total_octets)
+            ogs_info("[Gy Update] effective grant=%" PRIu64
+                     " (ocs=%" PRIu64 ")",
+                    effective, gy_message->cca.granted.cc_total_octets);
+        urr_update_volume_apply(sess, urr, gy_message,
+                gy_message->cca.granted.cc_total_octets_present,
+                effective, threshold);
+    }
     sess->gy.final_unit = gy_message->cca.final.cc_final_action_present;
 
     if (sess->gy.final_unit) {
@@ -417,7 +462,18 @@ uint32_t smf_gy_handle_cca_update_request_5gc(
     prev_time_threshold = urr->time_threshold;
 
     urr_update_time(sess, urr, gy_message);
-    urr_update_volume(sess, urr, gy_message);
+    {
+        uint64_t effective = 0;
+        uint32_t threshold = 0;
+        urr_effective_volume(sess, gy_message, &effective, &threshold);
+        if (effective != gy_message->cca.granted.cc_total_octets)
+            ogs_info("[Nchf Update] effective grant=%" PRIu64
+                     " (ocs=%" PRIu64 ")",
+                    effective, gy_message->cca.granted.cc_total_octets);
+        urr_update_volume_apply(sess, urr, gy_message,
+                gy_message->cca.granted.cc_total_octets_present,
+                effective, threshold);
+    }
     sess->gy.final_unit = gy_message->cca.final.cc_final_action_present;
 
     ogs_pfcp_pdr_associate_urr(bearer->ul_pdr, urr);

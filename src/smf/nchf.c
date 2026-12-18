@@ -75,6 +75,10 @@ typedef struct nchf_job_s {
     bool reply_response_received;
     bool reply_unknown;
     bool reply_known_refusal;
+    bool reply_resource_closed;
+    bool reply_unresolved_financial;
+    bool reply_settlement_committed;
+    char reply_cause[64];
     long reply_status;
 } nchf_job_t;
 
@@ -561,7 +565,14 @@ static void deliver(nchf_job_t *job, ogs_diam_gy_message_t *gy,
     msg->response_received = job->reply_response_received;
     msg->transport_unknown = job->reply_unknown;
     msg->known_refusal = job->reply_known_refusal;
+    msg->resource_closed = job->reply_resource_closed;
+    msg->unresolved_financial = job->reply_unresolved_financial;
+    msg->settlement_committed = job->reply_settlement_committed;
+    ogs_cpystrn(msg->cause, job->reply_cause, sizeof(msg->cause));
     msg->http_status = job->reply_status;
+    msg->used = job->used;
+    msg->ul_octets = job->ul_octets;
+    msg->dl_octets = job->dl_octets;
 
     e = smf_event_new(SMF_EVT_NCHF_MESSAGE);
     if (!e) {
@@ -624,6 +635,10 @@ typedef struct {
     bool well_formed;
     bool known_refusal;
     bool ambiguous;
+    bool resource_closed;
+    bool unresolved_financial;
+    bool settlement_committed;
+    char cause[64];
     char ref[128];
     char producer[64];
     char apiroot[256];
@@ -870,6 +885,10 @@ static bool nchf_perform_request(nchf_job_t *job, nchf_result_t *res)
             res->success = ev.success;
             res->known_refusal = ev.known_refusal;
             res->ambiguous = ev.ambiguous;
+            res->resource_closed = ev.resource_closed;
+            res->unresolved_financial = ev.unresolved_financial;
+            res->settlement_committed = ev.settlement_committed;
+            ogs_cpystrn(res->cause, ev.cause, sizeof(res->cause));
         }
         if (job->type == SMF_JOP_RELEASE &&
                 (status == 200 || status == 204 || status == 410)) {
@@ -967,6 +986,16 @@ static uint32_t nchf_classify_failure(const nchf_job_t *job,
             *note = "release_transport_unknown";
             return SMF_JOP_STATE_OUTCOME_UNKNOWN;
         }
+        if (final->resource_closed) {
+            if (final->unresolved_financial || job->used > 0) {
+                *unknown = false;
+                *note = "release_final_usage_unresolved";
+                return SMF_JOP_STATE_UNRESOLVED;
+            }
+            *unknown = false;
+            *note = "release_resource_closed";
+            return SMF_JOP_STATE_TERMINAL_FAILURE;
+        }
         if (final->known_refusal) {
             *unknown = false;
             *note = "release_rejected";
@@ -980,6 +1009,16 @@ static uint32_t nchf_classify_failure(const nchf_job_t *job,
         *unknown = true;
         *note = "transport_unknown";
         return SMF_JOP_STATE_OUTCOME_UNKNOWN;
+    }
+    if (final->resource_closed) {
+        if (final->unresolved_financial || job->used > 0) {
+            *unknown = false;
+            *note = "final_usage_unresolved_after_release";
+            return SMF_JOP_STATE_UNRESOLVED;
+        }
+        *unknown = false;
+        *note = "resource_closed";
+        return SMF_JOP_STATE_TERMINAL_FAILURE;
     }
     if (nchf_result_ambiguous(job, final)) {
         *unknown = true;
@@ -1049,6 +1088,16 @@ static void process_job(nchf_job_t *job)
     job->reply_status = final.status;
     job->reply_known_refusal = final.response_received &&
         !final.success && final.known_refusal;
+    job->reply_resource_closed = final.response_received &&
+        !final.success && final.resource_closed;
+    job->reply_unresolved_financial = final.response_received &&
+        !final.success &&
+        (final.unresolved_financial ||
+         (final.resource_closed && job->used > 0));
+    job->reply_settlement_committed =
+        accepted && final.settlement_committed;
+    ogs_cpystrn(job->reply_cause, final.cause,
+            sizeof(job->reply_cause));
     if (res.response_received)
         nchf_failpoint_type(job->type, "after-response-unpersisted");
 
@@ -1065,6 +1114,13 @@ static void process_job(nchf_job_t *job)
             state = nchf_classify_failure(job, &final, &note, &unknown);
             job->reply_unknown = unknown;
             nchf_journal_record(job, state, &final, note);
+            if (state == SMF_JOP_STATE_UNRESOLVED &&
+                    job->charging_session_id[0])
+                (void)smf_charging_recovery_mark_release_unresolved(
+                        NULL, job->charging_session_id, note,
+                        job->used, job->ul_octets, job->dl_octets,
+                        (uint32_t)job->reply_status,
+                        SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
             if (final.response_received &&
                     state == SMF_JOP_STATE_OUTCOME_UNKNOWN)
                 nchf_test_failpoint("after-release-response");
@@ -1078,6 +1134,13 @@ static void process_job(nchf_job_t *job)
         state = nchf_classify_failure(job, &final, &note, &unknown);
         job->reply_unknown = unknown;
         nchf_journal_record(job, state, &final, note);
+        if (state == SMF_JOP_STATE_UNRESOLVED &&
+                job->charging_session_id[0])
+            (void)smf_charging_recovery_mark_release_unresolved(
+                    NULL, job->charging_session_id, note,
+                    job->used, job->ul_octets, job->dl_octets,
+                    (uint32_t)job->reply_status,
+                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
     }
 
     if (final.ref[0])
@@ -1310,7 +1373,8 @@ static void process_recovery_session(const char *session_id)
             continue;
         }
         if (op->state == SMF_JOP_STATE_TERMINAL_FAILURE ||
-                op->state == SMF_JOP_STATE_RECOVERY_CLEANED) {
+                op->state == SMF_JOP_STATE_RECOVERY_CLEANED ||
+                op->state == SMF_JOP_STATE_UNRESOLVED) {
             if (op->op_type == SMF_JOP_RELEASE)
                 release_done = true;
             if (op->seq > max_seq)
@@ -1396,6 +1460,28 @@ static void process_recovery_session(const char *session_id)
                 if (op->request_body[0])
                     ogs_cpystrn(prior_body, op->request_body,
                             sizeof(prior_body));
+            } else if (res.resource_closed) {
+                bool unresolved = res.unresolved_financial ||
+                    job->used > 0;
+                const char *rnote = job->type == SMF_JOP_RELEASE ?
+                    (unresolved ?
+                        "recovery_release_final_usage_unresolved" :
+                        "recovery_release_resource_closed") :
+                    (unresolved ?
+                        "recovery_final_usage_unresolved" :
+                        "recovery_resource_closed");
+                nchf_journal_record(job,
+                        unresolved ? SMF_JOP_STATE_UNRESOLVED :
+                            SMF_JOP_STATE_TERMINAL_FAILURE,
+                        &res, rnote);
+                if (unresolved && job->charging_session_id[0])
+                    (void)smf_charging_recovery_mark_release_unresolved(
+                            NULL, job->charging_session_id, rnote,
+                            job->used, job->ul_octets, job->dl_octets,
+                            (uint32_t)res.status,
+                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                if (job->type == SMF_JOP_RELEASE)
+                    release_done = true;
             } else if (nchf_result_ambiguous(job, &res)) {
                 nchf_journal_record(job,
                         SMF_JOP_STATE_RECOVERY_REQUIRED, &res,
@@ -1511,6 +1597,29 @@ static void process_recovery_session(const char *session_id)
                 nchf_journal_record(job, SMF_JOP_STATE_COMPLETED,
                         &res, "cleanup_release_completed");
                 release_done = true;
+            } else if (res.resource_closed) {
+                bool unresolved = res.unresolved_financial ||
+                    job->used > 0;
+                if (unresolved) {
+                    nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                            &res, NULL);
+                    nchf_journal_record(job, SMF_JOP_STATE_UNRESOLVED,
+                            &res,
+                            "cleanup_release_final_usage_unresolved");
+                    (void)smf_charging_recovery_mark_release_unresolved(
+                            NULL, session_id,
+                            "cleanup_release_final_usage_unresolved",
+                            job->used, job->ul_octets, job->dl_octets,
+                            (uint32_t)res.status,
+                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                } else {
+                    nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
+                            &res, NULL);
+                    nchf_journal_record(job,
+                            SMF_JOP_STATE_TERMINAL_FAILURE, &res,
+                            "cleanup_release_resource_closed");
+                    release_done = true;
+                }
             } else if (res.known_refusal) {
                 nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
                         &res, NULL);
@@ -2166,6 +2275,14 @@ void smf_nchf_adopt(smf_sess_t *sess, const smf_nchf_message_t *msg)
     sess->nchf.reply_response_received = msg->response_received;
     sess->nchf.reply_transport_unknown = msg->transport_unknown;
     sess->nchf.reply_known_refusal = msg->known_refusal;
+    sess->nchf.reply_resource_closed = msg->resource_closed;
+    sess->nchf.reply_unresolved_financial = msg->unresolved_financial;
+    sess->nchf.reply_settlement_committed = msg->settlement_committed;
+    ogs_cpystrn(sess->nchf.reply_cause, msg->cause,
+            sizeof(sess->nchf.reply_cause));
+    sess->nchf.reply_used = msg->used;
+    sess->nchf.reply_ul_octets = msg->ul_octets;
+    sess->nchf.reply_dl_octets = msg->dl_octets;
     sess->nchf.reply_http_status = msg->http_status;
     if (msg->seq > sess->nchf.seq)
         sess->nchf.seq = msg->seq;
@@ -2648,18 +2765,41 @@ void smf_nchf_detached_cleanup(const char *op_id)
     if (!smf_charging_journal_get(op_id, &op))
         return;
     if (op.op_type == SMF_JOP_RELEASE) {
-        if (op.charging_session_id[0] &&
-                (op.state == SMF_JOP_STATE_TERMINAL_FAILURE ||
-                 op.state == SMF_JOP_STATE_OUTCOME_UNKNOWN ||
-                 op.state == SMF_JOP_STATE_RECOVERY_REQUIRED)) {
-            const char *note = op.outcome_note[0] ? op.outcome_note :
-                "release_unresolved";
-            (void)smf_charging_recovery_mark_unresolved(NULL,
-                    op.charging_session_id,
-                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE, note);
-            ogs_error("[nchf] detached Release outcome unresolved "
-                      "session=%s op=%s note=%s",
-                    op.charging_session_id, op_id, note);
+        if (op.charging_session_id[0]) {
+            if (op.state == SMF_JOP_STATE_UNRESOLVED ||
+                    ((op.state == SMF_JOP_STATE_TERMINAL_FAILURE ||
+                      op.state == SMF_JOP_STATE_OUTCOME_UNKNOWN ||
+                      op.state == SMF_JOP_STATE_RECOVERY_REQUIRED) &&
+                     (op.used > 0 ||
+                      strncmp(op.outcome_note, "release_resource_closed",
+                          23) != 0))) {
+                const char *note = op.outcome_note[0] ? op.outcome_note :
+                    "release_unresolved";
+                if (op.state == SMF_JOP_STATE_TERMINAL_FAILURE &&
+                        !strncmp(op.outcome_note,
+                            "release_resource_closed", 23) &&
+                        op.used == 0) {
+                    ogs_warn("[nchf] detached Release resource closed zero "
+                              "session=%s op=%s",
+                            op.charging_session_id, op_id);
+                } else {
+                    (void)smf_charging_recovery_mark_release_unresolved(
+                            NULL, op.charging_session_id, note,
+                            op.used, op.ul_octets, op.dl_octets,
+                            op.http_status,
+                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                    ogs_error("[nchf] detached Release outcome unresolved "
+                              "session=%s op=%s note=%s",
+                            op.charging_session_id, op_id, note);
+                }
+            } else if (op.state == SMF_JOP_STATE_TERMINAL_FAILURE &&
+                    !strncmp(op.outcome_note,
+                        "release_resource_closed", 23) &&
+                    op.used == 0) {
+                ogs_warn("[nchf] detached Release resource closed zero "
+                          "session=%s op=%s",
+                        op.charging_session_id, op_id);
+            }
         }
         return;
     }

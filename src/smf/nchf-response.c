@@ -188,6 +188,28 @@ done:
 }
 
 
+static void response_problem_cause(const char *body, char *out, size_t len)
+{
+    cJSON *root;
+    cJSON *cause;
+
+    if (!out || len == 0)
+        return;
+    out[0] = '\0';
+    if (!body || !body[0])
+        return;
+    root = cJSON_Parse(body);
+    if (!root || !cJSON_IsObject(root)) {
+        if (root)
+            cJSON_Delete(root);
+        return;
+    }
+    cause = cJSON_GetObjectItemCaseSensitive(root, "cause");
+    if (cJSON_IsString(cause) && cause->valuestring)
+        snprintf(out, len, "%s", cause->valuestring);
+    cJSON_Delete(root);
+}
+
 void smf_nchf_evaluate_response(uint32_t op_type, long status,
         bool response_received, const char *body, uint32_t expected_rg,
         smf_nchf_response_result_t *out)
@@ -201,13 +223,26 @@ void smf_nchf_evaluate_response(uint32_t op_type, long status,
     }
 
     if (op_type == 3) { /* Release */
-        if (status == 200 || status == 204 || status == 410) {
+        if (status == 200 || status == 204) {
             out->unit_rc = 2001;
             out->well_formed = true;
             out->success = true;
+            out->settlement_committed = true;
+            return;
+        }
+        if (status == 410) {
+            /* Resource closure is not proof that this invocation settled any
+             * reported usage.  A bare 410 or a zero-tail closure is recorded
+             * separately from an unresolved nonzero tail. */
+            response_problem_cause(body, out->cause, sizeof(out->cause));
+            out->resource_closed = true;
+            if (!strcmp(out->cause,
+                        "FINAL_USAGE_UNRESOLVED_AFTER_RELEASE"))
+                out->unresolved_financial = true;
             return;
         }
         if (status >= 400 && status < 500) {
+            response_problem_cause(body, out->cause, sizeof(out->cause));
             out->known_refusal = true;
             return;
         }
@@ -218,6 +253,13 @@ void smf_nchf_evaluate_response(uint32_t op_type, long status,
     if (status >= 400 && status < 500) {
         /* A rejected HTTP response never supplies a usable grant, even
          * when its body carries resultCode 2001 and grantedUnit. */
+        response_problem_cause(body, out->cause, sizeof(out->cause));
+        if (!strcmp(out->cause,
+                    "FINAL_USAGE_UNRESOLVED_AFTER_RELEASE")) {
+            out->resource_closed = true;
+            out->unresolved_financial = true;
+            return;
+        }
         out->known_refusal = true;
         return;
     }
@@ -255,4 +297,37 @@ bool smf_nchf_volume_range_bad(uint64_t ul, uint64_t dl,
     if (cur >= last && cur - last > NCHF_RESPONSE_MAX_EXACT_INT)
         return true;
     return false;
+}
+
+uint64_t smf_nchf_effective_grant(uint64_t granted,
+        uint64_t cur_ul, uint64_t cur_dl,
+        uint64_t base_ul, uint64_t base_dl,
+        uint32_t orig_threshold, uint32_t *threshold)
+{
+    uint64_t cur, base, beyond = 0;
+
+    if (threshold)
+        *threshold = orig_threshold;
+    if (cur_ul > UINT64_MAX - cur_dl)
+        cur = UINT64_MAX;
+    else
+        cur = cur_ul + cur_dl;
+    if (base_ul > UINT64_MAX - base_dl)
+        base = UINT64_MAX;
+    else
+        base = base_ul + base_dl;
+    if (cur > base)
+        beyond = cur - base;
+    if (beyond >= granted) {
+        if (threshold)
+            *threshold = 0;
+        return 0;
+    }
+    if (beyond > 0) {
+        uint64_t effective = granted - beyond;
+        if (threshold)
+            *threshold = (uint32_t)(effective / 10);
+        return effective;
+    }
+    return granted;
 }

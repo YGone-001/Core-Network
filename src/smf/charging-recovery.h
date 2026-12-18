@@ -22,6 +22,10 @@ bool smf_charging_recovery_mark_usage_range(ogs_pfcp_node_t *node,
         const char *session_id, uint64_t raw_ul, uint64_t raw_dl,
         uint64_t cum_ul, uint64_t cum_dl, uint32_t urr_id,
         uint32_t ur_seqn, bool ur_seqn_valid, const char *note);
+bool smf_charging_recovery_mark_release_unresolved(ogs_pfcp_node_t *node,
+        const char *session_id, const char *note, uint64_t used,
+        uint64_t ul_octets, uint64_t dl_octets, uint32_t http_status,
+        uint32_t cls);
 
 #ifdef __cplusplus
 }
