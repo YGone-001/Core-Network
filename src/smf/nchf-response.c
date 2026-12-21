@@ -3,6 +3,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ogs-core.h"
 #include "sbi/openapi/external/cJSON.h"
@@ -210,9 +211,69 @@ static void response_problem_cause(const char *body, char *out, size_t len)
     cJSON_Delete(root);
 }
 
-void smf_nchf_evaluate_response(uint32_t op_type, long status,
-        bool response_received, const char *body, uint32_t expected_rg,
-        smf_nchf_response_result_t *out)
+bool smf_nchf_release_503_retryable(long status, bool response_received,
+        const char *content_type, const char *body,
+        const char *expected_producer, const char *response_producer,
+        char *cause_out, size_t cause_len)
+{
+    cJSON *root = NULL;
+    cJSON *type, *title, *detail, *cause, *st;
+    const char *ct = content_type ? content_type : "";
+    const char *parse_end = NULL;
+    bool ok = false;
+
+    if (cause_out && cause_len)
+        cause_out[0] = '\0';
+    if (!response_received || status != 503 || !body || !body[0])
+        return false;
+    if (strncasecmp(ct, "application/problem+json",
+                strlen("application/problem+json")) != 0)
+        return false;
+    if (ct[strlen("application/problem+json")] != '\0' &&
+            ct[strlen("application/problem+json")] != ';' &&
+            ct[strlen("application/problem+json")] != ' ' &&
+            ct[strlen("application/problem+json")] != '\t')
+        return false;
+    if (response_producer && response_producer[0]) {
+        if (!expected_producer || !expected_producer[0] ||
+                strcmp(expected_producer, response_producer) != 0)
+            return false;
+    }
+    root = cJSON_ParseWithOpts(body, &parse_end, 1);
+    if (!root || !cJSON_IsObject(root))
+        goto done;
+    type = cJSON_GetObjectItemCaseSensitive(root, "type");
+    title = cJSON_GetObjectItemCaseSensitive(root, "title");
+    detail = cJSON_GetObjectItemCaseSensitive(root, "detail");
+    cause = cJSON_GetObjectItemCaseSensitive(root, "cause");
+    st = cJSON_GetObjectItemCaseSensitive(root, "status");
+    if (!cJSON_IsString(type) || !type->valuestring || !type->valuestring[0])
+        goto done;
+    if (!cJSON_IsString(title) || !title->valuestring ||
+            !title->valuestring[0])
+        goto done;
+    if (detail && !cJSON_IsString(detail))
+        goto done;
+    if (!cJSON_IsNumber(st) ||
+            !(st->valuedouble >= 503.0 && st->valuedouble <= 503.0))
+        goto done;
+    if (!cJSON_IsString(cause) || !cause->valuestring ||
+            strcmp(cause->valuestring, "LATE_USAGE_OUTCOME_PERSIST_FAILED") != 0)
+        goto done;
+    if (cause_out && cause_len)
+        snprintf(cause_out, cause_len, "%s", cause->valuestring);
+    ok = true;
+
+done:
+    if (root)
+        cJSON_Delete(root);
+    return ok;
+}
+
+void smf_nchf_evaluate_response_ex(uint32_t op_type, long status,
+        bool response_received, const char *content_type, const char *body,
+        const char *expected_producer, const char *response_producer,
+        uint32_t expected_rg, smf_nchf_response_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->unit_rc = 5012;
@@ -244,6 +305,14 @@ void smf_nchf_evaluate_response(uint32_t op_type, long status,
         if (status >= 400 && status < 500) {
             response_problem_cause(body, out->cause, sizeof(out->cause));
             out->known_refusal = true;
+            return;
+        }
+        if (status == 503 &&
+                smf_nchf_release_503_retryable(status, response_received,
+                    content_type, body, expected_producer,
+                    response_producer, out->cause, sizeof(out->cause))) {
+            out->late_outcome_retryable = true;
+            out->ambiguous = true; /* conservative fallback if handoff cannot persist */
             return;
         }
         out->ambiguous = true;
@@ -280,6 +349,14 @@ void smf_nchf_evaluate_response(uint32_t op_type, long status,
         return;
     }
     out->ambiguous = true;
+}
+
+void smf_nchf_evaluate_response(uint32_t op_type, long status,
+        bool response_received, const char *body, uint32_t expected_rg,
+        smf_nchf_response_result_t *out)
+{
+    smf_nchf_evaluate_response_ex(op_type, status, response_received,
+            NULL, body, NULL, NULL, expected_rg, out);
 }
 
 bool smf_nchf_volume_range_bad(uint64_t ul, uint64_t dl,

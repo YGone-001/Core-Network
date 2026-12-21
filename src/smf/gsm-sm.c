@@ -1261,7 +1261,17 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         sess->nchf.reply_cause);
                 if (gy_message->result_code != ER_DIAMETER_SUCCESS ||
                         gy_message->cca.result_code != ER_DIAMETER_SUCCESS) {
-                    if (sess->nchf.reply_unresolved_financial ||
+                    if (sess->nchf.reply_release_503_retryable) {
+                        ogs_warn("[%s:%d] Nchf Release exact 503 handoff "
+                                 "recorded http=%ld cause=%s used=%llu "
+                                 "ul=%llu dl=%llu",
+                                sess->session.name, sess->psi,
+                                sess->nchf.reply_http_status,
+                                sess->nchf.reply_cause,
+                                (unsigned long long)sess->nchf.reply_used,
+                                (unsigned long long)sess->nchf.reply_ul_octets,
+                                (unsigned long long)sess->nchf.reply_dl_octets);
+                    } else if (sess->nchf.reply_unresolved_financial ||
                             (sess->nchf.reply_resource_closed &&
                              sess->nchf.reply_used > 0)) {
                         const char *note =

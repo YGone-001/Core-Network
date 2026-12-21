@@ -280,6 +280,102 @@ static void release_closure_contract(void)
 }
 
 
+static void release_503_contract(void)
+{
+    const char *ok_body =
+        "{\"type\":\"/nchf-convergedcharging/v3\",\"status\":503,"
+        "\"title\":\"Charging Request Refused\","
+        "\"detail\":\"The charging request was not executed\","
+        "\"cause\":\"LATE_USAGE_OUTCOME_PERSIST_FAILED\"}";
+    struct {
+        const char *name;
+        uint32_t op;
+        long status;
+        bool received;
+        const char *ct;
+        const char *body;
+        const char *exp_prod;
+        const char *resp_prod;
+        bool expect;
+    } c[] = {
+        {"exact release 503", 3, 503, true, "application/problem+json",
+            ok_body, "chf-1", "chf-1", true},
+        {"content type with charset", 3, 503, true,
+            "application/problem+json; charset=utf-8", ok_body,
+            "chf-1", NULL, true},
+        {"json content type rejected", 3, 503, true, "application/json",
+            ok_body, "chf-1", "chf-1", false},
+        {"missing content type rejected", 3, 503, true, NULL,
+            ok_body, "chf-1", "chf-1", false},
+        {"wrong status body rejected", 3, 503, true,
+            "application/problem+json",
+            "{\"type\":\"/x\",\"status\":500,\"title\":\"x\","
+            "\"cause\":\"LATE_USAGE_OUTCOME_PERSIST_FAILED\"}",
+            "chf-1", "chf-1", false},
+        {"missing cause rejected", 3, 503, true,
+            "application/problem+json",
+            "{\"type\":\"/x\",\"status\":503,\"title\":\"x\"}",
+            "chf-1", "chf-1", false},
+        {"substring cause rejected", 3, 503, true,
+            "application/problem+json",
+            "{\"type\":\"/x\",\"status\":503,\"title\":\"x\","
+            "\"cause\":\"prefix-LATE_USAGE_OUTCOME_PERSIST_FAILED\"}",
+            "chf-1", "chf-1", false},
+        {"truncated json rejected", 3, 503, true,
+            "application/problem+json",
+            "{\"type\":\"/x\",\"status\":503,\"title\":\"x\","
+            "\"cause\":\"LATE_USAGE_OUTCOME_PERSIST_FAILED\"",
+            "chf-1", "chf-1", false},
+        {"trailing garbage rejected", 3, 503, true,
+            "application/problem+json",
+            "{\"type\":\"/x\",\"status\":503,\"title\":\"x\","
+            "\"cause\":\"LATE_USAGE_OUTCOME_PERSIST_FAILED\"} {}",
+            "chf-1", "chf-1", false},
+        {"unknown producer rejected", 3, 503, true,
+            "application/problem+json", ok_body, "chf-1", "chf-2", false},
+        {"unbound response producer rejected", 3, 503, true,
+            "application/problem+json", ok_body, NULL, "chf-2", false},
+        {"transport unknown rejected", 3, 503, false,
+            "application/problem+json", ok_body, "chf-1", NULL, false},
+        {"non release evaluator flag rejected", 2, 503, true,
+            "application/problem+json", ok_body, "chf-1", "chf-1", true},
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        smf_nchf_response_result_t r;
+        char cause[64];
+        bool got = smf_nchf_release_503_retryable(c[i].status,
+                c[i].received, c[i].ct, c[i].body, c[i].exp_prod,
+                c[i].resp_prod, cause, sizeof(cause));
+        bool flag = false;
+
+        smf_nchf_evaluate_response_ex(c[i].op, c[i].status,
+                c[i].received, c[i].ct, c[i].body, c[i].exp_prod,
+                c[i].resp_prod, 1001, &r);
+        flag = r.late_outcome_retryable;
+        checks++;
+        if (got != c[i].expect || flag != (c[i].expect && c[i].op == 3) ||
+                (c[i].expect && strcmp(cause,
+                    "LATE_USAGE_OUTCOME_PERSIST_FAILED") != 0)) {
+            printf("FAIL release503 %s: got=%d flag=%d cause=%s\n",
+                    c[i].name, got, flag, cause);
+            failures++;
+        }
+        if (c[i].expect && c[i].op == 3 &&
+                (r.success || r.settlement_committed ||
+                 r.resource_closed || r.unresolved_financial ||
+                 r.known_refusal)) {
+            printf("FAIL release503 disposition %s: success=%d commit=%d "
+                   "closed=%d unresolved=%d refusal=%d\n",
+                    c[i].name, r.success, r.settlement_committed,
+                    r.resource_closed, r.unresolved_financial,
+                    r.known_refusal);
+            failures++;
+        }
+    }
+}
+
 static void effective_grant_contract(void)
 {
     struct { uint64_t granted, cul, cdl, bul, bdl; uint32_t oth, e_eff, e_th; } c[] = {
@@ -346,6 +442,7 @@ int main(void)
     invalid_rejections();
     http_decision_contract();
     release_closure_contract();
+    release_503_contract();
     effective_grant_contract();
     range_contract();
     printf("nchf-response-test: %d checks, %d failures\n",

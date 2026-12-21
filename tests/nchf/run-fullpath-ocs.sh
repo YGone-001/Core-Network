@@ -327,6 +327,23 @@ echo "=== upf quota log ==="
 grep -aE 'quota|Session Report|Session Deletion|Query URR|tombstone' "$W/upf.log" | tail -80
 echo "=== ocs financial ==="
 grep -aE 'reserve_quota|settle_reservation|operation retired' "$W/ocs.log" | tail -60
+# Wait briefly for the terminal Release journal state before teardown.
+for i in $(seq 1 100); do
+  python3 - "$W/journal/charging.journal" <<'PY' && break
+import struct, json, sys, os
+p=sys.argv[1]
+if not os.path.exists(p): raise SystemExit(1)
+d=open(p,'rb').read(); off=0; latest={}
+while off+32<=len(d):
+    if d[off:off+4]!=b'SMFJ': break
+    ln=struct.unpack('>I',d[off+8:off+12])[0]
+    if off+32+ln>len(d): break
+    o=json.loads(d[off+32:off+32+ln]); off+=32+ln; latest[o['op_id']]=o
+rel=[o for o in latest.values() if o.get('op_type')==3]
+sys.exit(0 if rel and sorted(rel,key=lambda x:x.get('created_at',0))[-1].get('state') in (5,8,10,11,12,13) else 1)
+PY
+  sleep 0.05
+done
 echo "=== journal summary ==="
 python3 - "$W/journal/charging.journal" <<'PY'
 import struct,json,sys,os

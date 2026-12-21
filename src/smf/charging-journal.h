@@ -32,7 +32,25 @@ typedef enum {
     SMF_JOP_STATE_TERMINAL_FAILURE = 8,
     SMF_JOP_STATE_RECOVERY_CLEANED = 9,
     SMF_JOP_STATE_UNRESOLVED = 10,
+    SMF_JOP_STATE_HANDOFF_PENDING = 11,
+    SMF_JOP_STATE_HANDOFF_REVIEW = 12,
+    SMF_JOP_STATE_HANDOFF_EXHAUSTED = 13,
 } smf_journal_op_state_e;
+
+/* Durable release receipt handoff (protocol version 1).  Only an exact,
+ * trusted Release HTTP 503 + ProblemDetails cause carries this marker; old
+ * journal records default to version 0 and are never promoted. */
+#define SMF_RELEASE_HANDOFF_VERSION 1
+
+typedef enum {
+    SMF_RELEASE_HANDOFF_NONE = 0,
+    SMF_RELEASE_HANDOFF_PENDING = 1,
+    SMF_RELEASE_HANDOFF_IN_FLIGHT = 2,
+    SMF_RELEASE_HANDOFF_STOPPED_UNRESOLVED = 3,
+    SMF_RELEASE_HANDOFF_EXHAUSTED = 4,
+    SMF_RELEASE_HANDOFF_COMMITTED = 5,
+    SMF_RELEASE_HANDOFF_REVIEW = 6,
+} smf_release_handoff_state_e;
 
 typedef enum {
     SMF_JOP_REC_STAGE_NONE = 0,
@@ -134,6 +152,20 @@ typedef struct smf_journal_op_s {
     bool recovery_final_usage_frozen;
     bool recovery_pfcp_deleted;
     bool pfcp_establishment_dispatched;
+
+    /* Durable receipt handoff of the original immutable Release request. */
+    uint32_t release_handoff_version;
+    uint32_t release_handoff_state;
+    uint32_t release_handoff_attempts;
+    uint32_t release_handoff_max_attempts;
+    uint32_t release_handoff_rating_group;
+    uint32_t release_handoff_http_status;
+    uint32_t release_handoff_last_status;
+    uint64_t release_handoff_next_at;
+    uint64_t release_handoff_last_at;
+    char release_handoff_cause[64];
+    char release_handoff_last_cause[64];
+    char release_handoff_body_hash[65];
 
     /* Immutable Nchf JSON request body. */
     char request_body[SMF_JOURNAL_REQUEST_MAX];

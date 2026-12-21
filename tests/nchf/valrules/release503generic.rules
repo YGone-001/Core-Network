@@ -1,0 +1,3 @@
+op=create status=201 grant=100
+op=update status=200 grant=100
+op=release status=503 body={"type":"/nchf-convergedcharging/v3","status":503,"title":"Charging Request Refused","detail":"The charging request was not executed","cause":"LATE_USAGE_OUTCOME_PERSIST_FAILED"}

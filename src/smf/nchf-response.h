@@ -2,6 +2,7 @@
 #define SMF_NCHF_RESPONSE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -37,12 +38,27 @@ typedef struct smf_nchf_response_result_s {
     bool resource_closed;        /* HTTP 410: resource closure, not settlement */
     bool unresolved_financial;   /* reported usage could not be settled */
     bool settlement_committed;   /* 200/204: exact invocation settled */
+    bool late_outcome_retryable; /* exact Release 503 ProblemDetails contract */
     char cause[64];              /* Problem cause when present */
 } smf_nchf_response_result_t;
 
 void smf_nchf_evaluate_response(uint32_t op_type, long status,
         bool response_received, const char *body, uint32_t expected_rg,
         smf_nchf_response_result_t *out);
+
+/* Strict Release-only HTTP 503 ProblemDetails contract check.  Requires a
+ * complete application/problem+json document with status 503 and the exact
+ * cause LATE_USAGE_OUTCOME_PERSIST_FAILED.  A bound producer, when supplied,
+ * must not be contradicted by an unknown response producer. */
+bool smf_nchf_release_503_retryable(long status, bool response_received,
+        const char *content_type, const char *body,
+        const char *expected_producer, const char *response_producer,
+        char *cause_out, size_t cause_len);
+
+void smf_nchf_evaluate_response_ex(uint32_t op_type, long status,
+        bool response_received, const char *content_type, const char *body,
+        const char *expected_producer, const char *response_producer,
+        uint32_t expected_rg, smf_nchf_response_result_t *out);
 
 /* True when cumulative/derived usage cannot be represented exactly in the
  * supported 0..2^53-1 Nchf range (or wraps uint64). */

@@ -76,7 +76,7 @@ has "$TMP/beforeblock.out" "skip Update with unresolved previous outcome" "later
 has "$TMP/beforeblock.out" "inner_ip_bytes=1000" "forwarding bounded at original 1000 grant"
 lacks "$TMP/beforeblock.out" "Release queued" "ambiguous pre-block update suppresses Release"
 
-for spec in "release500:release_outcome_unknown:6" "release403:release_rejected:8" "release410:release_final_usage_unresolved:10" "release410unresolved:release_final_usage_unresolved:10" "release410closed:release_final_usage_unresolved:10"; do
+for spec in "release500:release_outcome_unknown:6" "release503generic:release_outcome_unknown:6" "release403:release_rejected:8" "release410:release_final_usage_unresolved:10" "release410unresolved:release_final_usage_unresolved:10" "release410closed:release_final_usage_unresolved:10"; do
     n="${spec%%:*}"; rest="${spec#*:}"; note="${rest%%:*}"; state="${rest##*:}"
     run_case "$n" "valrules/$n.rules" 400 6 28 100
     has "$TMP/$n.out" "Release response after session removal" "$n release response processed"

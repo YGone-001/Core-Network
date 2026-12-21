@@ -24,6 +24,7 @@ typedef struct smf_nchf_message_s {
     bool resource_closed;
     bool unresolved_financial;
     bool settlement_committed;
+    bool release_503_retryable;
     char cause[64];
     long http_status;
     uint64_t used;

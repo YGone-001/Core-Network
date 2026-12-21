@@ -303,6 +303,28 @@ static char *op_to_json(const smf_journal_op_t *op)
             op->recovery_pfcp_deleted);
     cJSON_AddBoolToObject(o, "pfcp_establishment_dispatched",
             op->pfcp_establishment_dispatched);
+    cJSON_AddNumberToObject(o, "release_handoff_version",
+            (double)op->release_handoff_version);
+    cJSON_AddNumberToObject(o, "release_handoff_state",
+            (double)op->release_handoff_state);
+    cJSON_AddNumberToObject(o, "release_handoff_attempts",
+            (double)op->release_handoff_attempts);
+    cJSON_AddNumberToObject(o, "release_handoff_max_attempts",
+            (double)op->release_handoff_max_attempts);
+    cJSON_AddNumberToObject(o, "release_handoff_rating_group",
+            (double)op->release_handoff_rating_group);
+    cJSON_AddNumberToObject(o, "release_handoff_http_status",
+            (double)op->release_handoff_http_status);
+    cJSON_AddNumberToObject(o, "release_handoff_last_status",
+            (double)op->release_handoff_last_status);
+    jadd_u64(o, "release_handoff_next_at", op->release_handoff_next_at);
+    jadd_u64(o, "release_handoff_last_at", op->release_handoff_last_at);
+    cJSON_AddStringToObject(o, "release_handoff_cause",
+            op->release_handoff_cause);
+    cJSON_AddStringToObject(o, "release_handoff_last_cause",
+            op->release_handoff_last_cause);
+    cJSON_AddStringToObject(o, "release_handoff_body_hash",
+            op->release_handoff_body_hash);
     cJSON_AddStringToObject(o, "request_body", op->request_body);
     jadd_u64(o, "created_at", op->created_at);
     jadd_u64(o, "updated_at", op->updated_at);
@@ -446,6 +468,30 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
     it = cJSON_GetObjectItemCaseSensitive(o,
             "pfcp_establishment_dispatched");
     op->pfcp_establishment_dispatched = cJSON_IsTrue(it);
+    if (jnum_u64(o, "release_handoff_version", &v))
+        op->release_handoff_version = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_state", &v))
+        op->release_handoff_state = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_attempts", &v))
+        op->release_handoff_attempts = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_max_attempts", &v))
+        op->release_handoff_max_attempts = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_rating_group", &v))
+        op->release_handoff_rating_group = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_http_status", &v))
+        op->release_handoff_http_status = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_last_status", &v))
+        op->release_handoff_last_status = (uint32_t)v;
+    if (jnum_u64(o, "release_handoff_next_at", &v))
+        op->release_handoff_next_at = v;
+    if (jnum_u64(o, "release_handoff_last_at", &v))
+        op->release_handoff_last_at = v;
+    jstr(o, "release_handoff_cause", op->release_handoff_cause,
+            sizeof(op->release_handoff_cause));
+    jstr(o, "release_handoff_last_cause", op->release_handoff_last_cause,
+            sizeof(op->release_handoff_last_cause));
+    jstr(o, "release_handoff_body_hash", op->release_handoff_body_hash,
+            sizeof(op->release_handoff_body_hash));
     jstr(o, "request_body", op->request_body,
             sizeof(op->request_body));
     if (jnum_u64(o, "created_at", &v))

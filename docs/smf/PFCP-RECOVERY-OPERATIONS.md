@@ -199,3 +199,110 @@ SMF Nchf Create/Update response handling:
 - Paired isolated qualification re-runs the OCS late-release/outcome suites and Core real
   OCS+SMF/UPF late-release/in-flight renewal fullpath scripts against the same candidate pair;
   results and acceptance ledger are recorded in local ignored reports only.
+
+## 17. Durable Release receipt handoff for exact OCS 503 (2026-12-21)
+
+### 17.1 Trusted classification (Release-only)
+
+- Only a configured Nchf Release response with `response_received=true`, HTTP status 503,
+  content type `application/problem+json`, a complete ProblemDetails JSON document (no
+  trailing data) containing non-empty `type`/`title`, numeric `status` exactly 503 and
+  exact `cause=LATE_USAGE_OUTCOME_PERSIST_FAILED` is eligible for durable handoff. If a
+  producer header is present it must match the bound SMF producer; an unbound or mismatched
+  response producer is rejected.
+- Generic 500/503, JSON content type, missing/wrong/substring cause, truncated or malformed
+  body, transport-unknown responses, non-Release operations, and old journal records without
+  a handoff marker stay on the existing conservative path (OUTCOME_UNKNOWN/terminal/unresolved
+  as before). They do not gain the new redelivery eligibility.
+- `smf_nchf_evaluate_response_ex()` carries the new `late_outcome_retryable` flag while
+  the original `smf_nchf_evaluate_response()` wrapper remains compatible. Exactly one
+  response classification sets `settlement_committed`, `resource_closed`,
+  `unresolved_financial`, `known_refusal` or the new retryable flag; the retryable flag
+  never supplies a grant or marks settlement.
+
+### 17.2 Durable identity, persistence and bounds
+
+- Before any retry is scheduled, the original Release operation persists handoff metadata in
+  the existing v2 charging journal (new fields default to 0 for old records and are ignored
+  by old readers; schema version stays 2):
+  `release_handoff_version=1`, state, attempts/max (3), millisecond `next_at`, last attempt
+  time, initial HTTP 503 status, initial cause `LATE_USAGE_OUTCOME_PERSIST_FAILED`, initial
+  last status/cause, SHA-256 of the immutable `request_body`, and rating group. The original
+  `op_id`, session, ChargedDataRef, producer/target binding, sequence, used/UL/DL and
+  complete request body are retained unmodified; no new sequence or request body is built.
+- Persistence requires a complete journal append (fsync). If append fails, no retry claim or
+  schedule is created and the caller keeps the existing conservative unresolved path. The
+  original write-ahead PREPARED body remains the source of truth, so a crash at `after-finish`
+  or before the response is recorded means the original outcome may already exist in OCS;
+  retries always use the same operation/invocation identity and body, never assume the write
+  did not happen.
+- Before each redelivery the stored body is re-parsed and validated against the journaled
+  identity: Release op type, session/resource, subscriber hash, invocation sequence,
+  timestamp, consumer identity, single supported rating group, exact used total, cumulative
+  UL/DL consistency, charging id, PSI and DNN. Missing fields, version mismatch, body hash
+  mismatch or inconsistent usage isolate the record as HANDOFF_REVIEW with no HTTP request.
+- The single Nchf worker thread owns delivery. A durable attempt increments attempts and
+  writes IN_FLIGHT before the HTTP call; live, detached, restart and operator triggers cannot
+  claim the same original operation concurrently (operator retry only accepts RECOVERY records
+  and still rejects MISSING_FINAL_USAGE). Attempts/backoff/cap survive restart; crash while
+  IN_FLIGHT remains pending and consumes the already-counted attempt. Backoff is exponential
+  from 1 s; maximum 3 durable attempts after the immediate `nchf.retries` budget. Each
+  durable attempt performs one HTTP exchange with the original body (no fresh Create/Update,
+  no new seq, no re-measurement, no unbounded polling).
+
+### 17.3 Disposition layers and lifecycle
+
+- Exact durable 410 `FINAL_USAGE_UNRESOLVED_AFTER_RELEASE` (or a 410 carrying nonzero
+  reported usage): stop automatic delivery, persist Release op state UNRESOLVED with note
+  `release_final_usage_unresolved`, preserve exact used/UL/DL and final 410 status/cause,
+  and write the separate recovery UNRESOLVED exposure (class MISSING_FINAL_USAGE). It is not
+  marked settled/collected; no tail is debited and no reservation is recreated.
+- Exact committed Release replay (200/204 from the same original identity/body): mark
+  completed/committed, run the normal post-release finalization, and never show committed
+  without that verified response.
+- Bare 410, 400 identity conflict and other 4xx records stop conservatively (existing
+  TERMINAL_FAILURE/release_rejected behavior; 400 conflict never overwrites an outcome).
+  Persistent exact 503 after the durable cap, repeated transport loss, malformed/non-contract
+  follow-up responses or an untrusted producer stop at HANDOFF_EXHAUSTED/HANDOFF_REVIEW with
+  auditable unresolved exposure preserving exact tail/status/cause; no blind retry.
+- Live session callback, detached cleanup and recovery coordinator all recognize the durable
+  handoff marker: detached cleanup and recovery do not downgrade it to generic
+  `release_outcome_unknown` or create a new cleanup Release, and generic PFCP recovery is
+  paused/skipped for the owning session. Old-release records without the marker retain the
+  previous classification and recovery behavior unchanged.
+
+### 17.4 Isolation and test evidence
+
+- OCS production/protocol code is unchanged; only the isolated test-only failpoint engine
+  gained `OCS_TEST_FAULT_REPEAT` (default 1 preserves legacy one-shot; 0 repeats until the
+  isolated daemon is stopped). It remains refused unless the executable is install-isolated,
+  configuration is in disposable `/tmp/ocs-isolated-*` and MongoDB is loopback non-27017.
+- Unit tests: `tests/unit/nchf-response-test.c` now runs 83 checks (strict 503 contract:
+  exact, charset, content type, wrong status, missing/substring cause, truncated/trailing
+  JSON, unknown/unbound producer, transport loss, non-Release gate).
+- Core regressions: `tests/nchf/run-nchf-regressions.sh` now runs 49 assertions including
+  `release503generic` (body contains cause but JSON content type is rejected as before);
+  `run-late-release-fullpath.sh` (14 assertions, prepared late Release to real 410),
+  `run-fullpath-ocs.sh` (normal committed 204 control), `run-inflight-renewal-ocs.sh`
+  (6 assertions, renewal coverage) remain green.
+- New real isolated pairing `tests/nchf/run-late-release-handoff.sh` (real SMF, real
+  OCS/CHF, disposable MongoDB/journal, private workdir under `/tmp/ocs-isolated-*`):
+  - `CASE=restart-unresolved` (25/0): 3 immediate real 503s exhaust the current budget;
+    handoff persists attempts=0; SMF restart + first durable 503 keeps attempts counter
+    (not reset); clean OCS returns durable 410 unresolved; one OCS outcome with exact tail;
+    balance/reservation unchanged.
+  - `CASE=after-finish` (22/0): OCS persists outcome state=1 then returns 503; SMF
+    records handoff without assuming DB unwritten; restart replays same identity/body and
+    gets 410; one outcome/one tail, no duplicate effect.
+  - `CASE=exhausted` (24/0): persistent 503 stops at exactly 3 durable attempts (6 total
+    with immediate budget), records HANDOFF_EXHAUSTED + recovery UNRESOLVED exposure; no
+    further requests after restart.
+  - `CASE=detached` (24/0): worker held before HTTP dispatch until SMF session removal,
+    while OCS stale cleanup closes the resource; detached callback keeps handoff; restart resolves to 410
+    with single-flight one durable attempt.
+  - `CASE=review-body` (20/0): tampered immutable body hash isolates for review with no
+    HTTP request and preserved exposure.
+- Remaining release debt is unchanged and separate: Core TUN CI readiness (#74) and OCS
+  exact-SHA Full 51 are not repaired/run by this feature; REAL_CORE remains NOT_RUN /
+  BLOCKED_AUTHORIZATION. Standalone MongoDB cross-document recovery limits, UPF crash
+  in-memory usage, no production SBA security and no cross-RAT/handover claims remain.

@@ -424,6 +424,8 @@ static bool rec_find_pending(const char *session_id, bool release,
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
+        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION)
+            continue;
         if (release) {
             if (op->op_type != SMF_JOP_RELEASE || !rec_op_pending(op))
                 continue;
@@ -819,10 +821,47 @@ static bool rec_record_terminal(const smf_journal_op_t *r)
         r->state == SMF_JOP_STATE_UNRESOLVED;
 }
 
+static bool rec_session_has_active_handoff(const char *session_id)
+{
+    smf_journal_op_t *all;
+    size_t count = 0, i;
+    bool found = false;
+
+    if (!session_id || !session_id[0])
+        return false;
+    all = smf_charging_journal_get_all(&count);
+    if (!all)
+        return false;
+    for (i = 0; i < count; i++) {
+        smf_journal_op_t *op = &all[i];
+        if (op->op_type != SMF_JOP_RELEASE)
+            continue;
+        if (strcmp(op->charging_session_id, session_id))
+            continue;
+        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION &&
+                op->state == SMF_JOP_STATE_HANDOFF_PENDING) {
+            found = true;
+            break;
+        }
+    }
+    smf_charging_journal_free_ops(all);
+    return found;
+}
+
 static void rec_advance(rec_ctx_t *ctx)
 {
     if (!ctx || ctx->finished)
         return;
+
+    if (rec_session_has_active_handoff(ctx->session_id)) {
+        ogs_info("[recovery] session=%s release handoff owns delivery; "
+                 "generic recovery paused", ctx->session_id);
+        ogs_cpystrn(ctx->record.outcome_note, "release_handoff_pending",
+                sizeof(ctx->record.outcome_note));
+        (void)rec_save(ctx);
+        rec_finish(ctx);
+        return;
+    }
 
     for (;;) {
         smf_journal_op_t op;
@@ -1162,6 +1201,31 @@ static void rec_advance(rec_ctx_t *ctx)
                     smf_test_failpoint("after-recovery-complete");
                     ogs_info("[recovery] COMPLETED session=%s ref=%s",
                             ctx->session_id, ctx->record.ref);
+                    rec_finish(ctx);
+                    return;
+                }
+                if (op.release_handoff_version ==
+                        SMF_RELEASE_HANDOFF_VERSION) {
+                    if (op.state == SMF_JOP_STATE_HANDOFF_PENDING) {
+                        ogs_info("[recovery] session=%s release handoff "
+                                 "pending op=%s; waiting for handoff worker",
+                                ctx->session_id, op.op_id);
+                        ogs_cpystrn(ctx->record.outcome_note,
+                                "release_handoff_pending",
+                                sizeof(ctx->record.outcome_note));
+                        (void)rec_save(ctx);
+                        rec_finish(ctx);
+                        return;
+                    }
+                    ctx->record.used = op.used;
+                    ctx->record.ul_octets = op.ul_octets;
+                    ctx->record.dl_octets = op.dl_octets;
+                    ctx->record.http_status = op.http_status;
+                    ctx->record.result_code = op.result_code;
+                    rec_unresolve(ctx,
+                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                            op.outcome_note[0] ? op.outcome_note :
+                                "release_final_usage_unresolved");
                     rec_finish(ctx);
                     return;
                 }
@@ -1540,6 +1604,30 @@ void smf_charging_recovery_on_nchf(const smf_nchf_message_t *msg)
                     SMF_JOP_REC_CLASS_UPF_ALIVE,
                     SMF_JOP_STATE_RECOVERY_REQUIRED,
                     "release_transport_unknown");
+            rec_finish(ctx);
+            return;
+        }
+        if (op.release_handoff_version ==
+                SMF_RELEASE_HANDOFF_VERSION) {
+            if (op.state == SMF_JOP_STATE_HANDOFF_PENDING) {
+                ogs_info("[recovery] Nchf response for session=%s "
+                         "release handoff pending op=%s",
+                        ctx->session_id, op.op_id);
+                ogs_cpystrn(ctx->record.outcome_note,
+                        "release_handoff_pending",
+                        sizeof(ctx->record.outcome_note));
+                (void)rec_save(ctx);
+                rec_finish(ctx);
+                return;
+            }
+            ctx->record.used = op.used;
+            ctx->record.ul_octets = op.ul_octets;
+            ctx->record.dl_octets = op.dl_octets;
+            ctx->record.http_status = op.http_status;
+            ctx->record.result_code = op.result_code;
+            rec_unresolve(ctx, SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE,
+                    op.outcome_note[0] ? op.outcome_note :
+                        "release_final_usage_unresolved");
             rec_finish(ctx);
             return;
         }
@@ -1971,6 +2059,11 @@ void smf_charging_recovery_start(ogs_pfcp_node_t *node)
         }
         if (seen)
             continue;
+        if (rec_session_has_active_handoff(op->charging_session_id)) {
+            ogs_info("[recovery] session=%s release handoff owns delivery; "
+                     "skip generic start", op->charging_session_id);
+            continue;
+        }
         ctx = rec_load_or_create(op->charging_session_id, node, true);
         if (ctx) {
             rec_advance(ctx);

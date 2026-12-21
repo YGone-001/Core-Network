@@ -614,6 +614,7 @@ typedef struct smf_sess_s {
         bool reply_resource_closed;
         bool reply_unresolved_financial;
         bool reply_settlement_committed;
+        bool reply_release_503_retryable;
         char reply_cause[64];
         uint64_t reply_used;
         uint64_t reply_ul_octets;
