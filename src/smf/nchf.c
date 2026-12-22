@@ -93,6 +93,19 @@ typedef struct {
     char content_type[128];
 } http_buf_t;
 
+typedef enum {
+    NCHF_LOCAL_RECEIPT_COMPLETE = 1,
+    NCHF_LOCAL_FINALIZE_SESSION = 2,
+} nchf_local_task_kind_e;
+
+typedef struct nchf_local_task_s {
+    struct nchf_local_task_s *next;
+    nchf_local_task_kind_e kind;
+    char op_id[65];
+    char session_id[65];
+    char note[64];
+} nchf_local_task_t;
+
 static struct {
     bool enabled;
     bool running;
@@ -102,11 +115,90 @@ static struct {
     pthread_cond_t cond;
     nchf_job_t *head;
     nchf_job_t *tail;
+    nchf_local_task_t *local_head;
+    nchf_local_task_t *local_tail;
     char nf_instance_id[64];
     char **recovery_sessions;
     size_t recovery_count;
     size_t recovery_cap;
 } nchf;
+
+/* Only the Nchf worker thread may touch handoff_pending/handoff_defers.
+ * Non-worker callers must enqueue a local task instead. */
+static __thread bool nchf_worker_tls;
+
+static const char *nchf_local_task_kind_name(nchf_local_task_kind_e kind)
+{
+    switch (kind) {
+    case NCHF_LOCAL_RECEIPT_COMPLETE: return "receipt-complete";
+    case NCHF_LOCAL_FINALIZE_SESSION: return "finalize-session";
+    default: return "unknown";
+    }
+}
+
+static int nchf_local_task_enqueue(nchf_local_task_kind_e kind,
+        const char *op_id, const char *session_id, const char *note)
+{
+    nchf_local_task_t *p, *t;
+
+    if (!nchf.enabled || !nchf.running)
+        return 0;
+    t = ogs_calloc(1, sizeof(*t));
+    if (!t) {
+        ogs_error("[nchf] local task allocation failed kind=%s",
+                nchf_local_task_kind_name(kind));
+        return 0;
+    }
+    t->kind = kind;
+    if (op_id)
+        ogs_cpystrn(t->op_id, op_id, sizeof(t->op_id));
+    if (session_id)
+        ogs_cpystrn(t->session_id, session_id, sizeof(t->session_id));
+    if (note)
+        ogs_cpystrn(t->note, note, sizeof(t->note));
+    pthread_mutex_lock(&nchf.lock);
+    if (nchf.stop) {
+        pthread_mutex_unlock(&nchf.lock);
+        ogs_free(t);
+        return 0;
+    }
+    for (p = nchf.local_head; p; p = p->next) {
+        if (p->kind != kind)
+            continue;
+        if (kind == NCHF_LOCAL_RECEIPT_COMPLETE &&
+                strcmp(p->op_id, t->op_id) == 0) {
+            pthread_mutex_unlock(&nchf.lock);
+            ogs_warn("[nchf] local task deduplicated kind=%s op=%s context=event-loop",
+                    nchf_local_task_kind_name(kind), t->op_id);
+            ogs_free(t);
+            return 2;
+        }
+        if (kind == NCHF_LOCAL_FINALIZE_SESSION &&
+                strcmp(p->session_id, t->session_id) == 0) {
+            pthread_mutex_unlock(&nchf.lock);
+            ogs_warn("[nchf] local task deduplicated kind=%s session=%s context=event-loop",
+                    nchf_local_task_kind_name(kind), t->session_id);
+            ogs_free(t);
+            return 2;
+        }
+    }
+    if (!nchf.local_head)
+        nchf.local_head = t;
+    else
+        nchf.local_tail->next = t;
+    nchf.local_tail = t;
+    pthread_cond_signal(&nchf.cond);
+    pthread_mutex_unlock(&nchf.lock);
+    ogs_warn("[nchf] local task queued kind=%s op=%s session=%s context=event-loop -> worker",
+            nchf_local_task_kind_name(kind),
+            op_id ? op_id : "", session_id ? session_id : "");
+    return 1;
+}
+
+static bool nchf_worker_recovery_complete_receipt(const char *op_id,
+        const char *note);
+static bool nchf_worker_local_finalize_session(const char *session_id);
+static void nchf_local_task_run(nchf_local_task_t *task);
 
 static void nchf_hash_hex(const char *input, char out[65])
 {
@@ -1514,10 +1606,15 @@ static void nchf_handoff_pending_enqueue_append(
     for (p = handoff_pending; p; p = p->next) {
         if (p->kind == NCHF_HANDOFF_PENDING_APPEND &&
                 strcmp(p->op.op_id, op->op_id) == 0) {
+            bool first_refresh = p->failures == 0 && !p->degraded;
             p->base = *expected;
             p->op = *op;
             ogs_cpystrn(p->phase, phase ? phase : "transition",
                     sizeof(p->phase));
+            if (first_refresh)
+                ogs_warn("[nchf] Release handoff %s op=%s pending append "
+                         "deduplicated without replacing identity",
+                        p->phase, p->op.op_id);
             return;
         }
     }
@@ -1814,13 +1911,29 @@ static bool nchf_handoff_process_pending(void)
     return true;
 }
 
-bool smf_nchf_local_finalize_session(const char *session_id)
+static bool nchf_worker_local_finalize_session(const char *session_id)
 {
     if (!session_id || !session_id[0])
         return true;
     if (nchf_finalize_after_release(session_id))
         return true;
     nchf_handoff_pending_enqueue_finalize(session_id);
+    return false;
+}
+
+bool smf_nchf_local_finalize_session(const char *session_id)
+{
+    if (!session_id || !session_id[0])
+        return true;
+    if (nchf_worker_tls || !nchf.running || !nchf.enabled)
+        return nchf_worker_local_finalize_session(session_id);
+    if (!nchf_local_task_enqueue(NCHF_LOCAL_FINALIZE_SESSION, NULL,
+                session_id, NULL)) {
+        ogs_error("[nchf] local task enqueue failed kind=finalize-session session=%s",
+                session_id);
+        return false;
+    }
+    /* Queued on the single-owner worker; caller must not publish completion. */
     return false;
 }
 
@@ -2140,14 +2253,14 @@ static bool nchf_release_persist_trusted_204(const nchf_job_t *job,
     return false;
 }
 
-bool smf_nchf_recovery_complete_receipt(const smf_journal_op_t *receipt,
+static bool nchf_worker_recovery_complete_receipt(const char *op_id,
         const char *note)
 {
     smf_journal_op_t current, base, done;
 
-    if (!receipt || !smf_nchf_release_is_trusted_receipt(receipt))
+    if (!op_id || !op_id[0])
         return false;
-    if (!smf_charging_journal_get(receipt->op_id, &current))
+    if (!smf_charging_journal_get(op_id, &current))
         return false;
     if (current.state == SMF_JOP_STATE_COMPLETED)
         return true;
@@ -2166,6 +2279,23 @@ bool smf_nchf_recovery_complete_receipt(const smf_journal_op_t *receipt,
                 "receipt-local-complete"))
         return true;
     return nchf_handoff_pending_contains(done.op_id);
+}
+
+bool smf_nchf_recovery_complete_receipt(const smf_journal_op_t *receipt,
+        const char *note)
+{
+    if (!receipt || !smf_nchf_release_is_trusted_receipt(receipt))
+        return false;
+    if (nchf_worker_tls || !nchf.running || !nchf.enabled)
+        return nchf_worker_recovery_complete_receipt(receipt->op_id, note);
+    if (!nchf_local_task_enqueue(NCHF_LOCAL_RECEIPT_COMPLETE,
+                receipt->op_id, receipt->charging_session_id, note)) {
+        ogs_error("[nchf] local task enqueue failed kind=receipt-complete op=%s",
+                receipt->op_id);
+        return false;
+    }
+    /* Queued on the single-owner worker; caller must not publish completion. */
+    return false;
 }
 
 static uint32_t nchf_classify_failure(const nchf_job_t *job,
@@ -3443,20 +3573,49 @@ static void nchf_enqueue_recovery_sessions(void)
     smf_charging_journal_free_ops(ops);
 }
 
+static void nchf_local_task_run(nchf_local_task_t *task)
+{
+    bool ok;
+
+    if (!task)
+        return;
+    nchf_worker_tls = true;
+    if (task->kind == NCHF_LOCAL_RECEIPT_COMPLETE) {
+        ok = nchf_worker_recovery_complete_receipt(task->op_id, task->note);
+        ogs_warn("[nchf] local task ran kind=receipt-complete op=%s result=%d context=worker",
+                task->op_id, ok ? 1 : 0);
+    } else if (task->kind == NCHF_LOCAL_FINALIZE_SESSION) {
+        ok = nchf_worker_local_finalize_session(task->session_id);
+        ogs_warn("[nchf] local task ran kind=finalize-session session=%s result=%d context=worker",
+                task->session_id, ok ? 1 : 0);
+    } else {
+        ogs_error("[nchf] unknown local task kind=%d", task->kind);
+    }
+}
+
 static void *nchf_thread(void *data)
 {
     (void)data;
 
+    nchf_worker_tls = true;
     for (;;) {
         nchf_job_t *job = NULL;
+        nchf_local_task_t *local_task = NULL;
         char *recovery_session = NULL;
 
         pthread_mutex_lock(&nchf.lock);
-        if (nchf.stop && !nchf.head && nchf.recovery_count == 0) {
+        if (nchf.stop && !nchf.head && nchf.recovery_count == 0 &&
+                !nchf.local_head) {
             pthread_mutex_unlock(&nchf.lock);
             break;
         }
-        if (nchf.recovery_count > 0) {
+        if (nchf.local_head) {
+            local_task = nchf.local_head;
+            nchf.local_head = local_task->next;
+            if (!nchf.local_head)
+                nchf.local_tail = NULL;
+            pthread_mutex_unlock(&nchf.lock);
+        } else if (nchf.recovery_count > 0) {
             recovery_session = nchf.recovery_sessions[0];
             memmove(&nchf.recovery_sessions[0],
                     &nchf.recovery_sessions[1],
@@ -3474,7 +3633,8 @@ static void *nchf_thread(void *data)
             if (nchf_handoff_process_due())
                 continue;
             pthread_mutex_lock(&nchf.lock);
-            if (!nchf.stop && !nchf.head && nchf.recovery_count == 0) {
+            if (!nchf.stop && !nchf.head && nchf.recovery_count == 0 &&
+                    !nchf.local_head) {
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
                 ts.tv_nsec += 100 * 1000 * 1000;
@@ -3488,6 +3648,11 @@ static void *nchf_thread(void *data)
             continue;
         }
 
+        if (local_task) {
+            nchf_local_task_run(local_task);
+            ogs_free(local_task);
+            continue;
+        }
         if (recovery_session) {
             process_recovery_session(recovery_session);
             ogs_free(recovery_session);
@@ -3566,6 +3731,12 @@ void smf_nchf_final(void)
         handoff_pending = p->next;
         ogs_free(p);
     }
+    while (nchf.local_head) {
+        nchf_local_task_t *t = nchf.local_head;
+        nchf.local_head = t->next;
+        ogs_free(t);
+    }
+    nchf.local_tail = NULL;
     while (handoff_defers) {
         nchf_handoff_defer_t *d = handoff_defers;
         handoff_defers = d->next;

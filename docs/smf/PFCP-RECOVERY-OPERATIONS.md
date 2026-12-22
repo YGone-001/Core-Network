@@ -472,3 +472,21 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
 - Existing regressions retained: `run-late-release-handoff.sh` all five cases, `run-late-release-fullpath.sh`,
   `run-inflight-renewal-ocs.sh`, `run-fullpath-ocs.sh`, `run-nchf-regressions.sh`, unit
   `nchf-response-test`, and fixed-OCS `test-nchf-late-outcome-failure.sh` / `test-nchf-late-release.sh`.
+
+### 18.7 Recovery callback / worker ownership (2026-12-22)
+
+- `handoff_pending` and `handoff_defers` are owned exclusively by the Nchf worker thread. The SMF event-loop
+  recovery callbacks (`smf_charging_recovery_on_nchf`, PFCP recovery `STARTED`/`RELEASE_PENDING`) never mutate
+  those lists directly: `smf_nchf_recovery_complete_receipt()` and `smf_nchf_local_finalize_session()` enqueue
+  a worker task (`nchf_local_task_t`, deduplicated by op_id/session_id under `nchf.lock`) and return false so
+  the caller does not publish settlement/completion markers. The worker drains local tasks with its queue and
+  shutdown drains queued local tasks before exit.
+- Worker-side receipt completion re-reads the journal by op id; an already completed or deferred (non-receipt)
+  operation keeps its identity and is never overwritten by a stale callback snapshot. Pending list refresh is
+  deduplicated per operation and logs the refresh without replacing identity.
+- `tests/nchf/run-recovery-thread-ownership.sh` runs disposable netns/MongoDB/journal plus a deterministic
+  protocol-valid Nchf peer, overlaps two recovery operations (one blocked trusted-204 receipt retry and one
+  local finalize) with an ordinary quota session, asserts event-loop queue and worker execution contexts,
+  pending deduplication, zero extra CHF Release after receipt, no early settled/summary-close marker, preserved
+  budget/tail/accounting, clean shutdown with pending retry and single local completion after restart. The peer
+  covers the SMF callback/worker branch; real pinned OCS accounting remains covered by the real-OCS suites.

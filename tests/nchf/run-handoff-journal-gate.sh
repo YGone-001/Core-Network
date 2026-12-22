@@ -648,6 +648,7 @@ JPY
     wait_final_state 13 200 && F=1
     eq "$F" "1" "restart persists durable exhausted state without sending"
     eq "$(refused_count)" "6" "restart does not add HTTP when attempts already exhausted"
+    wait_recovery_has "release_503_handoff_exhausted" 100 || true
     R=$(recovery_text)
     echo "$R" | grep -Fq "release_503_handoff_exhausted" && pass "exhausted recovery exposure recorded after durable write" || fail "exhausted recovery exposure missing after durable write"
     ;;
