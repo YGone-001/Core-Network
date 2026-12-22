@@ -26,7 +26,7 @@ NCHF_RETRIES=${NCHF_RETRIES:-2}
 UPF_BIN=${QFX_UPF_BIN:-$ROOT/build/src/upf/upfd}
 SMF_BIN=${QFX_SMF_BIN:-$ROOT/build/src/smf/smfd}
 case "$CASE" in
-  after-finish|terminal-410-before-write|terminal-410-after-write) NCHF_RETRIES=0 ;;
+  after-finish|terminal-410-before-write|terminal-410-after-write|terminal-410-exposure-fail|terminal-410-exposure-restart) NCHF_RETRIES=0 ;;
 esac
 rm -rf "$W"; mkdir -p "$W/journal"
 ip link set lo up
@@ -214,6 +214,23 @@ start_nf scp
 sleep 1
 start_bin upf "$UPF_BIN"
 rm -f "$W/smf.fault.marker" "$W/smf.fault.release"
+if [ "$CASE" = "reschedule-append-fail" ]; then
+  export SMF_TEST_JOURNAL_FAULT_STAGE=before-write
+  export SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3
+  export SMF_TEST_JOURNAL_FAULT_MATCH_STATE=11
+  export SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=1
+  export SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=1
+  export SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_503_late_outcome_persist_failed
+  export SMF_TEST_JOURNAL_FAULT_TIMES=0
+elif [ "$CASE" = "exhausted-append-fail" ]; then
+  export SMF_TEST_JOURNAL_FAULT_STAGE=before-write
+  export SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3
+  export SMF_TEST_JOURNAL_FAULT_MATCH_STATE=13
+  export SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=4
+  export SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=3
+  export SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_503_handoff_exhausted
+  export SMF_TEST_JOURNAL_FAULT_TIMES=0
+fi
 SMF_TEST_FAILPOINT=after-dispatch-release \
 SMF_TEST_FAILPOINT_MODE=hold \
 SMF_TEST_FAILPOINT_MARKER="$W/smf.fault.marker" \
@@ -262,7 +279,7 @@ start_ocs_clean() {
 
 OCS_POINT=late-outcome-begin
 OCS_REPEAT=0
-if [ "$CASE" = "after-finish" ] || [ "$CASE" = "terminal-410-before-write" ] || [ "$CASE" = "terminal-410-after-write" ]; then
+if [ "$CASE" = "after-finish" ] || [ "$CASE" = "terminal-410-before-write" ] || [ "$CASE" = "terminal-410-after-write" ] || [ "$CASE" = "terminal-410-exposure-fail" ] || [ "$CASE" = "terminal-410-exposure-restart" ]; then
   OCS_POINT=late-outcome-after-finish
   OCS_REPEAT=1
 fi
@@ -409,6 +426,8 @@ fi
 : > "$W/smf.fault.release"
 if wait_pending; then pass "durable Release handoff persisted"; else fail "durable Release handoff missing"; fi
 TAIL=$(journal_py field used | tr -d '\r')
+REL_UL=$(journal_py field ul_octets | tr -d '\r')
+REL_DL=$(journal_py field dl_octets | tr -d '\r')
 ATT0=$(journal_py field release_handoff_attempts | tr -d '\r')
 REFUSED0=$(grep -ac 'cause=LATE_USAGE_OUTCOME_PERSIST_FAILED' "$W/ocs.log" 2>/dev/null || true)
 kill "$FPID" 2>/dev/null || true
@@ -455,6 +474,12 @@ start_smf_clean() {
       -u SMF_TEST_JOURNAL_FAULT_MATCH_NOTE \
       -u SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE \
       -u SMF_TEST_JOURNAL_FAULT_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_RELOAD_FAIL_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_CONFIRM_FAIL_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_CONFIRM_SKIP \
+      -u SMF_TEST_JOURNAL_FAULT_READ \
+      -u SMF_TEST_JOURNAL_FAULT_READ_SKIP \
+      -u SMF_TEST_JOURNAL_FAULT_READ_TIMES \
       "$SMF_BIN" -c "$W/vonr.yaml" -e info </dev/null >>"$W/smf.log" 2>&1 ) &
   SMF_PID=$!
   LAST_PID=$SMF_PID
@@ -487,7 +512,19 @@ case "$CASE" in
     stop_proc_config "smfd -c $W/vonr.yaml"
     stop_proc_config "ocsd -c $W/ocs.yaml"
     start_ocs_clean || fail "clean OCS restart failed"
-    start_bin smf "$SMF_BIN"; SMF_PID=$LAST_PID
+    FTIMES=1; FSTAGE=before-write
+    if [ "$CASE" = "claim-before-persistent" ]; then FTIMES=0; fi
+    if [ "$CASE" = "claim-after-write" ]; then FSTAGE=after-write; fi
+    if [ "$CASE" = "claim-after-fsync" ]; then FSTAGE=after-fsync; fi
+    SMF_TEST_JOURNAL_FAULT_STAGE=$FSTAGE \
+    SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_STATE=11 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=2 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=1 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_handoff_attempt \
+    SMF_TEST_JOURNAL_FAULT_TIMES=$FTIMES \
+      start_bin smf "$SMF_BIN"
+    SMF_PID=$LAST_PID
     OK=$(wait_log "[smf-journal-fault] trigger" 100 && echo 1 || echo 0)
     eq "$OK" "1" "claim journal fault trigger logged"
     DEF=$(wait_log "handoff claim write deferred" 100 && echo 1 || echo 0)
@@ -620,7 +657,18 @@ JPY
     OUT_STATE=$(mo "var o=db.ocs_gy_request_outcomes.findOne({imsi:'$IMSI',cc_request_type:3}); print(o?String(o.state)+'/'+o.groups[0].used_octets+'/'+o.groups[0].outcome_note:'missing')" | tr -d '\r')
     echo "$OUT_STATE" | grep -q "^1/$TAIL/final_usage_unresolved_after_release$" && pass "OCS durable state=1 unresolved outcome exists" || fail "OCS durable outcome unexpected: $OUT_STATE"
     stop_proc_config "smfd -c $W/vonr.yaml"
-    start_bin smf "$SMF_BIN"; SMF_PID=$LAST_PID
+    FSTAGE=before-write
+    if [ "$CASE" = "terminal-410-after-write" ]; then FSTAGE=after-write; fi
+    SMF_TEST_JOURNAL_FAULT_STAGE=$FSTAGE \
+    SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_STATE=10 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=3 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=1 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_final_usage_unresolved \
+    SMF_TEST_JOURNAL_FAULT_TIMES=$([ "$CASE" = "terminal-410-before-write" ] && echo 0 || echo 1) \
+    SMF_TEST_JOURNAL_FAULT_CONFIRM_FAIL_TIMES=$([ "$CASE" = "terminal-410-after-write" ] && echo 0 || echo "") \
+      start_bin smf "$SMF_BIN"
+    SMF_PID=$LAST_PID
     OK=$(wait_log "[smf-journal-fault] trigger" 200 && echo 1 || echo 0)
     eq "$OK" "1" "410 terminal journal fault trigger logged"
     DEF=$(wait_log "not yet durable" 100 && echo 1 || echo 0)
@@ -694,7 +742,15 @@ with open(p, 'ab') as f:
     import os; os.fsync(f.fileno())
 print('mutated body hash')
 JPY
-    start_bin smf "$SMF_BIN"; SMF_PID=$LAST_PID
+    SMF_TEST_JOURNAL_FAULT_STAGE=before-write \
+    SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_STATE=12 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=6 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=0 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_handoff_body_mismatch \
+    SMF_TEST_JOURNAL_FAULT_TIMES=0 \
+      start_bin smf "$SMF_BIN"
+    SMF_PID=$LAST_PID
     OK=$(wait_log "[smf-journal-fault] trigger" 200 && echo 1 || echo 0)
     eq "$OK" "1" "review journal fault trigger logged"
     DEF=$(wait_log "not yet durable" 100 && echo 1 || echo 0)
@@ -719,6 +775,156 @@ JPY
     echo "$R" | grep -Fq "release_handoff_body_mismatch" && pass "review recovery exposure recorded after durable review" || fail "review recovery exposure missing"
     echo "$R" | grep -Fq "$TAIL" && pass "review recovery preserves exact tail" || fail "review recovery tail mismatch"
     eq "$(refused_count)" "3" "review restart sent no new HTTP"
+    ;;
+
+  claim-reload-fail)
+    eq "$ATT0" "0" "handoff starts at attempts 0 before reload fault test"
+    stop_proc_config "smfd -c $W/vonr.yaml"
+    stop_proc_config "ocsd -c $W/ocs.yaml"
+    start_ocs_clean || fail "clean OCS restart failed"
+    SMF_TEST_JOURNAL_FAULT_STAGE=after-fsync \
+    SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_STATE=11 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=2 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS=1 \
+    SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_handoff_attempt \
+    SMF_TEST_JOURNAL_FAULT_TIMES=1 \
+    SMF_TEST_JOURNAL_FAULT_RELOAD_FAIL_TIMES=1 \
+      start_bin smf "$SMF_BIN"
+    SMF_PID=$LAST_PID
+    OK=$(wait_log "[smf-journal-fault] trigger" 100 && echo 1 || echo 0)
+    eq "$OK" "1" "claim index-failed journal fault trigger logged"
+    RF=$(wait_log "[smf-journal-fault] reload failure injected" 100 && echo 1 || echo 0)
+    eq "$RF" "1" "temporary reload failure injected after durable claim"
+    DEF=$(wait_log "handoff claim write deferred" 100 && echo 1 || echo 0)
+    eq "$DEF" "1" "claim deferred after failed reload verification"
+    eq "$(journal_py field state)" "11" "durable claim remains HANDOFF_PENDING"
+    eq "$(journal_py field release_handoff_state)" "2" "durable claim remains IN_FLIGHT"
+    eq "$(journal_py field release_handoff_attempts)" "1" "durable claim consumed attempt 1"
+    eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "0" "no HTTP sent from failed claim path"
+    sleep 1
+    eq "$(journal_py field release_handoff_attempts)" "1" "no early retry before claim deadline"
+    eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "0" "no HTTP before durable claim deadline"
+    F=0
+    wait_final_state 10 300 && F=1
+    eq "$F" "1" "recovery without restart reaches terminal unresolved 410"
+    eq "$(journal_py field release_handoff_attempts)" "2" "fresh decision consumes exact next attempt 2"
+    eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "1" "exactly one HTTP after fresh claim"
+    ATTSEQ=$(python3 - "$W/journal/charging.journal" <<'JPY'
+import struct,json,sys
+p=sys.argv[1]; d=open(p,'rb').read(); off=0; vals=[]; opid=None
+while off+32<=len(d):
+    if d[off:off+4]!=b'SMFJ': break
+    ln=struct.unpack('>I',d[off+8:off+12])[0]
+    if off+32+ln>len(d): break
+    o=json.loads(d[off+32:off+32+ln]); off+=32+ln
+    if o.get('op_type')==3 and o.get('release_handoff_version')==1 and opid is None:
+        opid=o.get('op_id')
+    if opid and o.get('op_id')==opid and 'release_handoff_attempts' in o:
+        vals.append(o.get('release_handoff_attempts'))
+print(','.join(str(x) for x in vals))
+JPY
+)
+    echo "ATTEMPT_SEQUENCE=$ATTSEQ"
+    echo "$ATTSEQ" | grep -q '0' && pass "attempt sequence retains initial 0" || fail "initial attempt missing: $ATTSEQ"
+    echo "$ATTSEQ" | grep -q '1' && pass "attempt sequence shows durable claim 1" || fail "durable claim attempt missing: $ATTSEQ"
+    echo "$ATTSEQ" | grep -q '2' && pass "attempt sequence shows fresh claim 2" || fail "fresh claim attempt missing: $ATTSEQ"
+    echo "$ATTSEQ" | grep -q '3' && fail "attempt sequence skipped/repeated to 3: $ATTSEQ" || pass "attempt sequence did not reset or overshoot"
+    ;;
+
+  terminal-410-exposure-fail|terminal-410-exposure-restart)
+    eq "$ATT0" "0" "after-finish handoff starts at attempts 0 for exposure test"
+    OUT_STATE=$(mo "var o=db.ocs_gy_request_outcomes.findOne({imsi:'$IMSI',cc_request_type:3}); print(o?String(o.state)+'/'+o.groups[0].used_octets+'/'+o.groups[0].outcome_note:'missing')" | tr -d '\r')
+    echo "$OUT_STATE" | grep -q "^1/$TAIL/final_usage_unresolved_after_release$" && pass "OCS durable state=1 unresolved outcome exists" || fail "OCS durable outcome unexpected: $OUT_STATE"
+    stop_proc_config "smfd -c $W/vonr.yaml"
+    if [ "$CASE" = "terminal-410-exposure-fail" ]; then
+      SMF_TEST_JOURNAL_FAULT_STAGE=before-write \
+      SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=4 \
+      SMF_TEST_JOURNAL_FAULT_MATCH_STATE=10 \
+      SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_final_usage_unresolved \
+      SMF_TEST_JOURNAL_FAULT_TIMES=1 \
+        start_bin smf "$SMF_BIN"
+    else
+      SMF_TEST_JOURNAL_FAULT_STAGE=before-write \
+      SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=4 \
+      SMF_TEST_JOURNAL_FAULT_MATCH_STATE=10 \
+      SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_final_usage_unresolved \
+      SMF_TEST_JOURNAL_FAULT_TIMES=1000 \
+        start_bin smf "$SMF_BIN"
+    fi
+    SMF_PID=$LAST_PID
+    OK=$(wait_log "exposure append failed" 200 && echo 1 || echo 0)
+    eq "$OK" "1" "recovery exposure append failure observed"
+    DEF=$(wait_log "Release unresolved exposure write pending" 100 && echo 1 || echo 0)
+    eq "$DEF" "1" "failed exposure queued local retry"
+    eq "$(journal_py field state)" "10" "Release terminal UNRESOLVED remains durable"
+    eq "$(journal_py field release_handoff_state)" "3" "release handoff stopped unresolved"
+    eq "$(journal_py field release_handoff_attempts)" "1" "exposure failure does not consume another attempt"
+    eq "$(journal_py field release_handoff_last_status)" "410" "terminal status remains 410"
+    eq "$(journal_py field used)" "$TAIL" "Release terminal preserves exact tail"
+    eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "1" "only one CHF 410 request during exposure failure"
+    if [ "$CASE" = "terminal-410-exposure-fail" ]; then
+      F=0
+      wait_recovery_has "release_final_usage_unresolved" 100 || true
+      RJ=$(python3 - "$W/journal/charging.journal" <<'JPY'
+import struct,json,sys
+p=sys.argv[1]; d=open(p,'rb').read(); off=0; latest={}
+while off+32<=len(d):
+    if d[off:off+4]!=b'SMFJ': break
+    ln=struct.unpack('>I',d[off+8:off+12])[0]
+    if off+32+ln>len(d): break
+    o=json.loads(d[off+32:off+32+ln]); off+=32+ln; latest[o['op_id']]=o
+recs=[o for o in latest.values() if o.get('op_type')==4]
+if not recs: print('missing'); raise SystemExit
+r=sorted(recs,key=lambda x:x.get('updated_at',0))[-1]
+keys=['state','recovery_stage','recovery_class','used','ul_octets','dl_octets','http_status','outcome_note','recovery_financial_settled','pfcp_pending']
+print(json.dumps({k:r.get(k) for k in keys},sort_keys=True))
+JPY
+)
+      echo "RECOVERY_PERSISTED=$RJ"
+      echo "$RJ" | grep -Fq '"state": 10' && echo "$RJ" | grep -Fq '"recovery_stage": 11' && echo "$RJ" | grep -Fq '"recovery_class": 11' && pass "repaired exposure state/stage/class unresolved" || fail "repaired exposure state mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"used": "'"$TAIL"'"' && echo "$RJ" | grep -Fq '"ul_octets": "'"$REL_UL"'"' && echo "$RJ" | grep -Fq '"dl_octets": "'"$REL_DL"'"' && pass "repaired exposure preserves used/UL/DL" || fail "repaired exposure usage mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"http_status": 410' && echo "$RJ" | grep -Fq '"outcome_note": "release_final_usage_unresolved"' && pass "repaired exposure status/note exact" || fail "repaired exposure status/note mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"recovery_financial_settled": false' && echo "$RJ" | grep -Fq '"pfcp_pending": 0' && pass "repaired exposure remains unsettled" || fail "repaired exposure settled flag wrong: $RJ"
+      eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "1" "exposure repair sends no new CHF request"
+    else
+      # Persistent exposure write failure: verify absent durable exposure and recovery after clean restart.
+      R=$(recovery_text)
+      echo "$R" | grep -Fq "release_final_usage_unresolved" && fail "exposure unexpectedly durable before restart" || pass "exposure remains absent under persistent write failure"
+      sleep 0.8
+      eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "1" "persistent exposure failure makes no new CHF request"
+      stop_proc_config "smfd -c $W/vonr.yaml"
+      start_smf_clean
+      F=0
+      wait_recovery_has "release_final_usage_unresolved" 200 && F=1
+      eq "$F" "1" "restart repairs unresolved exposure without CHF"
+      RJ=$(python3 - "$W/journal/charging.journal" <<'JPY'
+import struct,json,sys
+p=sys.argv[1]; d=open(p,'rb').read(); off=0; latest={}
+while off+32<=len(d):
+    if d[off:off+4]!=b'SMFJ': break
+    ln=struct.unpack('>I',d[off+8:off+12])[0]
+    if off+32+ln>len(d): break
+    o=json.loads(d[off+32:off+32+ln]); off+=32+ln; latest[o['op_id']]=o
+recs=[o for o in latest.values() if o.get('op_type')==4]
+if not recs: print('missing'); raise SystemExit
+r=sorted(recs,key=lambda x:x.get('updated_at',0))[-1]
+keys=['state','recovery_stage','recovery_class','used','ul_octets','dl_octets','http_status','outcome_note','recovery_financial_settled','pfcp_pending']
+print(json.dumps({k:r.get(k) for k in keys},sort_keys=True))
+JPY
+)
+      echo "RECOVERY_RESTART=$RJ"
+      echo "$RJ" | grep -Fq '"state": 10' && echo "$RJ" | grep -Fq '"recovery_stage": 11' && echo "$RJ" | grep -Fq '"recovery_class": 11' && pass "restart-repaired exposure state/stage/class unresolved" || fail "restart-repaired exposure state mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"used": "'"$TAIL"'"' && echo "$RJ" | grep -Fq '"ul_octets": "'"$REL_UL"'"' && echo "$RJ" | grep -Fq '"dl_octets": "'"$REL_DL"'"' && pass "restart-repaired exposure preserves used/UL/DL" || fail "restart-repaired exposure usage mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"http_status": 410' && echo "$RJ" | grep -Fq '"outcome_note": "release_final_usage_unresolved"' && pass "restart-repaired exposure status/note exact" || fail "restart-repaired exposure status/note mismatch: $RJ"
+      echo "$RJ" | grep -Fq '"recovery_financial_settled": false' && echo "$RJ" | grep -Fq '"pfcp_pending": 0' && pass "restart-repaired exposure remains unsettled" || fail "restart-repaired exposure settled flag wrong: $RJ"
+      eq "$(grep -ac 'cause=FINAL_USAGE_UNRESOLVED_AFTER_RELEASE' "$W/ocs.log" 2>/dev/null || true)" "1" "restart exposure repair sends no new CHF request"
+    fi
+    OUT=$(mo "print(db.ocs_gy_request_outcomes.countDocuments({imsi:'$IMSI',cc_request_type:3}))" | tr -d '\r')
+    eq "$OUT" "1" "OCS still has exactly one unresolved outcome"
+    BAL_FINAL=$(mo "var b=db.ocs_balances.findOne({imsi:'$IMSI'}); print(b.data_used+'/'+b.data_reserved+'/'+b.data_available+'/'+(Number(b.data_used)+Number(b.data_reserved)+Number(b.data_available)===Number(b.data_total)))" | tr -d '\r')
+    eq "$BAL_FINAL" "$BAL_CLEAN" "exposure repair leaves balance unchanged"
+    eq "$(mo "print(db.ocs_reservations.countDocuments({imsi:'$IMSI',state:'active'}))" | tr -d '\r')" "0" "exposure repair creates no active reservation"
     ;;
 
   *) echo "unknown CASE $CASE"; exit 2 ;;

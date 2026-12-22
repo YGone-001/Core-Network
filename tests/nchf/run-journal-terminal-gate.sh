@@ -168,6 +168,27 @@ sleep 1
 start_nf scp
 sleep 1
 start_bin upf "$UPF_BIN"
+if [ "$CASE" = "normal204-finalize-fail" ]; then
+  export SMF_TEST_JOURNAL_FAULT_STAGE=before-write
+  export SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=5
+  export SMF_TEST_JOURNAL_FAULT_MATCH_STATE=5
+  export SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=session_closed
+  export SMF_TEST_JOURNAL_FAULT_TIMES=1
+else
+  export SMF_TEST_JOURNAL_FAULT_STAGE=$([ "$CASE" = "normal204-after-write" ] && echo after-write || { [ "$CASE" = "normal204-after-fsync" ] && echo after-fsync || echo before-write; })
+  export SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE=3
+  export SMF_TEST_JOURNAL_FAULT_MATCH_STATE=5
+  export SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF=0
+  export SMF_TEST_JOURNAL_FAULT_MATCH_NOTE=release_completed
+  if [ "$CASE" = "normal204-after-fsync" ]; then
+    export SMF_TEST_JOURNAL_FAULT_TIMES=1
+  else
+    export SMF_TEST_JOURNAL_FAULT_TIMES=0
+  fi
+  if [ "$CASE" = "normal204-after-write" ]; then
+    export SMF_TEST_JOURNAL_FAULT_CONFIRM_FAIL_TIMES=0
+  fi
+fi
 start_bin smf "$SMF_BIN"
 start_nf amf
 start_nf ausf
@@ -356,6 +377,12 @@ start_smf_clean() {
       -u SMF_TEST_JOURNAL_FAULT_MATCH_NOTE \
       -u SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE \
       -u SMF_TEST_JOURNAL_FAULT_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_RELOAD_FAIL_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_CONFIRM_FAIL_TIMES \
+      -u SMF_TEST_JOURNAL_FAULT_CONFIRM_SKIP \
+      -u SMF_TEST_JOURNAL_FAULT_READ \
+      -u SMF_TEST_JOURNAL_FAULT_READ_SKIP \
+      -u SMF_TEST_JOURNAL_FAULT_READ_TIMES \
       "$SMF_BIN" -c "$W/vonr.yaml" -e info </dev/null >>"$W/smf.log" 2>&1 ) &
   SMF_PID=$!
 }
@@ -410,14 +437,34 @@ wait_terminal_summary() {
 
 TR=$(wait_log "[smf-journal-fault] trigger" 200 && echo 1 || echo 0)
 eq "$TR" "1" "normal 204 terminal journal fault trigger logged"
-grep -Faq "state=5 handoff=0" "$W/smf.log" && pass "fault matched normal Release 204 terminal state" || fail "fault match marker missing"
+if [ "$CASE" = "normal204-finalize-fail" ]; then
+  grep -Faq "note=session_closed" "$W/smf.log" && pass "fault matched local finalize UR summary write" || fail "finalize fault match marker missing"
+else
+  grep -Faq "state=5 handoff=0" "$W/smf.log" && pass "fault matched normal Release 204 terminal state" || fail "fault match marker missing"
+fi
 OCS_REQ_BEFORE=$(grep -ac 'multi-service request=' "$W/ocs.log" 2>/dev/null || true)
 OUT_BEFORE=$(mo "print(db.ocs_gy_request_outcomes.countDocuments({imsi:'999700000021309',cc_request_type:3}))" | tr -d '\r')
 BAL_BEFORE=$(mo "var b=db.ocs_balances.findOne({imsi:'999700000021309'}); print(b.data_used+'/'+b.data_reserved+'/'+b.data_available+'/'+(Number(b.data_used)+Number(b.data_reserved)+Number(b.data_available)===Number(b.data_total)))" | tr -d '\r')
 echo "OCS_REQ_BEFORE=$OCS_REQ_BEFORE OUT_BEFORE=$OUT_BEFORE BAL_BEFORE=$BAL_BEFORE"
 eq "$(mo "print(db.ocs_reservations.countDocuments({imsi:'999700000021309',state:'active'}))" | tr -d '\r')" "0" "normal 204 settled all active reservations"
 
-if [ "$CASE" = "normal204-after-fsync" ]; then
+if [ "$CASE" = "normal204-finalize-fail" ]; then
+  grep -Faq "local finalize incomplete" "$W/smf.log" && pass "local finalize write failure observed" || fail "local finalize failure log missing"
+  eq "$(journal_q rel state)" "5" "Release terminal remains durable COMPLETED"
+  eq "$(journal_q rel outcome_note)" "release_completed" "Release terminal note remains release_completed"
+  F=0
+  wait_terminal_summary && F=1
+  eq "$F" "1" "local finalize retry repairs related writes and UR summary close"
+  grep -Faq "Release local finalize repaired session=" "$W/smf.log" && pass "finalize repair completed locally" || fail "finalize repair log missing"
+  sleep 0.5
+  stop_proc_config "smfd -c $W/vonr.md" 2>/dev/null || true
+  stop_proc_config "smfd -c $W/vonr.yaml"
+  start_smf_clean
+  sleep 1
+  eq "$(journal_q rel state)" "5" "restart keeps final Release COMPLETED"
+  eq "$(journal_q sum state)" "5" "restart keeps UR summary COMPLETED"
+  eq "$(journal_q sum outcome_note)" "session_closed" "restart keeps UR summary closed"
+elif [ "$CASE" = "normal204-after-fsync" ]; then
   grep -Faq "cache reload confirmed stale-index append" "$W/smf.log" && pass "index-update failure confirmed durable record by reload" || fail "durable reload confirmation log missing"
   F=0
   wait_terminal_summary && F=1

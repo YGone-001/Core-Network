@@ -321,12 +321,23 @@ SMF Nchf Create/Update response handling:
   Any append after an uncertain/partial or index-failed attempt refuses to proceed on a stale cache until reload
   succeeds. A non-OK append is never interpreted as "nothing is on disk".
 - The existing bool `smf_charging_journal_append()` is retained as a wrapper (`result == OK`); unrelated
-  callers are not changed. `close_ur_summary` is idempotent for an already completed summary.
+  callers are not changed. `close_ur_summary` is idempotent for an already completed summary and returns
+  false on append failure so callers can queue local finalize retry.
+- `SMF_JOURNAL_APPEND_STALE_VIEW` and `SMF_JOURNAL_APPEND_CONFLICT` distinguish a refused stale view
+  (`smf_charging_journal_get`/`get_all` fail while reload is required) and a checked base mismatch.
+  `smf_charging_journal_append_checked(expected, next)` reloads first when stale and writes only if the
+  current durable snapshot exactly matches the expected base identity/state/usage/budget/handoff fields;
+  transitions in `nchf.c` use it so selection and claim are one decision.
+- Journal reads retry `EINTR` and legitimate short reads to completion (`pread_full_retry`). A read I/O
+  error or uncompletable short read records `last_error`, fails closed without `ftruncate`, and preserves
+  all bytes and the previous in-memory index. Only a size-confirmed incomplete trailing frame is truncated.
+  `smf_charging_journal_last_error()` exposes the underlying error; startup logs it.
 
 ### 18.2 Durable claim before HTTP and bounded deferral
 
 - Before a durable Release handoff attempt may send HTTP, the Nchf worker writes IN_FLIGHT with the incremented
-  durable attempt counter. If that claim append is not confirmed\*, no HTTP is sent.
+  durable attempt counter through a checked transition from the current durable snapshot (reload-on-stale,
+  exact base compare). If reload fails or the base conflicts, the stale claim is not written and no HTTP is sent.
 - Claim failures are tracked per operation in memory with bounded exponential write backoff (500 ms, 1 s, 2 s,
   then capped at 4 s), rate-limited error logs, and an explicit `degraded=1` state after 3 failures.
   Other Nchf queue work and ordinary Create/Update/Release sessions continue to be served by the same worker;
@@ -351,9 +362,17 @@ SMF Nchf Create/Update response handling:
   snapshot for local retry, do not send additional HTTP, and do not consume or reset budget. Any durable handoff
   marker (pending, review, exhausted or unresolved) keeps session ownership in generic/PFCP recovery, preventing
   a new cleanup Release from bypassing the handoff budget.
-- On startup, a durable 204 receipt (response_received with 2001/204) or completed Release is finalized locally
-  without a new CHF request; a durable unresolved handoff ensures its recovery exposure is present. Idempotence
-  prevents duplicate UR summary records or duplicate accounting effects.
+- A trusted 204 receipt is `op_type=RELEASE && state=RESPONSE_RECEIVED && result_code=2001 && http_status in {200,204}`.
+  Every recovery entry point (startup resume, generic replay/cleanup, PFCP recovery `STARTED` and `RELEASE_PENDING`,
+  and Nchf recovery callback) uses the same rule. With a readable but unconfirmed terminal write, only local
+  persistence may proceed; no CHF request is re-sent, no settlement/teardown marker or UR summary close occurs
+  until the completed record is confirmed. A receipt-only Release is completed locally and finalized once.
+- A durable UNRESOLVED Release (including exact 410) makes its recovery exposure a local obligation. If the
+  separate exposure append fails, the failure is logged, the durable Release remains untouched, and an idempotent
+  local retry queue completes the exact identity/used/UL/DL/class/status/unsettled exposure, including after
+  restart, with no additional CHF request. Any failed local required finalization write is similarly queued.
+- On startup, a completed Release or durable receipt is finalized locally without a new CHF request; idempotent
+  local finalize also completes a non-terminal recovery record without appending duplicate journal records.
 - Normal, non-handoff accounting behavior and OCS/CHF protocol contracts are unchanged.
 
 ### 18.4 Isolated test-only fault injection (default off)
@@ -366,6 +385,11 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
 - Optional matching filters: `SMF_TEST_JOURNAL_FAULT_MATCH_OP`, `..._MATCH_STATE`,
   `..._MATCH_HANDOFF`, `..._MATCH_ATTEMPTS`, `..._MATCH_NOTE`, `..._MATCH_OP_TYPE`.
 - `SMF_TEST_JOURNAL_FAULT_TIMES`: default 1; 0 repeats for the isolated process lifetime.
+- `SMF_TEST_JOURNAL_FAULT_RELOAD_FAIL_TIMES`: temporary reload failure injection.
+- `SMF_TEST_JOURNAL_FAULT_CONFIRM_FAIL_TIMES` / `..._CONFIRM_SKIP`: fail explicit
+  `confirm_unconfirmed()` fsync attempts for an uncertain tail.
+- `SMF_TEST_JOURNAL_FAULT_READ` (`error` or `short`), `..._READ_SKIP`, `..._READ_TIMES`:
+  inject read failures/short reads inside the startup loader.
 - Never set these variables in production configuration or a real-network shell. Fault-injection runs use
   private netns, disposable MongoDB/journal, and loopback-only OCS/SMF test pairs.
 
@@ -373,10 +397,11 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
 
 - Development build: `ninja -C build` produces `build/src/smf/smfd`.
 - Candidate staged to an independent release path without modifying the live prefix:
-  `DESTDIR=/usr/local/src/xcloud-5gs/build/stage-journal-gate ninja -C build install`.
-  Staged binary: `build/stage-journal-gate/usr/local/src/xcloud-5gs/install/bin/smfd`
-  (sha256 `40b941ee3278423bff092f4f76434ab146a4fddd1e651f4196e918f02a35605a`; install-runpath copy).
-  Build-tree binary sha256 `205f3d44edde837bca7b3d845d86fca1a763bcd205960b16d5f400e82279dec6`.
+  `DESTDIR=/usr/local/src/xcloud-5gs/build/stage-final-20261222 ninja -C build install`.
+  Staged binary: `build/stage-final-20261222/usr/local/src/xcloud-5gs/install/bin/smfd`
+  (sha256 `4a0f9b9b6d7a74fd76dde77c5a6a33a999bf81dfe0c86593284cd56e765605d8`; install-runpath copy).
+  Build-tree binary sha256 `06d7e14cec2a4d54b701f84fc70874815df427b930bdb8db51ecbbf97577b44a`.
+  Earlier candidate `40b941ee3278423bff092f4f76434ab146a4fddd1e651f4196e918f02a35605a` is superseded.
 - Current running SMF (read-only inventory): screen `11007.smf`, PID `1158712`, cwd
   `/usr/local/src/xcloud-5gs/install/bin`, exe `/usr/local/src/xcloud-5gs/install/bin/smfd`,
   sha256 `141317cd80a66bf75fdba38f00e1f86605412944c076bd22c15bb1cf6ac5ef8e`, started as `./smfd`.
@@ -395,11 +420,23 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
   fault on the real network; real-handset checks remain normal registration/data/VoLTE/SMS only.
 - Rollback compatibility gate (2026-12-22 isolated test against candidate journal snapshots): `smfd-prev`
   does not parse `release_handoff_version` or states 11/12/13. It leaves durable COMMITTED/UNRESOLVED
-  records untouched, but silently replaces PENDING/IN_FLIGHT or REVIEW-without-recovery-exposure records
-  with a generic unresolved exposure (used=0, cause65_without_durable_final_usage). Restore `smfd-prev`
-  only when the journal contains no `release_handoff_version=1` record (at minimum no state 11/12/13);
-  otherwise keep or restore candidate `40b941ee3278423bff092f4f76434ab146a4fddd1e651f4196e918f02a35605a`
-  and never edit or roll back the journal.
+  records untouched, but silently replaces PENDING/IN_FLIGHT, EXHAUSTED, or REVIEW-without-recovery-exposure
+  records with a generic unresolved exposure (used=0, cause65_without_durable_final_usage).
+  There is no unconditional `smfd-prev` fallback. Before swapping back:
+  1. Quiesce the single SMF writer so no process can append during the check.
+  2. Run the read-only scanner over the whole journal file:
+     `python3 misc/tools/smf-rollback-safe/journal-handoff-scan.py <charging.journal>`.
+     It reads every complete record, never truncates or edits the journal, and exits:
+     - `0` (`PROVEN_ABSENCE`): no version-1 Release handoff record in all complete records. Only this
+       result permits the original `smfd-prev` (after provenance/binary hash verification).
+     - `1` (`V1_HANDOFF_PRESENT`): at least one complete version-1 Release handoff record exists.
+       `smfd-prev` is forbidden; use the verified compatible rollback artifact after confirming it fits
+       the current journal. It parks affected sessions while serving new sessions; parked work requires a
+       compatible forward binary.
+     - `2` (`SCAN_UNCERTAIN`): read, framing, CRC, JSON, or incomplete-tail uncertainty. Exclude
+       `smfd-prev`; preserve the state and stop for operator recovery (or use the compatible artifact only
+       after verifying fitness for the current journal).
+  3. Never edit the journal to qualify a fallback. Do not use `smfd-prev` for uncertainty or any v1 marker.
 - Safe rollback artifact for candidate journals (isolated validation 2026-12-22): base production
   `e1b464d66` plus the local `misc/tools/smf-rollback-safe/rollback-safe.patch` builds
   `build/stage-journal-gate/rollback-safe/usr/local/src/xcloud-5gs/install/bin/smfd` with sha256
@@ -413,11 +450,25 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
 
 - `tests/nchf/run-handoff-journal-gate.sh` (paired real SMF + isolated OCS, fault env selects case):
   claim before-write once/persistent, claim after-write (fsync unconfirmed), claim after-fsync (index failure),
-  reschedule/review/exhausted append failures, 410 unresolved before-write and after-write, and ordinary
-  positive-usage session completion while a persistent claim fault blocks the old handoff op.
+  claim reload failure with exact attempt sequence/single HTTP, reschedule/review/exhausted append failures,
+  410 unresolved before-write/after-write, 410 recovery exposure write failure and restart repair, and ordinary
+  positive-usage session completion while a persistent claim fault blocks the old handoff op. Assertions check
+  journal fields, HTTP operation identities/counts, outcome counts and before/after balances.
 - `tests/nchf/run-journal-terminal-gate.sh` (paired real SMF + isolated OCS): trusted normal 204 terminal
-  before-write / after-write / after-fsync, UR summary stays open until durable terminal, local restart
-  completion without new CHF request, equal balance/reservation/outcome counts.
+  before-write / after-write / after-fsync, UR summary local-finalize write failure/retry, UR summary stays
+  open until durable terminal, local restart completion without new CHF request, equal balance/reservation/
+  outcome counts.
+- `tests/nchf/run-journal-read-gate.sh` (disposable generated multi-record journal): read I/O error preserves
+  every byte and blocks startup with the underlying error exposed; short read retries and loads all records
+  byte-for-byte intact; genuine torn trailing frame truncates to the exact valid prefix.
+- `tests/nchf/run-journal-recovery-gate.sh` (generated generic/PFCP/release-pending fixtures + real isolated
+  OCS): baseline and temporary/persistent before-write and uncertain-fsync (confirm failure) on generic
+  recovery, PFCP STARTED recovery, and PFCP RELEASE_PENDING receipt paths, while running and across clean
+  restart. Asserts zero CHF requests, no early settlement/close marker, exact local completion, recovery
+  record completion, preserved usage/receipt fields and idempotent restart.
+- `tests/nchf/run-handoff-204-peer.sh`: deterministic protocol-valid direct peer for the handoff dispatcher
+  receiving 204 (pinned OCS necessarily returns 410 for that scenario); labelled as SMF branch-only peer
+  coverage, not real OCS accounting.
 - Existing regressions retained: `run-late-release-handoff.sh` all five cases, `run-late-release-fullpath.sh`,
   `run-inflight-renewal-ocs.sh`, `run-fullpath-ocs.sh`, `run-nchf-regressions.sh`, unit
   `nchf-response-test`, and fixed-OCS `test-nchf-late-outcome-failure.sh` / `test-nchf-late-release.sh`.

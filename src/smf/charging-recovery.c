@@ -921,9 +921,41 @@ static void rec_advance(rec_ctx_t *ctx)
             rec_finalize_response_known_ops(ctx);
             if (rec_find_release_response_persisted(
                         ctx->session_id, &op)) {
-                (void)rec_mark_op_completed(op.op_id,
-                        "recovery_release_response_persisted");
+                smf_journal_op_t cur;
+                bool local_pending = false;
+
+                if (smf_nchf_release_is_trusted_receipt(&op)) {
+                    if (!smf_nchf_recovery_complete_receipt(&op,
+                                "recovery_release_completed")) {
+                        local_pending = true;
+                    }
+                    if (!smf_charging_journal_get(op.op_id, &cur) ||
+                            cur.state != SMF_JOP_STATE_COMPLETED ||
+                            !smf_charging_journal_op_confirmed(cur.op_id))
+                        local_pending = true;
+                } else {
+                    if (!rec_mark_op_completed(op.op_id,
+                                "recovery_release_response_persisted"))
+                        local_pending = true;
+                    if (!smf_charging_journal_get(op.op_id, &cur) ||
+                            cur.state != SMF_JOP_STATE_COMPLETED ||
+                            !smf_charging_journal_op_confirmed(cur.op_id))
+                        local_pending = true;
+                }
+                if (local_pending) {
+                    ogs_warn("[recovery] trusted Release receipt op=%s "
+                             "awaits local terminal persistence; no "
+                             "settlement/teardown marker",
+                            op.op_id);
+                    return;
+                }
+                if (!smf_nchf_local_finalize_session(ctx->session_id)) {
+                    ogs_warn("[recovery] Release local finalize pending "
+                             "session=%s", ctx->session_id);
+                    return;
+                }
                 ctx->record.recovery_financial_settled = true;
+                ctx->record.recovery_final_usage_frozen = true;
                 ctx->record.recovery_release_op_id[0] = '\0';
                 ogs_cpystrn(ctx->record.recovery_release_op_id,
                         op.op_id,
@@ -1193,16 +1225,40 @@ static void rec_advance(rec_ctx_t *ctx)
             if (smf_charging_journal_get(
                         ctx->record.recovery_release_op_id, &op)) {
                 if (op.state == SMF_JOP_STATE_COMPLETED) {
+                    if (!smf_charging_journal_op_confirmed(op.op_id)) {
+                        ogs_warn("[recovery] Release op=%s COMPLETED is "
+                                 "unconfirmed; waiting local persistence",
+                                op.op_id);
+                        return;
+                    }
+                    if (!smf_nchf_local_finalize_session(ctx->session_id)) {
+                        ogs_warn("[recovery] Release local finalize pending "
+                                 "session=%s", ctx->session_id);
+                        return;
+                    }
                     ctx->record.recovery_financial_settled = true;
+                    ctx->record.recovery_final_usage_frozen = true;
                     ctx->record.recovery_pfcp_deleted = true;
                     rec_set_state(ctx, SMF_JOP_REC_STAGE_COMPLETED,
                             SMF_JOP_REC_CLASS_RECOVERED,
                             SMF_JOP_STATE_COMPLETED,
                             "recovery_completed");
-                    smf_charging_journal_close_ur_summary(ctx->session_id);
                     smf_test_failpoint("after-recovery-complete");
                     ogs_info("[recovery] COMPLETED session=%s ref=%s",
                             ctx->session_id, ctx->record.ref);
+                    rec_finish(ctx);
+                    return;
+                }
+                if (smf_nchf_release_is_trusted_receipt(&op)) {
+                    ogs_warn("[recovery] trusted Release receipt op=%s "
+                             "session=%s; local completion only",
+                            op.op_id, ctx->session_id);
+                    (void)smf_nchf_recovery_complete_receipt(&op,
+                            "release_completed");
+                    ogs_cpystrn(ctx->record.outcome_note,
+                            "release_receipt_local_completion_pending",
+                            sizeof(ctx->record.outcome_note));
+                    (void)rec_save(ctx);
                     rec_finish(ctx);
                     return;
                 }
@@ -1589,15 +1645,37 @@ void smf_charging_recovery_on_nchf(const smf_nchf_message_t *msg)
 
     if (op.op_type == SMF_JOP_RELEASE) {
         if (op.state == SMF_JOP_STATE_COMPLETED) {
+            if (!smf_charging_journal_op_confirmed(op.op_id)) {
+                ogs_warn("[recovery] Release op=%s COMPLETED is unconfirmed; "
+                         "no settlement/cleanup marker", op.op_id);
+                return;
+            }
+            if (!smf_nchf_local_finalize_session(ctx->session_id)) {
+                ogs_warn("[recovery] Release local finalize pending "
+                         "session=%s", ctx->session_id);
+                return;
+            }
             ctx->record.recovery_financial_settled = true;
+            ctx->record.recovery_final_usage_frozen = true;
             ctx->record.recovery_pfcp_deleted = true;
             rec_set_state(ctx, SMF_JOP_REC_STAGE_COMPLETED,
                     SMF_JOP_REC_CLASS_RECOVERED,
                     SMF_JOP_STATE_COMPLETED, "recovery_completed");
-            smf_charging_journal_close_ur_summary(ctx->session_id);
             smf_test_failpoint("after-recovery-complete");
             ogs_info("[recovery] COMPLETED session=%s ref=%s",
                     ctx->session_id, ctx->record.ref);
+            rec_finish(ctx);
+            return;
+        }
+        if (smf_nchf_release_is_trusted_receipt(&op)) {
+            ogs_warn("[recovery] trusted Release receipt op=%s session=%s; "
+                     "local completion only", op.op_id, ctx->session_id);
+            (void)smf_nchf_recovery_complete_receipt(&op,
+                    "release_completed");
+            ogs_cpystrn(ctx->record.outcome_note,
+                    "release_receipt_local_completion_pending",
+                    sizeof(ctx->record.outcome_note));
+            (void)rec_save(ctx);
             rec_finish(ctx);
             return;
         }
@@ -2202,7 +2280,13 @@ bool smf_charging_recovery_mark_release_unresolved(ogs_pfcp_node_t *node,
         ctx->record.result_code = 5012;
         ogs_cpystrn(ctx->record.outcome_note, note,
                 sizeof(ctx->record.outcome_note));
-        (void)rec_save(ctx);
+        if (!rec_save(ctx)) {
+            ogs_error("[recovery] UNRESOLVED exposure append failed "
+                      "session=%s class=%u note=%s",
+                    session_id, cls, note);
+            ogs_free(ctx);
+            return false;
+        }
         ogs_free(ctx);
         ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s "
                   "used=%llu ul=%llu dl=%llu http=%u",
@@ -2226,7 +2310,12 @@ bool smf_charging_recovery_mark_release_unresolved(ogs_pfcp_node_t *node,
     existing.updated_at = (uint64_t)time(NULL);
     ogs_cpystrn(existing.outcome_note, note,
             sizeof(existing.outcome_note));
-    (void)smf_charging_journal_append(&existing);
+    if (!smf_charging_journal_append(&existing)) {
+        ogs_error("[recovery] UNRESOLVED exposure append failed "
+                  "session=%s op=%s class=%u note=%s",
+                session_id, existing.op_id, cls, note);
+        return false;
+    }
     ogs_error("[recovery] UNRESOLVED session=%s class=%u note=%s "
               "used=%llu ul=%llu dl=%llu http=%u",
             session_id, cls, note, (unsigned long long)used,

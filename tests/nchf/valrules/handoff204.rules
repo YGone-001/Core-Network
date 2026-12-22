@@ -1,0 +1,4 @@
+op=create status=201 grant=100
+op=update status=200 grant=100
+op=release status=503 ctype=application/problem+json body={"type":"/nchf-convergedcharging/v3","status":503,"title":"Refused","detail":"late_outcome_persist_failed","cause":"LATE_USAGE_OUTCOME_PERSIST_FAILED"}
+op=release status=204

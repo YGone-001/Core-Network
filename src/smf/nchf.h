@@ -90,6 +90,11 @@ bool smf_nchf_recovery_prepare_release(const char *session_id, uint32_t seq,
         smf_journal_op_t *out);
 bool smf_nchf_recovery_dispatch(const smf_journal_op_t *op);
 void smf_nchf_mark_pfcp_establishment(smf_sess_t *sess);
+bool smf_nchf_release_is_trusted_receipt(const smf_journal_op_t *op);
+bool smf_nchf_recovery_complete_receipt(const smf_journal_op_t *receipt,
+        const char *note);
+bool smf_nchf_local_finalize_session(const char *session_id);
+
 
 #ifdef __cplusplus
 }

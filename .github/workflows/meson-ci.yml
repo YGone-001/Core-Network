@@ -85,8 +85,23 @@ jobs:
         done
         echo "ERROR: MongoDB service on 127.0.0.1:27017 is unreachable after 60s" >&2
         exit 1
+    - name: Verify TUN attachment for test identity
+      run: |
+        sudo -E python3 - <<'PY'
+        import fcntl, os, struct
+        TUNSETIFF = 0x400454ca
+        IFF_TUN = 0x0001
+        IFF_NO_PI = 0x1000
+        fd = os.open('/dev/net/tun', os.O_RDWR)
+        ifr = struct.pack('16sH22s', b'ogstun', IFF_TUN | IFF_NO_PI, b'')
+        try:
+            fcntl.ioctl(fd, TUNSETIFF, ifr)
+            print('TUNSETIFF attach ok uid=%d euid=%d' % (os.getuid(), os.geteuid()))
+        finally:
+            os.close(fd)
+        PY
     - name: Test xCloud
-      run: meson test -C build -v
+      run: sudo -E meson test -C build -v
     - name: Show failed test diagnostics
       if: failure()
       run: |

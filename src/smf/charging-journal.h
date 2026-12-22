@@ -185,10 +185,16 @@ typedef enum {
     SMF_JOURNAL_APPEND_BEFORE_WRITE = 1,
     SMF_JOURNAL_APPEND_UNCERTAIN_WRITE = 2,
     SMF_JOURNAL_APPEND_INDEX_FAILED = 3,
+    SMF_JOURNAL_APPEND_STALE_VIEW = 4,
+    SMF_JOURNAL_APPEND_CONFLICT = 5,
 } smf_journal_append_result_e;
 
 smf_journal_append_result_e smf_charging_journal_append_ex(
         const smf_journal_op_t *op);
+/* Checked transition: reloads if needed, then verifies the stored snapshot
+ * still matches expected before appending next.  A conflict never writes. */
+smf_journal_append_result_e smf_charging_journal_append_checked(
+        const smf_journal_op_t *expected, const smf_journal_op_t *next);
 bool smf_charging_journal_append(const smf_journal_op_t *op);
 /* Re-read the journal from disk and replace the in-memory index.  Used after
  * an uncertain/partial cache update so no stale snapshot is reused. */
@@ -197,6 +203,10 @@ bool smf_charging_journal_get(const char *op_id, smf_journal_op_t *out);
 smf_journal_op_t *smf_charging_journal_get_all(size_t *count);
 void smf_charging_journal_free_ops(smf_journal_op_t *ops);
 const char *smf_charging_journal_dir(void);
+bool smf_charging_journal_stale(void);
+const char *smf_charging_journal_last_error(void);
+bool smf_charging_journal_op_confirmed(const char *op_id);
+bool smf_charging_journal_confirm_unconfirmed(void);
 
 bool smf_charging_journal_note_ur_seqn(const char *session_id,
         uint64_t cp_seid, uint64_t up_seid,
@@ -206,7 +216,7 @@ bool smf_charging_journal_seqn_seen(const char *session_id,
         uint64_t cp_seid, uint64_t up_seid,
         uint32_t node_id_type, const char *node_id_value,
         uint32_t generation, uint32_t urr_id, uint32_t seqn);
-void smf_charging_journal_close_ur_summary(const char *session_id);
+bool smf_charging_journal_close_ur_summary(const char *session_id);
 
 #ifdef __cplusplus
 }

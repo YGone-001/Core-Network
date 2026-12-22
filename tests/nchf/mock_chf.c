@@ -27,6 +27,7 @@ struct rule {
     int mode; /* 0 normal, 1 reject body */
     int drop;
     int unit_rc;
+    char ctype[64];
     char body[1024];
 };
 
@@ -54,6 +55,7 @@ struct resp {
     int status;
     int has_body;
     int close_after;
+    char ctype[64];
     char locate[160];
     uint8_t *body;
     size_t body_len;
@@ -139,6 +141,7 @@ static void load_rules(const char *path)
             else if (!strcmp(k, "mode")) r.mode = !strcmp(v, "reject") ? 1 : 0;
             else if (!strcmp(k, "drop")) r.drop = atoi(v);
             else if (!strcmp(k, "unit_rc")) r.unit_rc = atoi(v);
+            else if (!strcmp(k, "ctype")) snprintf(r.ctype, sizeof(r.ctype), "%s", v);
             else if (!strcmp(k, "body")) snprintf(r.body, sizeof(r.body), "%s", v);
             else if (!strcmp(k, "timeout_close_ms")) timeout_close_ms = atol(v);
         }
@@ -240,9 +243,11 @@ static int submit_response(struct conn *c, struct resp *resp)
     nva[nv++] = (nghttp2_nv){(uint8_t *)":status", (uint8_t *)st,
         sizeof(":status") - 1, strlen(st), NGHTTP2_NV_FLAG_NONE};
     if (resp->has_body) {
+        const char *ctype = resp->ctype[0] ? resp->ctype :
+            "application/json";
         nva[nv++] = (nghttp2_nv){(uint8_t *)"content-type",
-            (uint8_t *)"application/json", sizeof("content-type") - 1,
-            sizeof("application/json") - 1, NGHTTP2_NV_FLAG_NONE};
+            (uint8_t *)ctype, sizeof("content-type") - 1,
+            strlen(ctype), NGHTTP2_NV_FLAG_NONE};
     }
     nva[nv++] = (nghttp2_nv){(uint8_t *)"3gpp-sbi-producer-id",
         (uint8_t *)"chf-mock-1", sizeof("3gpp-sbi-producer-id") - 1,
@@ -335,6 +340,8 @@ static void schedule_response(struct conn *c, int32_t sid, const char *path,
     resp->due = now_ms() + r->delay_ms;
     resp->status = status;
     resp->has_body = has_body;
+    if (has_body && r->ctype[0])
+        snprintf(resp->ctype, sizeof(resp->ctype), "%s", r->ctype);
     resp->body = has_body ? (uint8_t *)strdup(rbody) : NULL;
     resp->body_len = has_body ? strlen(rbody) : 0;
     resp->close_after = !strcmp(op, "release");
