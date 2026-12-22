@@ -1,0 +1,217 @@
+diff --git a/src/smf/charging-journal.c b/src/smf/charging-journal.c
+index a1aa1ad79..69cc7cf61 100644
+--- a/src/smf/charging-journal.c
++++ b/src/smf/charging-journal.c
+@@ -303,6 +303,28 @@ static char *op_to_json(const smf_journal_op_t *op)
+             op->recovery_pfcp_deleted);
+     cJSON_AddBoolToObject(o, "pfcp_establishment_dispatched",
+             op->pfcp_establishment_dispatched);
++    cJSON_AddNumberToObject(o, "release_handoff_version",
++            (double)op->release_handoff_version);
++    cJSON_AddNumberToObject(o, "release_handoff_state",
++            (double)op->release_handoff_state);
++    cJSON_AddNumberToObject(o, "release_handoff_attempts",
++            (double)op->release_handoff_attempts);
++    cJSON_AddNumberToObject(o, "release_handoff_max_attempts",
++            (double)op->release_handoff_max_attempts);
++    cJSON_AddNumberToObject(o, "release_handoff_rating_group",
++            (double)op->release_handoff_rating_group);
++    cJSON_AddNumberToObject(o, "release_handoff_http_status",
++            (double)op->release_handoff_http_status);
++    cJSON_AddNumberToObject(o, "release_handoff_last_status",
++            (double)op->release_handoff_last_status);
++    jadd_u64(o, "release_handoff_next_at", op->release_handoff_next_at);
++    jadd_u64(o, "release_handoff_last_at", op->release_handoff_last_at);
++    cJSON_AddStringToObject(o, "release_handoff_cause",
++            op->release_handoff_cause);
++    cJSON_AddStringToObject(o, "release_handoff_last_cause",
++            op->release_handoff_last_cause);
++    cJSON_AddStringToObject(o, "release_handoff_body_hash",
++            op->release_handoff_body_hash);
+     cJSON_AddStringToObject(o, "request_body", op->request_body);
+     jadd_u64(o, "created_at", op->created_at);
+     jadd_u64(o, "updated_at", op->updated_at);
+@@ -446,6 +468,30 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
+     it = cJSON_GetObjectItemCaseSensitive(o,
+             "pfcp_establishment_dispatched");
+     op->pfcp_establishment_dispatched = cJSON_IsTrue(it);
++    if (jnum_u64(o, "release_handoff_version", &v))
++        op->release_handoff_version = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_state", &v))
++        op->release_handoff_state = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_attempts", &v))
++        op->release_handoff_attempts = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_max_attempts", &v))
++        op->release_handoff_max_attempts = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_rating_group", &v))
++        op->release_handoff_rating_group = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_http_status", &v))
++        op->release_handoff_http_status = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_last_status", &v))
++        op->release_handoff_last_status = (uint32_t)v;
++    if (jnum_u64(o, "release_handoff_next_at", &v))
++        op->release_handoff_next_at = v;
++    if (jnum_u64(o, "release_handoff_last_at", &v))
++        op->release_handoff_last_at = v;
++    jstr(o, "release_handoff_cause", op->release_handoff_cause,
++            sizeof(op->release_handoff_cause));
++    jstr(o, "release_handoff_last_cause", op->release_handoff_last_cause,
++            sizeof(op->release_handoff_last_cause));
++    jstr(o, "release_handoff_body_hash", op->release_handoff_body_hash,
++            sizeof(op->release_handoff_body_hash));
+     jstr(o, "request_body", op->request_body,
+             sizeof(op->request_body));
+     if (jnum_u64(o, "created_at", &v))
+diff --git a/src/smf/charging-journal.h b/src/smf/charging-journal.h
+index 89c4c7722..bfc5e1640 100644
+--- a/src/smf/charging-journal.h
++++ b/src/smf/charging-journal.h
+@@ -32,8 +32,14 @@ typedef enum {
+     SMF_JOP_STATE_TERMINAL_FAILURE = 8,
+     SMF_JOP_STATE_RECOVERY_CLEANED = 9,
+     SMF_JOP_STATE_UNRESOLVED = 10,
++    SMF_JOP_STATE_HANDOFF_PENDING = 11,
++    SMF_JOP_STATE_HANDOFF_REVIEW = 12,
++    SMF_JOP_STATE_HANDOFF_EXHAUSTED = 13,
+ } smf_journal_op_state_e;
+ 
++/* Forward-compatible release handoff marker used by candidate journals. */
++#define SMF_RELEASE_HANDOFF_VERSION 1
++
+ typedef enum {
+     SMF_JOP_REC_STAGE_NONE = 0,
+     SMF_JOP_REC_STAGE_STARTED = 1,
+@@ -135,6 +141,20 @@ typedef struct smf_journal_op_s {
+     bool recovery_pfcp_deleted;
+     bool pfcp_establishment_dispatched;
+ 
++    /* Candidate release handoff metadata (preserved, fail-closed in rollback). */
++    uint32_t release_handoff_version;
++    uint32_t release_handoff_state;
++    uint32_t release_handoff_attempts;
++    uint32_t release_handoff_max_attempts;
++    uint32_t release_handoff_rating_group;
++    uint32_t release_handoff_http_status;
++    uint32_t release_handoff_last_status;
++    uint64_t release_handoff_next_at;
++    uint64_t release_handoff_last_at;
++    char release_handoff_cause[64];
++    char release_handoff_last_cause[64];
++    char release_handoff_body_hash[65];
++
+     /* Immutable Nchf JSON request body. */
+     char request_body[SMF_JOURNAL_REQUEST_MAX];
+ 
+diff --git a/src/smf/charging-recovery.c b/src/smf/charging-recovery.c
+index 0175fb922..4421f9771 100644
+--- a/src/smf/charging-recovery.c
++++ b/src/smf/charging-recovery.c
+@@ -1667,6 +1667,28 @@ static bool rec_session_live(const char *session_id)
+     return false;
+ }
+ 
++static bool rec_session_has_candidate_handoff(const char *session_id)
++{
++    smf_journal_op_t *all;
++    size_t count = 0, i;
++    bool found = false;
++
++    if (!session_id || !session_id[0])
++        return false;
++    all = smf_charging_journal_get_all(&count);
++    for (i = 0; all && i < count; i++) {
++        if (all[i].op_type == SMF_JOP_RELEASE &&
++                all[i].release_handoff_version ==
++                    SMF_RELEASE_HANDOFF_VERSION &&
++                !strcmp(all[i].charging_session_id, session_id)) {
++            found = true;
++            break;
++        }
++    }
++    smf_charging_journal_free_ops(all);
++    return found;
++}
++
+ static rec_ctx_t *rec_load_or_create(const char *session_id,
+         ogs_pfcp_node_t *node, bool create_ctx)
+ {
+@@ -1674,6 +1696,11 @@ static rec_ctx_t *rec_load_or_create(const char *session_id,
+     char id[65];
+     smf_nchf_recovery_meta_t meta;
+ 
++    if (rec_session_has_candidate_handoff(session_id)) {
++        ogs_warn("[rollback-safe] session %s has candidate handoff record; "
++                 "generic recovery skipped", session_id);
++        return NULL;
++    }
+     for (ctx = g_ctxs; ctx; ctx = ctx->next) {
+         if (!ctx->finished && !strcmp(ctx->session_id, session_id))
+             return create_ctx ? NULL : ctx;
+@@ -1758,6 +1785,8 @@ static bool rec_session_unknown_establishment(const char *session_id)
+ 
+     /* Completed/released resources and sessions whose PFCP establishment
+      * already recorded an UP F-SEID are not unknown establishments. */
++    if (rec_session_has_candidate_handoff(session_id))
++        return false;
+     if (!smf_nchf_recovery_meta(session_id, &meta))
+         return false;
+     if (meta.release_completed || meta.pfcp_up_seid)
+diff --git a/src/smf/nchf.c b/src/smf/nchf.c
+index f3f57417b..be4905967 100644
+--- a/src/smf/nchf.c
++++ b/src/smf/nchf.c
+@@ -1298,6 +1298,28 @@ static void nchf_append_existing_state(smf_journal_op_t *op,
+                 op->op_id, state);
+ }
+ 
++static bool nchf_session_has_candidate_handoff(const char *session_id)
++{
++    smf_journal_op_t *all;
++    size_t count = 0, i;
++    bool found = false;
++
++    if (!session_id || !session_id[0])
++        return false;
++    all = smf_charging_journal_get_all(&count);
++    for (i = 0; all && i < count; i++) {
++        if (all[i].op_type == SMF_JOP_RELEASE &&
++                all[i].release_handoff_version ==
++                    SMF_RELEASE_HANDOFF_VERSION &&
++                !strcmp(all[i].charging_session_id, session_id)) {
++            found = true;
++            break;
++        }
++    }
++    smf_charging_journal_free_ops(all);
++    return found;
++}
++
+ static void process_recovery_session(const char *session_id)
+ {
+     smf_journal_op_t *all = NULL, *arr = NULL;
+@@ -1317,6 +1339,11 @@ static void process_recovery_session(const char *session_id)
+ 
+     if (!session_id || !session_id[0])
+         return;
++    if (nchf_session_has_candidate_handoff(session_id)) {
++        ogs_warn("[rollback-safe] session %s has candidate handoff record; "
++                 "generic recovery skipped", session_id);
++        return;
++    }
+ 
+     all = smf_charging_journal_get_all(&all_count);
+     if (!all || !all_count) {
+@@ -1738,6 +1765,13 @@ static void nchf_enqueue_recovery_sessions(void)
+         if (ops[i].op_type == SMF_JOP_RECOVERY ||
+                 ops[i].op_type == SMF_JOP_UR_SEQN_SUMMARY)
+             continue;
++        if (nchf_session_has_candidate_handoff(
++                    ops[i].charging_session_id)) {
++            ogs_warn("[rollback-safe] session %s has candidate handoff "
++                     "record; generic recovery skipped",
++                    ops[i].charging_session_id);
++            continue;
++        }
+         if (nchf_session_has_pfcp_identity(ops, count,
+                     ops[i].charging_session_id))
+             continue; /* coordinated by PFCP recovery module */

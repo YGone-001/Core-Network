@@ -838,8 +838,10 @@ static bool rec_session_has_active_handoff(const char *session_id)
             continue;
         if (strcmp(op->charging_session_id, session_id))
             continue;
-        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION &&
-                op->state == SMF_JOP_STATE_HANDOFF_PENDING) {
+        /* Any durable Release handoff (pending, review, exhausted or
+         * unresolved) owns this session's terminal disposition; generic
+         * recovery must not create a new cleanup Release to bypass it. */
+        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION) {
             found = true;
             break;
         }

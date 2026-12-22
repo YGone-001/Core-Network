@@ -766,12 +766,12 @@ static void nchf_journal_fill_op(const nchf_job_t *job, smf_journal_op_t *op)
     op->updated_at = op->created_at;
 }
 
-static bool nchf_journal_record(const nchf_job_t *job, uint32_t state,
-        const nchf_result_t *res, const char *note)
+static bool nchf_journal_build(const nchf_job_t *job, uint32_t state,
+        const nchf_result_t *res, const char *note, smf_journal_op_t *out)
 {
     smf_journal_op_t op;
 
-    if (!job || !job->op_id[0])
+    if (!job || !job->op_id[0] || !out)
         return false;
     if (!smf_charging_journal_get(job->op_id, &op))
         nchf_journal_fill_op(job, &op);
@@ -803,6 +803,17 @@ static bool nchf_journal_record(const nchf_job_t *job, uint32_t state,
     if (note)
         ogs_cpystrn(op.outcome_note, note, sizeof(op.outcome_note));
     op.updated_at = (uint64_t)time(NULL);
+    *out = op;
+    return true;
+}
+
+static bool nchf_journal_record(const nchf_job_t *job, uint32_t state,
+        const nchf_result_t *res, const char *note)
+{
+    smf_journal_op_t op;
+
+    if (!nchf_journal_build(job, state, res, note, &op))
+        return false;
     if (!smf_charging_journal_append(&op))
         return false;
     if (state == SMF_JOP_STATE_PREPARED && job->pfcp_ur_seqn_valid)
@@ -1261,11 +1272,344 @@ static uint64_t nchf_handoff_backoff_ms(uint32_t attempts)
     return ((uint64_t)NCHF_RELEASE_HANDOFF_BASE_SEC << shift) * 1000ULL;
 }
 
-static void nchf_handoff_mark_review(smf_journal_op_t *op, uint32_t status,
+#define NCHF_HANDOFF_WRITE_BACKOFF_BASE_MS 500ULL
+#define NCHF_HANDOFF_WRITE_BACKOFF_MAX_MS  4000ULL
+#define NCHF_HANDOFF_WRITE_DEGRADED_AFTER  3U
+
+typedef struct nchf_handoff_pending_s {
+    struct nchf_handoff_pending_s *next;
+    smf_journal_op_t op;
+    char phase[48];
+    uint64_t next_try_ms;
+    uint32_t failures;
+    bool degraded;
+} nchf_handoff_pending_t;
+
+typedef struct nchf_handoff_defer_s {
+    struct nchf_handoff_defer_s *next;
+    char op_id[65];
+    uint64_t next_try_ms;
+    uint32_t failures;
+    bool degraded;
+} nchf_handoff_defer_t;
+
+/* Nchf worker thread is the single owner of both lists. */
+static nchf_handoff_pending_t *handoff_pending;
+static nchf_handoff_defer_t *handoff_defers;
+
+static uint64_t nchf_handoff_write_backoff_ms(uint32_t failures)
+{
+    uint64_t delay = NCHF_HANDOFF_WRITE_BACKOFF_BASE_MS;
+
+    while (failures-- && delay < NCHF_HANDOFF_WRITE_BACKOFF_MAX_MS)
+        delay <<= 1;
+    return delay > NCHF_HANDOFF_WRITE_BACKOFF_MAX_MS ?
+        NCHF_HANDOFF_WRITE_BACKOFF_MAX_MS : delay;
+}
+
+static bool nchf_handoff_snapshot_equal(const smf_journal_op_t *a,
+        const smf_journal_op_t *b)
+{
+    if (!a || !b)
+        return false;
+    return strcmp(a->op_id, b->op_id) == 0 &&
+        a->state == b->state &&
+        a->release_handoff_state == b->release_handoff_state &&
+        a->release_handoff_attempts == b->release_handoff_attempts &&
+        a->release_handoff_max_attempts == b->release_handoff_max_attempts &&
+        a->release_handoff_next_at == b->release_handoff_next_at &&
+        a->release_handoff_last_status == b->release_handoff_last_status &&
+        a->http_status == b->http_status &&
+        strcmp(a->release_handoff_last_cause,
+            b->release_handoff_last_cause) == 0 &&
+        strcmp(a->outcome_note, b->outcome_note) == 0 &&
+        a->result_code == b->result_code &&
+        a->last_confirmed_seq == b->last_confirmed_seq &&
+        strcmp(a->session_state, b->session_state) == 0;
+}
+
+static bool nchf_handoff_pending_contains(const char *op_id)
+{
+    nchf_handoff_pending_t *p;
+
+    for (p = handoff_pending; p; p = p->next) {
+        if (strcmp(p->op.op_id, op_id) == 0)
+            return true;
+    }
+    return false;
+}
+
+static nchf_handoff_defer_t *nchf_handoff_defer_find(const char *op_id)
+{
+    nchf_handoff_defer_t *d;
+
+    for (d = handoff_defers; d; d = d->next) {
+        if (strcmp(d->op_id, op_id) == 0)
+            return d;
+    }
+    return NULL;
+}
+
+static bool nchf_handoff_defer_blocked(const char *op_id, uint64_t now)
+{
+    nchf_handoff_defer_t *d = nchf_handoff_defer_find(op_id);
+
+    return d && d->next_try_ms > now;
+}
+
+static void nchf_handoff_defer_clear(const char *op_id)
+{
+    nchf_handoff_defer_t **pp = &handoff_defers;
+
+    while (*pp) {
+        if (strcmp((*pp)->op_id, op_id) == 0) {
+            nchf_handoff_defer_t *d = *pp;
+            *pp = d->next;
+            ogs_free(d);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void nchf_handoff_defer_fail(const char *op_id, const char *phase,
+        smf_journal_append_result_e result, uint64_t not_before_ms)
+{
+    nchf_handoff_defer_t *d = nchf_handoff_defer_find(op_id);
+    uint64_t now = nchf_handoff_now_ms();
+    uint64_t delay;
+    bool just_degraded = false;
+
+    if (!d) {
+        d = ogs_calloc(1, sizeof(*d));
+        if (!d)
+            return;
+        ogs_cpystrn(d->op_id, op_id, sizeof(d->op_id));
+        d->next = handoff_defers;
+        handoff_defers = d;
+    }
+    delay = nchf_handoff_write_backoff_ms(d->failures);
+    d->failures++;
+    if (d->failures >= NCHF_HANDOFF_WRITE_DEGRADED_AFTER && !d->degraded) {
+        d->degraded = true;
+        just_degraded = true;
+    }
+    d->next_try_ms = now + delay;
+    if (not_before_ms > d->next_try_ms)
+        d->next_try_ms = not_before_ms;
+    if (d->failures <= 3 || d->failures % 5 == 0 || just_degraded) {
+        ogs_error("[nchf] Release handoff %s write deferred op=%s "
+                  "result=%d failures=%u backoff_ms=%llu degraded=%d; "
+                  "no HTTP sent",
+                phase, op_id, (int)result, d->failures,
+                (unsigned long long)(d->next_try_ms > now ?
+                    d->next_try_ms - now : 0), d->degraded ? 1 : 0);
+    }
+}
+
+/* Confirm a single durable transition.  A durable record with stale cache is
+ * accepted only after reload proves the exact snapshot; an unconfirmed fsync
+ * is never accepted as durable. */
+static bool nchf_handoff_append_durable(smf_journal_op_t *op,
+        const char *phase)
+{
+    smf_journal_append_result_e r;
+
+    if (!op)
+        return false;
+    r = smf_charging_journal_append_ex(op);
+    if (r == SMF_JOURNAL_APPEND_OK)
+        return true;
+    if (r == SMF_JOURNAL_APPEND_INDEX_FAILED) {
+        if (smf_charging_journal_reload()) {
+            smf_journal_op_t got;
+            if (smf_charging_journal_get(op->op_id, &got) &&
+                    nchf_handoff_snapshot_equal(&got, op)) {
+                ogs_warn("[nchf] handoff %s op=%s durable; cache reload "
+                         "confirmed stale-index append", phase, op->op_id);
+                return true;
+            }
+        }
+    } else if (r == SMF_JOURNAL_APPEND_UNCERTAIN_WRITE) {
+        /* Reconcile the cache with what can actually be read; do not claim
+         * durability until a later fsync succeeds. */
+        (void)smf_charging_journal_reload();
+    }
+    ogs_error("[nchf] Release handoff %s append failed op=%s result=%d "
+              "state=%u handoff=%u; terminal/finalize deferred",
+            phase, op->op_id, (int)r, op->state,
+            op->release_handoff_state);
+    return false;
+}
+
+static bool nchf_handoff_recovery_exposed(const smf_journal_op_t *op)
+{
+    char id[65];
+    smf_journal_op_t rec;
+
+    if (!op || !op->charging_session_id[0])
+        return true;
+    smf_nchf_recovery_make_op_id(op->charging_session_id, SMF_JOP_RECOVERY,
+            0, id);
+    if (!smf_charging_journal_get(id, &rec))
+        return false;
+    if (rec.state != SMF_JOP_STATE_UNRESOLVED)
+        return false;
+    return strcmp(rec.outcome_note, op->outcome_note) == 0;
+}
+
+static bool nchf_handoff_needs_unresolved(const smf_journal_op_t *op)
+{
+    if (!op || !op->charging_session_id[0])
+        return false;
+    if (op->state == SMF_JOP_STATE_UNRESOLVED ||
+            op->state == SMF_JOP_STATE_HANDOFF_REVIEW ||
+            op->state == SMF_JOP_STATE_HANDOFF_EXHAUSTED)
+        return true;
+    return op->state == SMF_JOP_STATE_TERMINAL_FAILURE &&
+        op->release_handoff_state == SMF_RELEASE_HANDOFF_REVIEW;
+}
+
+static void nchf_handoff_after_durable(const smf_journal_op_t *op)
+{
+    const char *note;
+    uint32_t status;
+
+    if (!op)
+        return;
+    if (op->state == SMF_JOP_STATE_COMPLETED &&
+            op->op_type == SMF_JOP_RELEASE &&
+            (op->release_handoff_state == SMF_RELEASE_HANDOFF_COMMITTED ||
+             op->release_handoff_version != SMF_RELEASE_HANDOFF_VERSION)) {
+        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION) {
+            ogs_info("[nchf] Release handoff committed op=%s session=%s "
+                     "status=%u", op->op_id, op->charging_session_id,
+                    op->release_handoff_last_status);
+        } else {
+            ogs_info("[nchf] Release terminal committed op=%s session=%s "
+                     "status=%u; local finalize",
+                    op->op_id, op->charging_session_id, op->http_status);
+        }
+        nchf_finalize_after_release(op->charging_session_id);
+        return;
+    }
+    if (nchf_handoff_needs_unresolved(op)) {
+        note = op->outcome_note[0] ? op->outcome_note :
+            "release_final_usage_unresolved";
+        status = op->release_handoff_last_status ?
+            op->release_handoff_last_status : op->http_status;
+        if (!nchf_handoff_recovery_exposed(op)) {
+            ogs_error("[nchf] Release handoff unresolved durable op=%s "
+                      "session=%s state=%u status=%u note=%s used=%llu",
+                    op->op_id, op->charging_session_id, op->state,
+                    status, note, (unsigned long long)op->used);
+            (void)smf_charging_recovery_mark_release_unresolved(
+                    NULL, op->charging_session_id, note,
+                    op->used, op->ul_octets, op->dl_octets, status,
+                    SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+        }
+        return;
+    }
+    if (op->state == SMF_JOP_STATE_HANDOFF_PENDING &&
+            op->release_handoff_state == SMF_RELEASE_HANDOFF_PENDING) {
+        ogs_warn("[nchf] Release handoff durable reschedule op=%s "
+                 "attempts=%u/%u next_at=%llu note=%s",
+                op->op_id, op->release_handoff_attempts,
+                op->release_handoff_max_attempts,
+                (unsigned long long)op->release_handoff_next_at,
+                op->outcome_note);
+    }
+}
+
+static void nchf_handoff_pending_enqueue(const smf_journal_op_t *op,
+        const char *phase)
+{
+    nchf_handoff_pending_t *p;
+
+    if (!op)
+        return;
+    for (p = handoff_pending; p; p = p->next) {
+        if (strcmp(p->op.op_id, op->op_id) == 0) {
+            p->op = *op;
+            ogs_cpystrn(p->phase, phase ? phase : "transition",
+                    sizeof(p->phase));
+            return;
+        }
+    }
+    p = ogs_calloc(1, sizeof(*p));
+    if (!p) {
+        ogs_error("[nchf] handoff pending retry allocation failed op=%s",
+                op->op_id);
+        return;
+    }
+    p->op = *op;
+    ogs_cpystrn(p->phase, phase ? phase : "transition", sizeof(p->phase));
+    p->next_try_ms = nchf_handoff_now_ms() +
+        nchf_handoff_write_backoff_ms(0);
+    p->next = handoff_pending;
+    handoff_pending = p;
+    ogs_error("[nchf] Release handoff %s op=%s not yet durable; queued "
+              "local write retry (no HTTP resend)",
+            p->phase, op->op_id);
+}
+
+static bool nchf_handoff_finish_transition(smf_journal_op_t *op,
+        const char *phase)
+{
+    if (nchf_handoff_append_durable(op, phase)) {
+        nchf_handoff_defer_clear(op->op_id);
+        nchf_handoff_after_durable(op);
+        return true;
+    }
+    nchf_handoff_pending_enqueue(op, phase);
+    return false;
+}
+
+static bool nchf_handoff_process_pending(void)
+{
+    nchf_handoff_pending_t **pp, *p = NULL;
+    uint64_t now = nchf_handoff_now_ms();
+
+    for (pp = &handoff_pending; *pp; pp = &(*pp)->next) {
+        if ((*pp)->next_try_ms <= now) {
+            p = *pp;
+            break;
+        }
+    }
+    if (!p)
+        return false;
+    if (nchf_handoff_append_durable(&p->op, p->phase)) {
+        smf_journal_op_t done = p->op;
+        char phase[48];
+        ogs_cpystrn(phase, p->phase, sizeof(phase));
+        *pp = p->next;
+        ogs_free(p);
+        nchf_handoff_defer_clear(done.op_id);
+        ogs_warn("[nchf] Release handoff %s durable after local retry "
+                 "op=%s state=%u handoff=%u",
+                phase, done.op_id, done.state, done.release_handoff_state);
+        nchf_handoff_after_durable(&done);
+        return true;
+    }
+    p->failures++;
+    if (p->failures >= NCHF_HANDOFF_WRITE_DEGRADED_AFTER)
+        p->degraded = true;
+    p->next_try_ms = now + nchf_handoff_write_backoff_ms(p->failures - 1);
+    if (p->failures <= 3 || p->failures % 5 == 0) {
+        ogs_error("[nchf] Release handoff %s local write still failing "
+                  "op=%s failures=%u next_retry_ms=%llu degraded=%d",
+                p->phase, p->op.op_id, p->failures,
+                (unsigned long long)(p->next_try_ms - now),
+                p->degraded ? 1 : 0);
+    }
+    return true;
+}
+
+static bool nchf_handoff_mark_review(smf_journal_op_t *op, uint32_t status,
         const char *cause, const char *note)
 {
     if (!op)
-        return;
+        return false;
     op->state = SMF_JOP_STATE_HANDOFF_REVIEW;
     op->release_handoff_version = SMF_RELEASE_HANDOFF_VERSION;
     op->release_handoff_state = SMF_RELEASE_HANDOFF_REVIEW;
@@ -1278,26 +1622,13 @@ static void nchf_handoff_mark_review(smf_journal_op_t *op, uint32_t status,
     if (note)
         ogs_cpystrn(op->outcome_note, note, sizeof(op->outcome_note));
     op->updated_at = (uint64_t)time(NULL);
-    if (!smf_charging_journal_append(op))
-        ogs_error("[nchf] handoff review journal append failed op=%s",
-                op->op_id);
-    ogs_error("[nchf] Release handoff stopped for review op=%s session=%s "
-              "seq=%u used=%llu status=%u note=%s",
-            op->op_id, op->charging_session_id, op->seq,
-            (unsigned long long)op->used,
-            op->release_handoff_last_status, note ? note : "");
-    if (op->charging_session_id[0])
-        (void)smf_charging_recovery_mark_release_unresolved(
-                NULL, op->charging_session_id, note, op->used,
-                op->ul_octets, op->dl_octets,
-                op->release_handoff_last_status,
-                SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+    return nchf_handoff_finish_transition(op, "review");
 }
 
-static void nchf_handoff_mark_exhausted(smf_journal_op_t *op)
+static bool nchf_handoff_mark_exhausted(smf_journal_op_t *op)
 {
     if (!op)
-        return;
+        return false;
     op->state = SMF_JOP_STATE_HANDOFF_EXHAUSTED;
     op->release_handoff_state = SMF_RELEASE_HANDOFF_EXHAUSTED;
     op->release_handoff_next_at = 0;
@@ -1308,27 +1639,14 @@ static void nchf_handoff_mark_exhausted(smf_journal_op_t *op)
     ogs_cpystrn(op->outcome_note, "release_503_handoff_exhausted",
             sizeof(op->outcome_note));
     op->updated_at = (uint64_t)time(NULL);
-    if (!smf_charging_journal_append(op))
-        ogs_error("[nchf] handoff exhausted journal append failed op=%s",
-                op->op_id);
-    ogs_error("[nchf] Release handoff budget exhausted op=%s session=%s "
-              "attempts=%u/%u used=%llu",
-            op->op_id, op->charging_session_id, op->release_handoff_attempts,
-            op->release_handoff_max_attempts,
-            (unsigned long long)op->used);
-    if (op->charging_session_id[0])
-        (void)smf_charging_recovery_mark_release_unresolved(
-                NULL, op->charging_session_id,
-                "release_503_handoff_exhausted", op->used,
-                op->ul_octets, op->dl_octets, 503,
-                SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+    return nchf_handoff_finish_transition(op, "exhausted");
 }
 
-static void nchf_handoff_mark_stopped_unresolved(smf_journal_op_t *op,
+static bool nchf_handoff_mark_stopped_unresolved(smf_journal_op_t *op,
         uint32_t status, const char *cause)
 {
     if (!op)
-        return;
+        return false;
     op->state = SMF_JOP_STATE_UNRESOLVED;
     op->release_handoff_state = SMF_RELEASE_HANDOFF_STOPPED_UNRESOLVED;
     op->release_handoff_next_at = 0;
@@ -1342,28 +1660,13 @@ static void nchf_handoff_mark_stopped_unresolved(smf_journal_op_t *op,
     ogs_cpystrn(op->outcome_note, "release_final_usage_unresolved",
             sizeof(op->outcome_note));
     op->updated_at = (uint64_t)time(NULL);
-    if (!smf_charging_journal_append(op))
-        ogs_error("[nchf] handoff unresolved journal append failed op=%s",
-                op->op_id);
-    ogs_error("[nchf] Release handoff stopped unresolved op=%s session=%s "
-              "status=%u cause=%s used=%llu",
-            op->op_id, op->charging_session_id,
-            op->release_handoff_last_status,
-            op->release_handoff_last_cause,
-            (unsigned long long)op->used);
-    if (op->charging_session_id[0])
-        (void)smf_charging_recovery_mark_release_unresolved(
-                NULL, op->charging_session_id,
-                "release_final_usage_unresolved", op->used,
-                op->ul_octets, op->dl_octets,
-                op->release_handoff_last_status,
-                SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+    return nchf_handoff_finish_transition(op, "unresolved");
 }
 
-static void nchf_handoff_mark_committed(smf_journal_op_t *op, uint32_t status)
+static bool nchf_handoff_mark_committed(smf_journal_op_t *op, uint32_t status)
 {
     if (!op)
-        return;
+        return false;
     op->state = SMF_JOP_STATE_COMPLETED;
     op->release_handoff_state = SMF_RELEASE_HANDOFF_COMMITTED;
     op->release_handoff_next_at = 0;
@@ -1373,11 +1676,7 @@ static void nchf_handoff_mark_committed(smf_journal_op_t *op, uint32_t status)
     ogs_cpystrn(op->outcome_note, "release_completed",
             sizeof(op->outcome_note));
     op->updated_at = (uint64_t)time(NULL);
-    if (!smf_charging_journal_append(op))
-        ogs_error("[nchf] handoff committed journal append failed op=%s",
-                op->op_id);
-    ogs_info("[nchf] Release handoff committed op=%s session=%s status=%u",
-            op->op_id, op->charging_session_id, status);
+    return nchf_handoff_finish_transition(op, "committed");
 }
 
 static void nchf_handoff_wake(void)
@@ -1456,10 +1755,11 @@ static int nchf_handoff_persist_503(const char *op_id,
     ogs_cpystrn(op.outcome_note, "release_503_late_outcome_persist_failed",
             sizeof(op.outcome_note));
     op.updated_at = (uint64_t)time(NULL);
-    if (!smf_charging_journal_append(&op)) {
-        ogs_error("[nchf] handoff eligibility journal append failed op=%s",
+    if (!nchf_handoff_finish_transition(&op, "eligibility")) {
+        ogs_error("[nchf] handoff eligibility append deferred op=%s",
                 op_id);
-        return 0;
+        nchf_handoff_wake();
+        return 3;
     }
     ogs_warn("[nchf] Release handoff persisted op=%s session=%s ref=%s "
              "seq=%u used=%llu rg=%u max=%u next_at=%llu cause=%s",
@@ -1601,13 +1901,33 @@ static void process_job(nchf_job_t *job)
 
     if (job->type == SMF_JOP_RELEASE) {
         if (accepted) {
+            smf_journal_op_t receipt, completed;
+            bool receipt_ok;
+
             job->reply_unknown = false;
-            nchf_journal_record(job, SMF_JOP_STATE_RESPONSE_RECEIVED,
-                    &final, NULL);
-            nchf_test_failpoint("after-release-response");
-            state = SMF_JOP_STATE_COMPLETED;
-            nchf_journal_record(job, state, &final, "release_completed");
-            nchf_finalize_after_release(job->charging_session_id);
+            receipt_ok = nchf_journal_build(job,
+                    SMF_JOP_STATE_RESPONSE_RECEIVED, &final, NULL,
+                    &receipt) &&
+                nchf_handoff_append_durable(&receipt, "release-receipt");
+            if (receipt_ok)
+                nchf_test_failpoint("after-release-response");
+            else
+                ogs_error("[nchf] Release 204 receipt not confirmed "
+                          "op=%s; attempting durable terminal snapshot",
+                        job->op_id);
+            if (nchf_journal_build(job, SMF_JOP_STATE_COMPLETED,
+                        &final, "release_completed", &completed)) {
+                if (!nchf_handoff_finish_transition(&completed,
+                            "release-completed")) {
+                    ogs_error("[nchf] Release 204 terminal deferred op=%s; "
+                              "no finalize/UR close",
+                            job->op_id);
+                }
+            } else {
+                ogs_error("[nchf] Release 204 terminal snapshot build "
+                          "failed op=%s; no finalize/UR close",
+                        job->op_id);
+            }
         } else if (final.late_outcome_retryable) {
             int hrc = nchf_handoff_persist_503(job->op_id, &final);
 
@@ -1622,6 +1942,11 @@ static void process_job(nchf_job_t *job)
                           "session=%s cause=%s",
                         job->op_id, job->charging_session_id,
                         final.cause);
+            } else if (hrc == 3) {
+                job->reply_unknown = true;
+                ogs_error("[nchf] Release 503 handoff persistence deferred "
+                          "op=%s session=%s; no false terminal written",
+                        job->op_id, job->charging_session_id);
             } else {
                 state = nchf_classify_failure(job, &final, &note, &unknown);
                 job->reply_unknown = unknown;
@@ -2335,7 +2660,11 @@ static bool nchf_handoff_process_due(void)
     size_t count = 0, i;
     smf_journal_op_t chosen;
     bool have = false;
-    uint64_t now = nchf_handoff_now_ms();
+    uint64_t now;
+
+    if (nchf_handoff_process_pending())
+        return true;
+    now = nchf_handoff_now_ms();
 
     all = smf_charging_journal_get_all(&count);
     if (!all)
@@ -2352,6 +2681,10 @@ static bool nchf_handoff_process_due(void)
                 op->release_handoff_state != SMF_RELEASE_HANDOFF_IN_FLIGHT)
             continue;
         if (op->release_handoff_next_at > now)
+            continue;
+        if (nchf_handoff_pending_contains(op->op_id))
+            continue;
+        if (nchf_handoff_defer_blocked(op->op_id, now))
             continue;
         if (!have || op->updated_at < chosen.updated_at ||
                 (op->updated_at == chosen.updated_at &&
@@ -2378,7 +2711,9 @@ static bool nchf_handoff_process_due(void)
         nchf_job_t *job;
         nchf_result_t res;
         smf_journal_op_t current;
+        smf_journal_append_result_e ar;
         bool accepted;
+        bool claim_confirmed = false;
 
         chosen.release_handoff_attempts++;
         chosen.release_handoff_last_at = now;
@@ -2388,11 +2723,25 @@ static bool nchf_handoff_process_due(void)
         ogs_cpystrn(chosen.outcome_note, "release_handoff_attempt",
                 sizeof(chosen.outcome_note));
         chosen.updated_at = (uint64_t)time(NULL);
-        if (!smf_charging_journal_append(&chosen)) {
-            ogs_error("[nchf] handoff claim journal append failed op=%s; "
-                      "automatic delivery stopped", chosen.op_id);
+        ar = smf_charging_journal_append_ex(&chosen);
+        if (ar != SMF_JOURNAL_APPEND_OK) {
+            if (ar == SMF_JOURNAL_APPEND_INDEX_FAILED) {
+                if (smf_charging_journal_reload()) {
+                    smf_journal_op_t got;
+                    if (smf_charging_journal_get(chosen.op_id, &got) &&
+                            nchf_handoff_snapshot_equal(&got, &chosen))
+                        claim_confirmed = true;
+                }
+            } else if (ar == SMF_JOURNAL_APPEND_UNCERTAIN_WRITE) {
+                /* Reconcile readable state for the next attempt, but never
+                 * treat unconfirmed fsync as a durable claim. */
+                (void)smf_charging_journal_reload();
+            }
+            nchf_handoff_defer_fail(chosen.op_id, "claim", ar,
+                    claim_confirmed ? chosen.release_handoff_next_at : 0);
             return true;
         }
+        nchf_handoff_defer_clear(chosen.op_id);
         job = nchf_handoff_job_from_op(&chosen);
         if (!job) {
             nchf_handoff_mark_review(&chosen, 0, NULL,
@@ -2424,7 +2773,6 @@ static bool nchf_handoff_process_due(void)
         now = nchf_handoff_now_ms();
         if (accepted) {
             nchf_handoff_mark_committed(&current, (uint32_t)res.status);
-            nchf_finalize_after_release(current.charging_session_id);
         } else if (res.late_outcome_retryable) {
             current.state = SMF_JOP_STATE_HANDOFF_PENDING;
             current.release_handoff_state = SMF_RELEASE_HANDOFF_PENDING;
@@ -2445,14 +2793,7 @@ static bool nchf_handoff_process_due(void)
                         "release_503_late_outcome_persist_failed",
                         sizeof(current.outcome_note));
                 current.updated_at = (uint64_t)time(NULL);
-                if (!smf_charging_journal_append(&current))
-                    ogs_error("[nchf] handoff reschedule append failed "
-                              "op=%s", current.op_id);
-                ogs_warn("[nchf] Release handoff still 503 op=%s "
-                         "attempts=%u/%u next_at=%llu",
-                        current.op_id, current.release_handoff_attempts,
-                        current.release_handoff_max_attempts,
-                        (unsigned long long)current.release_handoff_next_at);
+                nchf_handoff_finish_transition(&current, "reschedule");
             }
         } else if (res.response_received &&
                 (res.status >= 400 && res.status < 500)) {
@@ -2472,19 +2813,7 @@ static bool nchf_handoff_process_due(void)
                 ogs_cpystrn(current.outcome_note, "release_rejected",
                         sizeof(current.outcome_note));
                 current.updated_at = (uint64_t)time(NULL);
-                if (!smf_charging_journal_append(&current))
-                    ogs_error("[nchf] handoff rejected append failed op=%s",
-                            current.op_id);
-                ogs_error("[nchf] Release handoff rejected op=%s "
-                          "status=%ld cause=%s",
-                        current.op_id, res.status, res.cause);
-                if (current.charging_session_id[0])
-                    (void)smf_charging_recovery_mark_release_unresolved(
-                            NULL, current.charging_session_id,
-                            "release_rejected", current.used,
-                            current.ul_octets, current.dl_octets,
-                            (uint32_t)res.status,
-                            SMF_JOP_REC_CLASS_MISSING_FINAL_USAGE);
+                nchf_handoff_finish_transition(&current, "rejected");
             }
         } else if (!res.response_received) {
             current.state = SMF_JOP_STATE_HANDOFF_PENDING;
@@ -2502,14 +2831,7 @@ static bool nchf_handoff_process_due(void)
                         "release_handoff_transport_unknown",
                         sizeof(current.outcome_note));
                 current.updated_at = (uint64_t)time(NULL);
-                if (!smf_charging_journal_append(&current))
-                    ogs_error("[nchf] handoff transport append failed "
-                              "op=%s", current.op_id);
-                ogs_warn("[nchf] Release handoff transport unknown op=%s "
-                         "attempts=%u/%u next_at=%llu",
-                        current.op_id, current.release_handoff_attempts,
-                        current.release_handoff_max_attempts,
-                        (unsigned long long)current.release_handoff_next_at);
+                nchf_handoff_finish_transition(&current, "transport");
             }
         } else {
             nchf_handoff_mark_review(&current, (uint32_t)res.status,
@@ -2557,6 +2879,56 @@ static bool nchf_session_has_pfcp_identity(const smf_journal_op_t *ops,
             return true;
     }
     return false;
+}
+
+static void nchf_handoff_resume_terminal(void)
+{
+    smf_journal_op_t *all;
+    size_t count = 0, i;
+
+    all = smf_charging_journal_get_all(&count);
+    for (i = 0; all && i < count; i++) {
+        smf_journal_op_t *op = &all[i];
+        if (op->op_type != SMF_JOP_RELEASE)
+            continue;
+        if (op->release_handoff_version == SMF_RELEASE_HANDOFF_VERSION) {
+            if (op->state == SMF_JOP_STATE_COMPLETED &&
+                    op->release_handoff_state ==
+                        SMF_RELEASE_HANDOFF_COMMITTED) {
+                ogs_warn("[nchf] resuming durable committed handoff local "
+                         "finalize op=%s session=%s",
+                        op->op_id, op->charging_session_id);
+                nchf_handoff_after_durable(op);
+            } else if (nchf_handoff_needs_unresolved(op) &&
+                    !nchf_handoff_recovery_exposed(op)) {
+                ogs_warn("[nchf] resuming durable terminal handoff unresolved "
+                         "exposure op=%s session=%s state=%u",
+                        op->op_id, op->charging_session_id, op->state);
+                nchf_handoff_after_durable(op);
+            }
+            continue;
+        }
+        if (op->state == SMF_JOP_STATE_RESPONSE_RECEIVED &&
+                op->result_code == 2001 &&
+                (op->http_status == 200 || op->http_status == 204)) {
+            smf_journal_op_t done = *op;
+
+            done.state = SMF_JOP_STATE_COMPLETED;
+            done.last_confirmed_seq = op->seq;
+            ogs_cpystrn(done.session_state, "closed",
+                    sizeof(done.session_state));
+            ogs_cpystrn(done.outcome_note, "release_completed",
+                    sizeof(done.outcome_note));
+            done.updated_at = (uint64_t)time(NULL);
+            ogs_warn("[nchf] resuming durable 204 receipt local completion "
+                     "op=%s session=%s; no CHF re-request",
+                    op->op_id, op->charging_session_id);
+            nchf_handoff_finish_transition(&done, "resume-completed");
+        } else if (op->state == SMF_JOP_STATE_COMPLETED) {
+            nchf_handoff_after_durable(op);
+        }
+    }
+    smf_charging_journal_free_ops(all);
 }
 
 static bool nchf_session_unknown_establishment(const smf_journal_op_t *ops,
@@ -2684,6 +3056,7 @@ int smf_nchf_init(void)
     pthread_mutex_init(&nchf.lock, NULL);
     pthread_cond_init(&nchf.cond, NULL);
     nchf_enqueue_recovery_sessions();
+    nchf_handoff_resume_terminal();
     if (pthread_create(&nchf.thread, NULL, nchf_thread, NULL) != 0) {
         ogs_error("[nchf] cannot start the charging worker");
         nchf.enabled = false;
@@ -2717,6 +3090,16 @@ void smf_nchf_final(void)
     pthread_cond_broadcast(&nchf.cond);
     pthread_mutex_unlock(&nchf.lock);
     pthread_join(nchf.thread, NULL);
+    while (handoff_pending) {
+        nchf_handoff_pending_t *p = handoff_pending;
+        handoff_pending = p->next;
+        ogs_free(p);
+    }
+    while (handoff_defers) {
+        nchf_handoff_defer_t *d = handoff_defers;
+        handoff_defers = d->next;
+        ogs_free(d);
+    }
     for (i = 0; i < nchf.recovery_count; i++)
         ogs_free(nchf.recovery_sessions[i]);
     ogs_free(nchf.recovery_sessions);

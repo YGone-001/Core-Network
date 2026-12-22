@@ -177,7 +177,22 @@ typedef struct smf_journal_op_s {
 int smf_charging_journal_init(const char *dir);
 void smf_charging_journal_fini(void);
 
+/* Append result distinguishes definite pre-write failure, a write whose
+ * fsync was not confirmed, and a durable record whose in-memory index update
+ * failed.  Callers must not treat any non-OK result as "nothing on disk". */
+typedef enum {
+    SMF_JOURNAL_APPEND_OK = 0,
+    SMF_JOURNAL_APPEND_BEFORE_WRITE = 1,
+    SMF_JOURNAL_APPEND_UNCERTAIN_WRITE = 2,
+    SMF_JOURNAL_APPEND_INDEX_FAILED = 3,
+} smf_journal_append_result_e;
+
+smf_journal_append_result_e smf_charging_journal_append_ex(
+        const smf_journal_op_t *op);
 bool smf_charging_journal_append(const smf_journal_op_t *op);
+/* Re-read the journal from disk and replace the in-memory index.  Used after
+ * an uncertain/partial cache update so no stale snapshot is reused. */
+bool smf_charging_journal_reload(void);
 bool smf_charging_journal_get(const char *op_id, smf_journal_op_t *out);
 smf_journal_op_t *smf_charging_journal_get_all(size_t *count);
 void smf_charging_journal_free_ops(smf_journal_op_t *ops);

@@ -9,6 +9,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,7 @@ typedef struct {
     smf_journal_op_t *ops;
     size_t count;
     size_t cap;
+    bool needs_reload;
 } journal_ctx_t;
 
 static journal_ctx_t g;
@@ -124,7 +126,7 @@ static int mkdir_p(const char *dir, mode_t mode)
     return 0;
 }
 
-static int write_full(int fd, const void *buf, size_t len)
+static ssize_t write_full_count(int fd, const void *buf, size_t len)
 {
     const char *p = buf;
     size_t done = 0;
@@ -134,13 +136,13 @@ static int write_full(int fd, const void *buf, size_t len)
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            return -1;
+            return (ssize_t)done;
         }
         if (n == 0)
-            return -1;
+            break;
         done += (size_t)n;
     }
-    return 0;
+    return (ssize_t)done;
 }
 
 static int fsync_dir(const char *dir)
@@ -507,27 +509,31 @@ static bool json_to_op(const char *json, smf_journal_op_t *op)
     return true;
 }
 
-static bool write_record_fd(int fd, const smf_journal_op_t *op,
-        uint64_t seq, size_t *written_out)
+static smf_journal_append_result_e write_record_fd_stage(int fd,
+        const smf_journal_op_t *op, uint64_t seq, size_t *written_out,
+        bool skip_fsync, bool *partial_out)
 {
     char *json = op_to_json(op);
     unsigned char *buf = NULL;
     unsigned char header[SMF_JOURNAL_HEADER_SIZE];
-    size_t len;
+    size_t len, total;
     uint32_t crc;
     uint64_t ts;
+    ssize_t done;
 
+    if (partial_out)
+        *partial_out = false;
     if (!json)
-        return false;
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
     len = strlen(json);
     if (len == 0 || len > SMF_JOURNAL_RECORD_MAX) {
         cJSON_free(json);
-        return false;
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
     }
     buf = malloc(SMF_JOURNAL_HEADER_SIZE + len);
     if (!buf) {
         cJSON_free(json);
-        return false;
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
     }
     crc = crc32_calc((const unsigned char *)json, len);
     ts = now_sec();
@@ -543,16 +549,29 @@ static bool write_record_fd(int fd, const smf_journal_op_t *op,
     memcpy(buf + sizeof(header), json, len);
     cJSON_free(json);
 
-    if (write_full(fd, buf, SMF_JOURNAL_HEADER_SIZE + len) != 0) {
-        free(buf);
-        return false;
-    }
+    total = SMF_JOURNAL_HEADER_SIZE + len;
+    done = write_full_count(fd, buf, total);
     free(buf);
+    if (done != (ssize_t)total) {
+        if (partial_out)
+            *partial_out = done > 0;
+        return done > 0 ? SMF_JOURNAL_APPEND_UNCERTAIN_WRITE :
+            SMF_JOURNAL_APPEND_BEFORE_WRITE;
+    }
+    if (skip_fsync)
+        return SMF_JOURNAL_APPEND_UNCERTAIN_WRITE;
     if (fsync(fd) != 0)
-        return false;
+        return SMF_JOURNAL_APPEND_UNCERTAIN_WRITE;
     if (written_out)
-        *written_out = SMF_JOURNAL_HEADER_SIZE + len;
-    return true;
+        *written_out = total;
+    return SMF_JOURNAL_APPEND_OK;
+}
+
+static bool write_record_fd(int fd, const smf_journal_op_t *op,
+        uint64_t seq, size_t *written_out)
+{
+    return write_record_fd_stage(fd, op, seq, written_out, false, NULL) ==
+        SMF_JOURNAL_APPEND_OK;
 }
 
 static smf_journal_op_t *find_op_locked(const char *op_id)
@@ -827,6 +846,52 @@ static bool load_file_locked(void)
     return true;
 }
 
+static bool reload_locked(void)
+{
+    smf_journal_op_t *old_ops = g.ops;
+    size_t old_count = g.count, old_cap = g.cap;
+    size_t old_records = g.file_records, old_bytes = g.file_bytes;
+    uint64_t old_seq = g.record_seq;
+
+    g.ops = NULL;
+    g.count = 0;
+    g.cap = 0;
+    g.record_seq = 0;
+    g.file_records = 0;
+    g.file_bytes = 0;
+    if (!load_file_locked()) {
+        free(g.ops);
+        g.ops = old_ops;
+        g.count = old_count;
+        g.cap = old_cap;
+        g.file_records = old_records;
+        g.file_bytes = old_bytes;
+        g.record_seq = old_seq;
+        g.needs_reload = true;
+        return false;
+    }
+    free(old_ops);
+    g.needs_reload = false;
+    return true;
+}
+
+bool smf_charging_journal_reload(void)
+{
+    bool ok;
+
+    if (!g.initialized)
+        return false;
+    pthread_mutex_lock(&g.lock);
+    ok = reload_locked();
+    pthread_mutex_unlock(&g.lock);
+    if (!ok)
+        ogs_error("[journal] reload from durable file failed");
+    else
+        ogs_warn("[journal] reloaded durable state: ops=%zu records=%zu bytes=%zu",
+                g.count, g.file_records, g.file_bytes);
+    return ok;
+}
+
 int smf_charging_journal_init(const char *dir)
 {
     int i;
@@ -897,14 +962,99 @@ void smf_charging_journal_fini(void)
     pthread_mutex_destroy(&g.lock);
 }
 
-bool smf_charging_journal_append(const smf_journal_op_t *op)
+static bool journal_fault_exe_allowed(void)
+{
+    static int cached = -1;
+    static bool allowed;
+    char exe[PATH_MAX];
+    ssize_t n;
+
+    if (cached >= 0)
+        return allowed;
+    n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        allowed = strstr(exe, "/build/") || strstr(exe, "/build-isolated/");
+    }
+    cached = 1;
+    return allowed;
+}
+
+static smf_journal_append_result_e journal_test_fault_stage(
+        const smf_journal_op_t *op)
+{
+    static unsigned long hits;
+    const char *stage = getenv("SMF_TEST_JOURNAL_FAULT_STAGE");
+    const char *v;
+    char exe[PATH_MAX];
+    ssize_t n;
+    unsigned long times;
+    smf_journal_append_result_e out;
+
+    if (!stage || !stage[0])
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_OP");
+    if (v && v[0] && strcmp(v, op->op_id))
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_STATE");
+    if (v && v[0] && op->state != (uint32_t)strtoul(v, NULL, 10))
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_HANDOFF");
+    if (v && v[0] &&
+            op->release_handoff_state != (uint32_t)strtoul(v, NULL, 10))
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_ATTEMPTS");
+    if (v && v[0] &&
+            op->release_handoff_attempts != (uint32_t)strtoul(v, NULL, 10))
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_NOTE");
+    if (v && v[0] && strcmp(v, op->outcome_note))
+        return SMF_JOURNAL_APPEND_OK;
+    v = getenv("SMF_TEST_JOURNAL_FAULT_MATCH_OP_TYPE");
+    if (v && v[0] && op->op_type != (uint32_t)strtoul(v, NULL, 10))
+        return SMF_JOURNAL_APPEND_OK;
+    if (!journal_fault_exe_allowed()) {
+        ogs_error("[journal] isolated test fault refused: non-test binary");
+        return SMF_JOURNAL_APPEND_OK;
+    }
+    v = getenv("SMF_TEST_JOURNAL_FAULT_TIMES");
+    times = v && v[0] ? strtoul(v, NULL, 10) : 1;
+    if (times && hits >= times)
+        return SMF_JOURNAL_APPEND_OK;
+    if (strcmp(stage, "before-write") == 0)
+        out = SMF_JOURNAL_APPEND_BEFORE_WRITE;
+    else if (strcmp(stage, "after-write") == 0)
+        out = SMF_JOURNAL_APPEND_UNCERTAIN_WRITE;
+    else if (strcmp(stage, "after-fsync") == 0)
+        out = SMF_JOURNAL_APPEND_INDEX_FAILED;
+    else {
+        ogs_error("[journal] unknown isolated fault stage=%s", stage);
+        return SMF_JOURNAL_APPEND_OK;
+    }
+    hits++;
+    n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0)
+        exe[n] = '\0';
+    else
+        exe[0] = '\0';
+    ogs_warn("[smf-journal-fault] trigger stage=%s op=%s state=%u "
+             "handoff=%u attempts=%u note=%s hit=%lu exe=%s",
+            stage, op->op_id, op->state, op->release_handoff_state,
+            op->release_handoff_attempts, op->outcome_note, hits, exe);
+    return out;
+}
+
+smf_journal_append_result_e smf_charging_journal_append_ex(
+        const smf_journal_op_t *op)
 {
     smf_journal_op_t copy;
     size_t written = 0;
     bool compact = false;
+    bool partial = false;
+    smf_journal_append_result_e fault, res;
 
-    if (!g.initialized || !op || !op->op_id[0])
-        return false;
+    if (!op || !op->op_id[0])
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
     copy = *op;
     copy.schema_version = SMF_JOURNAL_SCHEMA_VERSION;
     if (!copy.created_at)
@@ -912,14 +1062,49 @@ bool smf_charging_journal_append(const smf_journal_op_t *op)
     copy.updated_at = now_sec();
 
     pthread_mutex_lock(&g.lock);
-    if (!write_record_fd(g.fd, &copy, ++g.record_seq, &written)) {
+    if (!g.initialized) {
         pthread_mutex_unlock(&g.lock);
-        ogs_error("[journal] append failed for op=%s", copy.op_id);
-        return false;
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
+    }
+    if (g.needs_reload && !reload_locked()) {
+        pthread_mutex_unlock(&g.lock);
+        ogs_error("[journal] append refused before write: durable reload failed op=%s",
+                copy.op_id);
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
+    }
+    fault = journal_test_fault_stage(&copy);
+    if (fault == SMF_JOURNAL_APPEND_BEFORE_WRITE) {
+        pthread_mutex_unlock(&g.lock);
+        ogs_error("[journal] append failed for op=%s result=before-write",
+                copy.op_id);
+        return SMF_JOURNAL_APPEND_BEFORE_WRITE;
+    }
+    res = write_record_fd_stage(g.fd, &copy, ++g.record_seq, &written,
+            fault == SMF_JOURNAL_APPEND_UNCERTAIN_WRITE, &partial);
+    if (res != SMF_JOURNAL_APPEND_OK) {
+        if (res == SMF_JOURNAL_APPEND_UNCERTAIN_WRITE)
+            g.needs_reload = true;
+        pthread_mutex_unlock(&g.lock);
+        ogs_error("[journal] append failed for op=%s result=%s partial=%d",
+                copy.op_id,
+                res == SMF_JOURNAL_APPEND_UNCERTAIN_WRITE ?
+                    "uncertain-write" : "before-write",
+                partial ? 1 : 0);
+        return res;
+    }
+    if (fault == SMF_JOURNAL_APPEND_INDEX_FAILED) {
+        g.needs_reload = true;
+        pthread_mutex_unlock(&g.lock);
+        ogs_error("[journal] append failed for op=%s result=index-failed "
+                  "(record durable, cache stale)", copy.op_id);
+        return SMF_JOURNAL_APPEND_INDEX_FAILED;
     }
     if (!upsert_op_locked(&copy)) {
+        g.needs_reload = true;
         pthread_mutex_unlock(&g.lock);
-        return false;
+        ogs_error("[journal] append failed for op=%s result=index-failed "
+                  "(record durable, cache stale)", copy.op_id);
+        return SMF_JOURNAL_APPEND_INDEX_FAILED;
     }
     g.file_records++;
     g.file_bytes += written;
@@ -932,7 +1117,12 @@ bool smf_charging_journal_append(const smf_journal_op_t *op)
             ogs_warn("[journal] compaction failed; journal remains valid");
     }
     pthread_mutex_unlock(&g.lock);
-    return true;
+    return SMF_JOURNAL_APPEND_OK;
+}
+
+bool smf_charging_journal_append(const smf_journal_op_t *op)
+{
+    return smf_charging_journal_append_ex(op) == SMF_JOURNAL_APPEND_OK;
 }
 
 bool smf_charging_journal_get(const char *op_id, smf_journal_op_t *out)
@@ -1162,6 +1352,11 @@ void smf_charging_journal_close_ur_summary(const char *session_id)
     summary_op_id(session_id, id);
     pthread_mutex_lock(&g_summary_lock);
     if (smf_charging_journal_get(id, &op)) {
+        if (op.state == SMF_JOP_STATE_COMPLETED &&
+                strcmp(op.outcome_note, "session_closed") == 0) {
+            pthread_mutex_unlock(&g_summary_lock);
+            return;
+        }
         op.state = SMF_JOP_STATE_COMPLETED;
         ogs_cpystrn(op.outcome_note, "session_closed",
                 sizeof(op.outcome_note));
