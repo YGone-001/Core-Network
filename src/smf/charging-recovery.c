@@ -1859,8 +1859,28 @@ static rec_ctx_t *rec_load_or_create(const char *session_id,
     {
         smf_journal_op_t existing;
         if (smf_charging_journal_get(id, &existing)) {
-            if (rec_record_terminal(&existing))
-                return NULL;
+            if (rec_record_terminal(&existing)) {
+                smf_journal_op_t pending;
+                bool resume_retry_exhausted = create_ctx &&
+                    existing.state == SMF_JOP_STATE_UNRESOLVED &&
+                    existing.recovery_class ==
+                        SMF_JOP_REC_CLASS_RETRY_EXHAUSTED &&
+                    existing.recovery_stage ==
+                        SMF_JOP_REC_STAGE_UNRESOLVED &&
+                    !existing.recovery_update_op_id[0] &&
+                    !existing.recovery_release_op_id[0] &&
+                    existing.recovered_ul_octets == 0 &&
+                    existing.recovered_dl_octets == 0 &&
+                    rec_find_pending(session_id, false, &pending) &&
+                    pending.op_type == SMF_JOP_UPDATE &&
+                    pending.state == SMF_JOP_STATE_OUTCOME_UNKNOWN;
+
+                if (!resume_retry_exhausted)
+                    return NULL;
+                ogs_warn("[recovery] resuming retry-exhausted UNRESOLVED "
+                         "session=%s op=%s on cold start",
+                        session_id, existing.op_id);
+            }
         }
     }
 
@@ -1876,6 +1896,26 @@ static rec_ctx_t *rec_load_or_create(const char *session_id,
         if (smf_charging_journal_get(ctx->record.op_id, &existing))
             ctx->record = existing;
         rec_merge_meta(ctx);
+    }
+    if (ctx->record.state == SMF_JOP_STATE_UNRESOLVED &&
+            ctx->record.recovery_class == SMF_JOP_REC_CLASS_RETRY_EXHAUSTED &&
+            ctx->record.recovery_stage == SMF_JOP_REC_STAGE_UNRESOLVED &&
+            !ctx->record.recovery_update_op_id[0] &&
+            !ctx->record.recovery_release_op_id[0] &&
+            ctx->record.recovered_ul_octets == 0 &&
+            ctx->record.recovered_dl_octets == 0) {
+        ctx->record.state = SMF_JOP_STATE_RECOVERY_REQUIRED;
+        ctx->record.recovery_stage = SMF_JOP_REC_STAGE_STARTED;
+        ctx->record.recovery_class = SMF_JOP_REC_CLASS_NONE;
+        ctx->record.recovery_attempts = 0;
+        ctx->record.pfcp_pending = 0;
+        ctx->record.pfcp_tx_state = 0;
+        ctx->record.recovery_financial_settled = false;
+        ctx->record.recovery_final_usage_frozen = false;
+        ctx->record.recovery_pfcp_deleted = false;
+        ogs_cpystrn(ctx->record.outcome_note,
+                "cold_start_recovery_resume",
+                sizeof(ctx->record.outcome_note));
     }
     if (!ctx->record.recovery_stage)
         ctx->record.recovery_stage = SMF_JOP_REC_STAGE_STARTED;

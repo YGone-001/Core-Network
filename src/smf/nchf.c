@@ -995,7 +995,17 @@ static bool nchf_perform_request_attempts(nchf_job_t *job,
     for (attempt = 0; attempt <= retries && !done; attempt++) {
         http_buf_t resp;
         long status = 0;
-        int rc = http_call("POST", url, job->body, headers, num_headers,
+        int rc;
+
+        /*
+         * A bounded gap between existing attempts lets a restarted CHF/SCP
+         * accept the same immutable request identity again.  The attempt
+         * count and per-attempt timeout are unchanged; no new retry budget
+         * or background resend is introduced.
+         */
+        if (attempt > 0 && !done)
+            ogs_msleep(750);
+        rc = http_call("POST", url, job->body, headers, num_headers,
                 smf_self()->charging.nchf_timeout_ms, &status, &resp);
         if (rc != 0) {
             ogs_warn("[nchf] %s attempt %d: transport failure",

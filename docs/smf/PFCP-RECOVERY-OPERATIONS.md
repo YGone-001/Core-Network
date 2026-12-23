@@ -490,3 +490,113 @@ when `/proc/self/exe` is not under `/build/` or `/build-isolated/`:
   pending deduplication, zero extra CHF Release after receipt, no early settled/summary-close marker, preserved
   budget/tail/accounting, clean shutdown with pending retry and single local completion after restart. The peer
   covers the SMF callback/worker branch; real pinned OCS accounting remains covered by the real-OCS suites.
+
+
+---
+
+## 19. Nchf positive Update durable renewal recovery and cold-start resume (2026-12-23)
+
+### 19.1 Scope and wire contract
+
+The paired qualification covers an active 5G PDU session whose usage triggers the
+factual 90% threshold report (plan grant 1000 -> Update at 924 bytes; two more
+28-byte packets leave a real 56-byte tail). It preserves the existing wire paths:
+Create POST /nchf-convergedcharging/v3/chargingdata, Update POST .../{ref}, Release
+POST .../{ref}/release. TS 32.291 V18.10.0 section 6.1.3.3.4.2/.3 uses different
+Update/release URI shapes; this repository intentionally keeps the existing paired
+Core/CHF wire and records that interoperability debt instead of silently migrating.
+Create 201, positive Update 200 with matching resultCode 2001/rating group/granted
+volume, and Release 204 are the only successful dispositions. Generic HTTP 500 (or
+SCP 500 on an unavailable upstream) and transport loss are outcome-unknown for an
+Update, never a usable grant or a committed success. The existing late-Release
+503 LATE_USAGE_OUTCOME_PERSIST_FAILED and 410 FINAL_USAGE_UNRESOLVED_AFTER_RELEASE
+rules are unchanged and separate from Update recovery.
+
+### 19.2 Bounded transport/5xx retry spacing
+
+src/smf/nchf.c nchf_perform_request_attempts keeps the configured attempt count
+(nchf_retries, default 2 = 3 total attempts) and per-attempt timeout_ms (default
+3000 ms), and reuses the exact persisted nchf_job body/ref/seq/operation identity.
+A fixed 750 ms pause before retry attempt 2 and 3 gives a restarted CHF/SCP or a
+temporary 5xx a bounded window to accept that same request. There is no new
+background retry budget, no attempt/timestep increase, no new durable operation
+type and no new request identity. Repeat attempts against an unavailable peer stop
+at the existing limit and leave the Update in journal OUTCOME_UNKNOWN; the live
+session remains quota-blocked and Release remains suppressed while unresolved.
+
+### 19.3 Cold-start resume for retry-exhausted Update outcome unknown
+
+src/smf/charging-recovery.c rec_load_or_create previously treated every existing
+recovery record with state UNRESOLVED as terminal, so a fresh SMF could not resume
+a pending Update that had stopped at OUTCOME_UNKNOWN after the existing retry limit
+(and an old binary can leave the same class-12 unresolved marker). The new rule is
+narrow and fail-closed: on a cold start only, resume an existing recovery record
+when ALL of the following hold:
+
+- state = UNRESOLVED, recovery_class = RETRY_EXHAUSTED, recovery_stage = UNRESOLVED;
+- no recovery_update_op_id or recovery_release_op_id and recovered UL/DL = 0;
+- a pending journal UPDATE exists with state OUTCOME_UNKNOWN.
+
+The loader resets that one record to RECOVERY_REQUIRED/stage STARTED/attempts 0
+with note cold_start_recovery_resume, then enters the existing bounded PFCP recovery
+coordinator. All other UNRESOLVED records stay terminal, including UPF_RESTARTED
+(class 2), MISSING_FINAL_USAGE (class 11) and review/mismatch classifications;
+operator retry semantics are unchanged. In-process recovery still has its existing
+single-instance attempt cap (SMF_RECOVERY_MAX_ATTEMPTS = 8); a cold process start
+is an explicit recovery trigger, not an unbounded retry loop.
+
+### 19.4 Verified state/ledger outcomes (real SMF + CHF + UPF)
+
+| Scenario | Update outcome | Recovery/Release | Ledger result |
+|---|---|---|---|
+| N01 no fault | Create 201, Update seq1 200 used 924 PFCP applied once | Release seq2 204 used 56 | used 980, reserved 0, available 99020; 2 settled reservations; 2 usage rows |
+| N02 CHF crash after-archive, SMF alive | restart within 1-2 failed attempts; replay same op/ref/seq/body 200, grant 1000 | real Release 204 tail 56 | same 980/0/99020; exact admission retired once |
+| N03-before / N03-after admission fault | first 500 CHARGING_EXECUTION_FAILED, retry same request 200; token observed present/absent per seam, then retired once | real Release 204 tail 56 | same final ledger; one retire log; no double grant |
+| N04 retry budget exhausted | 3 HTTP 500 attempts -> Update state 6 OUTCOME_UNKNOWN; recovery marker state 10 class 12 | no auto resend; blind zero-tail Release suppressed 503-side effect none | 924 used / 1000 reserved / 98076 available retained |
+| N05 cold SMF restart, UPF alive | exact Update seq1 replay 200; Query URR tail 56 -> Update seq2 200; PFCP delete | real Release seq3 204 | 980/0/99020; 3 settled reservations; 3 usage rows; recovery completed class 8 |
+| N06 UPF generation mismatch negative | recovery stops UNRESOLVED class 2 UPF_RESTARTED before replay | no Query/Update/Release fabrication | 924/1000/98076 and admission token retained; no fake zero |
+| N07 boundary reentry/conflict | exact Update/release replay stable; payload conflict 400 REQUEST_IDENTITY_CONFLICT; stale 400 STALE_INVOCATION_SEQUENCE_NUMBER | repeated Release 204 no second change | ledger/outcome fingerprint untouched by conflict |
+| N09 Core journal compatibility | candidate->old: old binary preserves journal byte-for-byte and sends no CHF; old->candidate: candidate resumes and closes | final 980/0/99020 | old baseline and candidate read same schema v2 |
+
+### 19.5 Operation and rollback boundaries
+
+- Keep the existing state boundary: OUTCOME_UNKNOWN/RECOVERY_REQUIRED/UNRESOLVED
+  are explicit pending states; never synthesize zero tail (especially from a missing
+  report, a changed UPF recovery generation or missing session evidence), never
+  treat HTTP 500 as committed, and never send a blind zero-usage Release.
+- The new Nchf UPDATE recovery test runner is tests/nchf/run-nchf-update-recovery.sh
+  with cases n01, n02, n03-before, n03-after, n04, n05, n06, n07, n09-core; it uses a
+  private netns, disposable MongoDB/journal, real smfd/upfd/ocsd and the real
+  quota-fixture UE/gNB/TUN path. QFX_POST_READY_FILE/QFX_POST_RELEASE_FILE hold the
+  live PDU at an event barrier so recovery/rollback tests do not race release.
+- OCS rollback compatibility is probed by
+  tests/nchf/run-nchf-ocs-rollback-compat.sh (old-new, new-old, old-crash, new-crash).
+  The deployed old OCS binary predates the admission token feature; old->candidate
+  normal and old-crash states recover correctly and old normal/new states preserve
+  archive and sibling rows. However, if candidate crashes after-archive leaving a
+  settled source/target and exact admission token, the old OCS replay returns a stored
+  200 but leaves the token installed; subsequent Release returns 503
+  SESSION_HAS_OUTSTANDING_GRANT, and restoring candidate cannot auto-retire a token
+  whose Update outcome was already marked complete by the old binary. Therefore
+  rolling back to the old OCS binary while a pending settled-source renewal admission
+  token exists is forbidden; complete candidate replay/recovery first, or keep the
+  candidate. This is a state-specific rollback restriction, not a licence to edit the
+  ledger/token by hand or to drop rows.
+- Core journal schema is unchanged. The old baseline SMF preserves a candidate
+  exhausted journal byte-for-byte and sends no CHF for it; the candidate can resume
+  the same old-created state and settle with the real UPF tail. Existing release
+  handoff v1/trusted receipt tests remain green with the candidate.
+
+- New paired cases use the same topology/request policy/usage/quota boundary as
+  their baseline comparison (plan 1000, initial grant 1000, real 980 forwarded bytes,
+  Update at 924, tail 56) and an explicit post-traffic hold/release barrier; no
+  random sleep, retry-count increase, manual HTTP re-send or synthetic quota is used
+  to obtain a pass. Fault injection is only armed in the isolated install tree and
+  disposable loopback database/config; production daemons refuse it.
+- The fixture drives real 5GC NAS registration/PDU establishment and real GTP-U/UDP
+  bytes through UPF over the TUN/ogstun path, with real smfd, upfd and isolated ocsd.
+  It does not cover a physical handset/radio, 4G EPC Gy, or arbitrary future UPF/PFCP
+  peer behavior; those remain separate qualification layers.
+- These tests are separate from the OCS Fast 24-suite group, the 17-point Gy daemon
+  crash matrix, and the OCS Full 51-suite release gate. They do not change those
+  denominators and cannot substitute for a requested Full run.

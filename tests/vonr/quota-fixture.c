@@ -393,6 +393,19 @@ static void test1_func(abts_case *tc, void *data)
         }
         fprintf(stderr, "QFX_TRAFFIC_DONE\n"); fflush(stderr);
         if (drain_ms > 0) { int dc = qfx_read_gtpu(gtpu, drain_ms); fprintf(stderr, "QFX_DL_READ=%d\n", dc); fflush(stderr); }
+        {
+            const char *post_ready = qfx_env_str("QFX_POST_READY_FILE", NULL);
+            const char *post_release = qfx_env_str("QFX_POST_RELEASE_FILE", NULL);
+
+            if (post_release && *post_release) {
+                if (post_ready && *post_ready) {
+                    FILE *fp = fopen(post_ready, "w");
+                    if (fp) { fputs("traffic_done\n", fp); fclose(fp); }
+                }
+                qfx_wait_for_file(post_release,
+                        qfx_env_int("QFX_POST_WAIT_MS", 60000));
+            }
+        }
         if (hold_ms > 0)
             ogs_msleep(hold_ms);
     }
